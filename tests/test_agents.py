@@ -1053,7 +1053,7 @@ def test_a_coordinator_outlives_its_short_threads():
             s = agents.snapshot()
             rooms = {r["project"]: [(a["name"], a["team"]) for a in r["agents"]] for r in s["rooms"]}
             assert rooms == {"pals": [(agents.LEAD, ["live"]), ("Live", None)]}, ("a thread that names no project sits in its coordinator's room", rooms)
-        assert "desk stays for 2 hours" in (Path(__file__).resolve().parents[1] / "web/studio.js").read_text() and agents.LEAD_SECONDS == 7200
+        assert "board stays for 2 hours" in (Path(__file__).resolve().parents[1] / "web/studio.js").read_text() and agents.LEAD_SECONDS == 7200
 
 
 def seen(tmp, cwd, picks):
