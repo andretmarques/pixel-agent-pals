@@ -396,7 +396,7 @@ LINKS = re.compile(r"!?\[([^\]]{0,200})\]\([^)\s]*\)")  # a Markdown link shows 
 MARKS = re.compile(r"^(?:\s|>|#+(?=\s)|[-*+•](?=\s)|\d{1,3}[.)](?=\s|$)|\[[ xX]\](?=\s|$)|__)*")  # a quote, heading, bullet, checkbox, number or bold at a line's start
 INVISIBLE = re.compile("[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f​﻿‪-‮⁦-⁩]")  # control characters, and marks that hide or reverse text; the joiner stays for emoji and Indic scripts
 LOCATIONS = re.compile(  # shortcut: an unquoted folder name with a space is cut at the space, since prose cannot tell where it ends
-    r"(?<![\w+.-])(?P<scheme>[a-zA-Z][\w+.-]*://)(?:[^/\s@?#]*@)?(?P<host>[^\s/?#]*)(?P<path>[^\s?#]*)(?:[?#]\S+)?"  # an address loses what can hold a key
+    r"(?<![a-zA-Z0-9+.-])(?:[a-zA-Z][a-zA-Z0-9+.-]*://|(?=[wW]{3}\.))(?P<address>[^\s，。！？；：、（）「」『』《》【】]+)"
     r"|(?<!\w)(?P<q>[\"'])(?P<quoted>~(?:/[^/\"'\n]+)+|(?:/[^/\"'\n]+){2,})/?(?P=q)"  # a quoted folder name may hold spaces
     "|" + PATH.pattern + "/?")
 SENTENCE = re.compile(r"(?<!\.[^\W\d_])[.!?]+(?=\s|$)|[。！？।॥۔؟]+")  # not the dot of "e.g." or "U.S."
@@ -404,8 +404,11 @@ PREFIX, SENTENCE_MIN = 4000, 8  # characters of a request read; shortest sentenc
 
 
 def _location(m):
-    if m["scheme"]:
-        return m["scheme"] + m["host"] + m["path"]
+    if m["address"]:  # only the site: the rest can hold a key
+        address = m["address"].rstrip(")]}>\"'`.,;:!?*_")
+        site = re.split(r"[/?#\\]", address, maxsplit=1)[0].rsplit("@", 1)[-1]
+        site = re.sub(r"(?i)^www\.", "", re.match(r"\[[^]]*\]|[^:]*", site)[0])
+        return (site or (m[0][:5].lower() == "file:" and re.split(r"[?#]", address)[0].rstrip("/").rsplit("/", 1)[-1]) or "link") + m["address"][len(address):]
     if m["quoted"]:
         return m["q"] + m["quoted"].rstrip("/").rsplit("/", 1)[-1] + m["q"]
     body = m[0].rstrip(".!")
