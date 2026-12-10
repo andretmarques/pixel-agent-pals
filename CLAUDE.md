@@ -11,7 +11,7 @@ Shows Claude Code agents as a pixel studio on any screen on the local network. W
 - [qr.py](qr.py): the QR code for the link.
 - `web/`: the page. `studio.css` holds the color and size tokens, `studio.js` layout, movement and refresh, `art.js` all pixel art and canvas colors, `scan.html` the page that opens after installing.
 - [install.sh](install.sh): install and update. `.gitattributes` keeps `docs/`, `tests/`, `_tools/` and `.github/` out of the download.
-- `tests/`: one file, no packages.
+- `tests/`: `test_agents.py` runs every check, including those of `test_names.py`. No packages.
 - `_tools/`: makes every picture in `docs/`. Never edit those by hand.
 
 ## Run and check
