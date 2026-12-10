@@ -8,7 +8,7 @@ LOOP = 90
 MODELS = {"fable": "Fable 5.2", "opus": "Opus 5.5", "sonnet": "Sonnet 5.5", "haiku": "Haiku 5.5"}
 HELPERS = [("Search the docs", "haiku", "low"), ("Review the change", "sonnet", "high")]
 # project, name, model, effort, tasks done at the start, all tasks, minutes on it, and what happens from each second of the loop;
-# a ninth value names the Claude project coordinator that started it
+# a ninth value names the Claude project coordinator that started it. A state may end in " done" (finished its turn) or " trouble" (a test failed).
 CAST = [
     ("moonbase-app", "Build the launch countdown", "opus", "high", 2, 6, 24,
      [(0, "Working", "Editing countdown.tsx"), (30, "Working", "Run the launch tests"), (60, "Working", "Check it on a small screen")]),
@@ -18,10 +18,10 @@ CAST = [
     ("pocket-synth", "Design the new sound engine", "fable", "max", 4, 9, 71,
      [(0, "Working", "Plan how voices share memory"), (40, "Working", "Writing engine-plan.md")]),
     ("pocket-synth", "Rename the presets", "haiku", "low", 3, 3, 31,
-     [(0, "Idle", ""), (45, "Home", ""), (60, "Working", "Reading presets.json"), (80, "Idle", "")]),
+     [(0, "Idle done", ""), (45, "Home", ""), (60, "Working", "Reading presets.json"), (80, "Idle done", "")]),
     ("moonbase-app", "Tidy the sound settings", "sonnet", "low", 3, 3, 52, [(0, "Home", "")]),
     ("recipe-box", "Import grandma's recipes", "sonnet", "high", 5, 8, 38,
-     [(0, "Working", "Turn 214 scanned cards into text"), (45, "Working", "Check the odd measurements")]),
+     [(0, "Working", "Turn 214 scanned cards into text"), (45, "Working trouble", "Run the import tests")]),
 ]
 # Seconds worked so far today by project and agent; the totals are summed from these rows.
 DAY = {"moonbase-app": [("Build the launch countdown", "opus", 8640), ("Fix the landing page on phones", "sonnet", 3240)],
@@ -30,19 +30,36 @@ DAY = {"moonbase-app": [("Build the launch countdown", "opus", 8640), ("Fix the 
 TODAY = {"projects": sorted(({"project": p, "seconds": sum(s for *_, s in rows), "agents": [{"name": n, "family": f, "seconds": s} for n, f, s in rows]}
                              for p, rows in DAY.items()), key=lambda p: -p["seconds"])}
 TODAY["seconds"] = sum(p["seconds"] for p in TODAY["projects"])
+CONTEXT = [0.42, 0.18, 0.86, 0.07, 0.3, 0.55]  # how full each agent's context window is
+PULLS = {0: ["https://github.com/example/moonbase-app/pull/42"], 2: ["https://github.com/example/pocket-synth/pull/7", "https://github.com/example/pocket-synth/pull/5"]}
+TOKENS = {"moonbase-app": 2_480_000, "pocket-synth": 1_960_000, "recipe-box": 640_000}
 
 
 def _agent(index, now):
     project, name, family, effort, done, total, minutes, story, *lead = CAST[index]
     into = now % LOOP
     began, state, activity = [step for step in story if step[0] <= into][-1]
+    state, _, mark = state.rpartition(" ") if state.endswith((" done", " trouble")) else (state, "", "")
     working, home = state == "Working", state == "Home"
     helpers = HELPERS if index == 0 and into < 70 else []
     return {"id": f"demo-{index}", "name": name, "family": family, "model": MODELS[family], "effort": effort, "state": "Idle" if home else state, "activity": activity,
+            "done": mark == "done", "context": CONTEXT[index] if index < len(CONTEXT) else 0.25, "trouble": mark == "trouble", "pulls": PULLS.get(index, []),
             "progress": [min(total, done + (working and into >= 30)), total], "since": now - minutes * 60 - (into - began if home else 0) if working or home else now - into + began - 60,
             "link": "https://claude.ai/code",
             "subagents": [{"id": f"h{i}", "name": n, "family": f, "model": MODELS[f], "effort": e, "state": "Working"} for i, (n, f, e) in enumerate(helpers)],
             "lead": lead[0] if lead else None, "team": None}
+
+
+def today(now):
+    """The day's work, with each agent's stretches laid out so they end now: the newest first, an hour's break between them."""
+    out = {**TODAY, "projects": []}
+    for p in TODAY["projects"]:
+        agents = []
+        for k, a in enumerate(p["agents"]):
+            end, first = now - 1200 * k, a["seconds"] // 2
+            agents.append({**a, "spans": [[int(end - 3 * 3600 - first), int(end - 3 * 3600)], [int(end - (a["seconds"] - first)), int(end)]]})
+        out["projects"].append({**p, "agents": agents})
+    return out
 
 
 def snapshot():
@@ -53,7 +70,10 @@ def snapshot():
             home.append({**a, "project": row[0]})
         else:
             rooms.setdefault(row[0], []).append(a)
-    return {"now": now, "today": TODAY, "home": sorted(home, key=lambda a: a["name"]),
+    tokens = [{"project": p, "tokens": n} for p, n in sorted(TOKENS.items(), key=lambda r: -r[1])]
+    return {"now": now, "today": today(now), "tokens": {"total": sum(TOKENS.values()), "projects": tokens},
+            "plan": {"hours": {"used": 34, "resets": now - now % 3600 + 2 * 3600}, "week": {"used": 58, "resets": now - now % 86400 + 3 * 86400}},
+            "home": sorted(home, key=lambda a: a["name"]),
             "rooms": [{"project": name, "agents": rows} for name, rows in with_leads(rooms).items()]}
 
 

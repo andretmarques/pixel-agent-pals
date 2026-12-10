@@ -208,10 +208,10 @@ def test_today_lists_a_renamed_agent_once_under_its_newest_name():
         h.write_text("".join(json.dumps({"at": NOON - 100 * i, "id": "a", "name": name, "project": "app", "family": "opus", "seconds": 60})
                              + "\n" for i, name in ((3, "App 1a"), (2, "Fix the page"), (1, "Fix the login page"))))
         today = agents.recap(h, NOON)
-        assert today["projects"][0]["agents"] == [{"name": "Fix the login page", "family": "opus", "seconds": 180}], today
+        assert today["projects"][0]["agents"] == [{"name": "Fix the login page", "family": "opus", "seconds": 180, "spans": [[int(NOON - 360), int(NOON - 100)]]}], today
         live = snap(row("app", "a", "Working", since=NOON - 30))["rooms"]
         live[0]["agents"][0]["name"] = "Fix the login page for good"
-        assert agents.recap(h, NOON, live)["projects"][0]["agents"] == [{"name": "Fix the login page for good", "family": "opus", "seconds": 210}]
+        assert agents.recap(h, NOON, live)["projects"][0]["agents"] == [{"name": "Fix the login page for good", "family": "opus", "seconds": 210, "spans": [[int(NOON - 360), int(NOON - 100)], [int(NOON - 30), int(NOON)]]}]
 
 
 def forget():

@@ -4,7 +4,7 @@ Shows Claude Code agents as a pixel studio on any screen on the local network. W
 
 ## Where things live
 
-- [pals.py](pals.py): the `pixel-agent-pals` command, the login service (launchd or systemd) and uninstall.
+- [pals.py](pals.py): the `pixel-agent-pals` command, the login service (launchd or systemd), uninstall, and `statusline`, which saves the plan's limits from Claude Code's status line.
 - [server.py](server.py): key check, pages, JSON, and one snapshot every 10 seconds shared by all viewers.
 - [agents.py](agents.py): reads Claude Code's files. Every read tolerates missing or half-written data.
 - [demo.py](demo.py): the made-up studio. It returns the same shape as `agents.py`; a test checks that.

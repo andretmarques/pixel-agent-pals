@@ -56,7 +56,8 @@ function ago(since) {
   const m = Math.max(0, Math.floor((Date.now() / 1000 + clockSkew - since) / 60));
   return m < 1 ? 'just now' : minutes(m);
 }
-const stateLine = (a) => el('span', 'state', `${a.state} ${ago(a.since)}`.trim());
+const shownState = (a) => (a.done ? 'Done' : a.state);   // an idle agent whose last word was a result
+const stateLine = (a) => el('span', 'state', `${shownState(a)} ${ago(a.since)}`.trim());
 function stepsMark(progress) {
   if (!progress) return '';
   const [done, total] = progress, mark = el('span', 'steps');
@@ -64,8 +65,21 @@ function stepsMark(progress) {
   mark.append(el('span', '', `${done}/${total}`), el('span', 'hidden', ' steps done'));
   return mark;
 }
-const stateClass = (a) => a.state.split(' ')[0].toLowerCase();
+const stateClass = (a) => shownState(a).split(' ')[0].toLowerCase();
 const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
+const percent = (part) => `${Math.round(part * 100)}%`;
+function count(n) {
+  if (n < 1000) return `${n}`;
+  const [size, unit] = n < 1e6 ? [1e3, 'K'] : n < 1e9 ? [1e6, 'M'] : [1e9, 'B'];
+  return `${(n / size).toFixed(n / size < 10 ? 1 : 0).replace(/\.0$/, '')}${unit}`;
+}
+const clockTime = (at) => new Date(at * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+function resets(at) {
+  const when = new Date(at * 1000), days = Math.floor((at - Date.now() / 1000 - clockSkew) / 86400);
+  return days >= 1 ? `resets ${when.toLocaleDateString([], { weekday: 'long' })} ${clockTime(at)}` : `resets at ${clockTime(at)}`;
+}
+const PLAN = { hours: '5-hour limit', week: 'Weekly limit' };
+const prName = (link) => { const [, repo, n] = link.match(/github\.com\/[^/]+\/([^/]+)\/pull\/(\d+)/) ?? []; return repo ? `${repo} #${n}` : link; };
 
 /** Places a node in art pixels, measured from the corner of a room or the lobby. */
 function put(node, zone, x, y, w, h) {
@@ -148,8 +162,10 @@ function layout() {
   });
   const last = art.WALLS.length;
   zones.forEach((z, i) => {
-    z.wall = [...z.project].reduce((sum, c) => (sum * 31 + c.charCodeAt(0)) >>> 0, 7) % last;
+    const hash = [...z.project].reduce((sum, c) => (sum * 31 + c.charCodeAt(0)) >>> 0, 7);
+    z.wall = hash % last;
     if (i && zones[i - 1].wall === z.wall) z.wall = (z.wall + 1) % last;
+    z.look = art.look(hash);   // its own posters and shelf, so rooms are told apart at a glance
   });
   const bottom = scrolls ? y : Math.ceil(innerHeight / scale);
   plan.h = bottom;
@@ -319,8 +335,9 @@ function labels() {
   }), more ? put(el('span', 'more', `+${more} waiting at their desks`), lobby, lobby.w - board - 8, 9) : '');
   else {
     const staying = everyone().filter((a) => !a.leaving);   // someone on the way out is already gone from the front desk
-    const count = (state) => staying.filter((a) => a.state === state).length, helpers = staying.reduce((n, a) => n + a.subagents.length, 0);
-    const words = [`${count('Working')} working`, `${count('Idle')} idle`, helpers ? plural(helpers, 'helper') : ''].filter(Boolean).join(', ');
+    const tally = (state) => staying.filter((a) => a.state === state).length, helpers = staying.reduce((n, a) => n + a.subagents.length, 0);
+    const done = staying.filter((a) => a.done).length;
+    const words = [`${tally('Working')} working`, done ? `${done} done` : '', tally('Idle') - done || !done ? `${tally('Idle') - done} idle` : '', helpers ? plural(helpers, 'helper') : ''].filter(Boolean).join(', ');
     const [title, body] = staying.length ? ['Nobody needs you', words]
       : data.home.length ? ['Everyone went home', 'They walk back in when they start working.']
       : [seen ? 'The studio is empty' : 'Opening the studio…', seen ? 'Start Claude Code on your computer and its room opens here.' : ''];
@@ -339,10 +356,20 @@ function labels() {
   if (focused && document.activeElement?.dataset?.open !== focused) stage.querySelector(`[data-open="${CSS.escape(focused)}"]`)?.focus({ preventScroll: true });
 }
 
+function meter(label, used) {
+  const row = el('span', `row bar${used >= 80 ? ' high' : ''}`, el('span', 'to', label), el('span', 'time', `${used}%`));
+  row.style.setProperty('--fill', `${Math.max(2, used)}%`);
+  return row;
+}
+
 function whiteboard() {
-  const t = data.today, board = $('.board'), top = t?.projects?.[0]?.seconds;
-  board.setAttribute('aria-label', t?.seconds ? `Today, ${worked(t.seconds)} worked. Opens the list for the day.` : 'Today, no work yet. Opens the list for the day.');
+  const t = data.today, board = $('.board'), top = t?.projects?.[0]?.seconds, tokens = data.tokens?.total, limits = data.plan ?? {};
+  const said = [t?.seconds ? `${worked(t.seconds)} worked` : 'no work yet', tokens ? `${count(tokens)} tokens` : '',
+    ...Object.entries(limits).map(([k, v]) => `${v.used}% of the ${PLAN[k].toLowerCase()} used`)].filter(Boolean).join(', ');
+  board.setAttribute('aria-label', `Today, ${said}. Opens the list for the day.`);
   board.replaceChildren(el('span', 'row head', el('b', '', 'Today'), t?.seconds ? el('b', 'time', worked(t.seconds)) : ''),
+    tokens ? el('span', 'row', el('span', 'to', 'Tokens'), el('span', 'time', count(tokens))) : '',
+    ...Object.entries(limits).map(([k, v]) => meter(k === 'hours' ? 'Plan, 5 hours' : 'Plan, week', v.used)),
     ...(t?.seconds ? t.projects.map((p) => {
       const row = el('span', 'row bar', el('span', 'to', p.project), el('span', 'time', worked(p.seconds)));
       row.style.setProperty('--fill', `${Math.max(4, Math.round((100 * p.seconds) / top))}%`);
@@ -356,13 +383,14 @@ function whiteboard() {
 
 function furnish(z, t, evening) {
   const { w, wallH } = z, high = wallH >= 84, y = high ? 17 : 13, h = high ? 27 : 18, at = (f) => Math.round(w * f);
+  const look = z.look ?? art.look(0);
   if (w > 250) {
-    art.poster(ctx, at(0.035), y + 2, 'crab'); art.windowFrame(ctx, at(0.13), y, 36, h, evening, t);
-    if (high) art.shelf(ctx, at(0.3), 36, 30);
-    art.clock(ctx, at(0.655), y + 7, new Date()); art.windowFrame(ctx, at(0.73), y, 36, h, evening, t + 20); art.poster(ctx, at(0.91), y + 2, 'sunset');
-  } else if (w > 150) { art.windowFrame(ctx, at(0.06), y, 28, h, evening, t); art.windowFrame(ctx, at(0.94) - 28, y, 28, h, evening, t + 20); }
-  else if (w > 85) { art.windowFrame(ctx, 8, y, 18, h, evening, t); art.clock(ctx, w - 12, y + 8, new Date()); }
-  else if (high) art.windowFrame(ctx, Math.round(w / 2) - 10, 30, 20, 18, evening, t);
+    art.poster(ctx, at(0.035), y + 2, look.posters[0]); art.windowFrame(ctx, at(0.13), y, 36, h, evening, t, look.curtain);
+    if (high) art.shelf(ctx, at(0.3), 36, 30, look.shelf);
+    art.clock(ctx, at(0.655), y + 7, new Date()); art.windowFrame(ctx, at(0.73), y, 36, h, evening, t + 20, look.curtain); art.poster(ctx, at(0.91), y + 2, look.posters[1]);
+  } else if (w > 150) { art.windowFrame(ctx, at(0.06), y, 28, h, evening, t, look.curtain); art.windowFrame(ctx, at(0.94) - 28, y, 28, h, evening, t + 20, look.curtain); }
+  else if (w > 85) { art.windowFrame(ctx, 8, y, 18, h, evening, t, look.curtain); art.clock(ctx, w - 12, y + 8, new Date()); }
+  else if (high) art.windowFrame(ctx, Math.round(w / 2) - 10, 30, 20, 18, evening, t, look.curtain);
   art.stringLights(ctx, w, t, evening);
 }
 
@@ -376,15 +404,22 @@ function drawRoom(z, t, flip, evening, lights) {
     const s = z.seats[i], actor = actors.get(a.id), seated = !a.leaving && actor.zone === z.project && !actor.path.length, busy = seated && a.state === 'Working';
     const laptop = !(a.leaving && actor.wave <= 0);   // it takes the laptop when it starts walking
     art.chair(ctx, s.x, s.y + 2);
-    if (seated) art.drawMascot(ctx, s.x, s.y + 3, a.family, a.state === 'Idle' ? 'sleep' : 'sit', flip(0.7, i), (t + i * 1.7) % 4.3 < 0.15);
+    const asleep = a.state === 'Idle' && !a.done;
+    if (seated) art.drawMascot(ctx, s.x, s.y + 3, a.family, asleep ? 'sleep' : 'sit', flip(0.7, i), (t + i * 1.7) % 4.3 < 0.15);
     else if (atDesk(actor)) art.drawMascot(ctx, s.x, s.y + 3, a.family, 'wave', flip(3));   // in front of its chair, not behind it
     art.desk(ctx, s.x - z.deskW / 2, s.y, z.deskW, plan.front);
-    if (laptop) art.laptop(ctx, s.x, s.y + 1, busy, flip(2, i));
+    if (laptop) art.laptop(ctx, s.x, s.y + 1, busy, flip(2, i), seated && a.trouble);
+    if (laptop && seated && a.trouble) art.smoke(ctx, s.x + 6, s.y - 5, t + i);
+    if (seated && a.done) art.flag(ctx, s.x + 11, s.y + 1, flip(1.5, i));
     if (busy) art.hands(ctx, s.x, s.y + 1, a.family, flip(5, i));
     const extra = a.subagents[z.places[i]];
     if (extra) art.drawMini(ctx, s.x - z.deskW / 2 + 7, s.y + 3, extra.family, 'stand', flip(2));
-    else if (z.deskW > 50) art.deskThing(ctx, Math.round(s.x + z.deskW / 2 - 9), s.y + 1, i % 4, t);
-    if (seated && a.state === 'Idle') art.sleepZ(ctx, s.x + 14, s.y - 18, t);
+    else if (a.pulls?.length && z.deskW > 44) art.trophy(ctx, Math.round(s.x - z.deskW / 2 + 5), s.y + 1, a.pulls.length);
+    if (z.deskW > 50) {
+      if (a.context != null) art.mug(ctx, Math.round(s.x + z.deskW / 2 - 9), s.y + 1, 1 - a.context, busy ? t : null);
+      else art.deskThing(ctx, Math.round(s.x + z.deskW / 2 - 9), s.y + 1, 1 + (i % 3), t);
+    }
+    if (seated && asleep) art.sleepZ(ctx, s.x + 14, s.y - 18, t);
     if (laptop) lights.push([z.x + s.x, z.y + s.y - 4, 34, art.LIGHT.screen, busy ? 1 : 0.45]);
     if (a.state === 'Needs you') lights.push([z.x + s.x, z.y + s.y - 8, 26, art.LIGHT.call, 0.8]);
   });
@@ -460,7 +495,8 @@ function loop(now) {
 /* ---------- Sound ---------- */
 
 const ICONS = { on: 'M2 5h3v6H2zM5 4h2v8H5zM7 2h2v12H7zM11 6h1v4h-1zM13 4h1v8h-1z', off: 'M2 5h3v6H2zM5 4h2v8H5zM7 2h2v12H7zM11 6h1v1h1v1h1v1h-1v1h-1v-1h1V8h-1zM11 9h1v1h-1zM13 6h1v1h-1zM13 9h1v1h-1z' };
-let audio = null, muted = localStorage.getItem('muted') === 'yes', waitingBefore = null;
+let audio = null, muted = localStorage.getItem('muted') === 'yes', waitingBefore = null, doneBefore = null;
+const FINISHED = [[783.99, 0], [659.25, 0.12], [523.25, 0.24]];
 
 function soundButton() {
   const ready = audio?.state === 'running', [icon, words] = muted ? ['off', 'Muted'] : ready ? ['on', 'Sound on'] : ['off', 'Tap for sound'];
@@ -477,9 +513,10 @@ async function wakeSound() {
   await audio.resume().catch(() => {});
   soundButton();
 }
-function chime() {
+/** Two notes up for a question, three down for an agent that finished. */
+function chime(notes = [[659.25, 0], [987.77, 0.14]]) {
   if (muted || audio?.state !== 'running') return;
-  [[659.25, 0], [987.77, 0.14]].forEach(([pitch, delay]) => {
+  notes.forEach(([pitch, delay]) => {
     const note = audio.createOscillator(), volume = audio.createGain(), at = audio.currentTime + delay;
     note.type = 'square'; note.frequency.value = pitch;
     volume.gain.setValueAtTime(0.07, at); volume.gain.exponentialRampToValueAtTime(0.0001, at + 0.32);
@@ -493,6 +530,21 @@ $('.sound').onclick = async () => {
   chime();
 };
 addEventListener('pointerup', (e) => { if (!e.target.closest?.('.sound')) wakeSound(); });
+
+/* ---------- TV mode: on a big screen far away, the studio leans in to whoever just asked or finished ---------- */
+
+const TV = new URLSearchParams(location.search).has('tv'), CLOSE_UP = 1.8, HOLD = 8000;
+let backOut = 0;
+function spotlight(id) {
+  const node = stage.querySelector(`.call[data-for="${CSS.escape(id)}"]`) ?? nodes.get(id);
+  if (!node?.isConnected || panel.open) return;
+  const box = node.getBoundingClientRect(), area = stage.getBoundingClientRect();
+  stage.style.transformOrigin = `${box.left + box.width / 2 - area.left}px ${box.top + box.height / 2 - area.top}px`;
+  stage.classList.add('close-up');
+  stage.style.setProperty('--close-up', CLOSE_UP);
+  clearTimeout(backOut);
+  backOut = setTimeout(() => stage.classList.remove('close-up'), HOLD);
+}
 
 /* ---------- Details panel ---------- */
 
@@ -541,8 +593,11 @@ function fillPanel(a, note) {
   const project = projectOf(a.id), parts = [el('div', 'who', face, el('div', '', heading(a.name), project ? el('p', '', project) : ''))];
   if (note) parts.push(el('p', 'asking', note));
   if (a.state) {
-    parts.push(el('div', `facts ${stateClass(a)}`, stateLine(a), el('span', '', a.model), effortMark(a.effort), stepsMark(a.progress)));
+    parts.push(el('div', `facts ${stateClass(a)}`, stateLine(a), el('span', '', a.model), effortMark(a.effort), stepsMark(a.progress),
+      a.context != null ? el('span', '', `Context ${percent(a.context)} full`) : ''));
     if (a.state === 'Needs you') parts.push(el('p', 'asking', a.activity));
+    if (a.done) parts.push(el('p', 'note', 'It finished its turn. Its last message is below.'));
+    if (a.trouble) parts.push(el('p', 'asking', 'The last test or build it ran failed.'));
     if (a.link) {
       const open = el('a', 'open', 'Open in Claude');
       open.href = a.link; open.target = '_blank'; open.rel = 'noopener';
@@ -550,6 +605,11 @@ function fillPanel(a, note) {
     } else if (!note) parts.push(el('p', 'note', 'Remote Control is off for this session, so it can only be opened on your computer.'));
     const lead = a.lead && everyone().find((x) => x.id === a.lead);
     if (lead) parts.push(el('section', '', el('h3', '', 'Started by'), el('ul', '', pick(lead, 'Runs in the cloud'))));
+    if (a.pulls?.length) parts.push(el('section', '', el('h3', '', 'Pull requests it opened'), el('ul', '', ...a.pulls.map((link) => {
+      const to = el('a', 'to', prName(link));
+      to.href = link; to.target = '_blank'; to.rel = 'noopener noreferrer';
+      return el('li', '', to);
+    }))));
     if (a.subagents?.length) parts.push(el('section', '', el('h3', '', 'Helpers'), el('ul', '', ...a.subagents.map((h) => el('li', '', el('div', '', h.name), el('span', 'line', h.model, effortMark(h.effort)))))));
     if (a.message) {
       const said = a.message.replace(/\*\*|`|^#+ /gm, '');
@@ -595,12 +655,30 @@ function swap(inside, close) {
 /** Each list in the dialog: the id of the button that opens it, and its title and rows. */
 const LISTS = {
   '#today': () => {
-    const t = data.today, parts = [heading('Today')];
+    const t = data.today, parts = [heading('Today')], tokens = data.tokens, limits = Object.entries(data.plan ?? {});
+    parts.push(limits.length
+      ? el('section', '', el('h3', '', 'Your plan'), el('ul', '', ...limits.map(([k, v]) => el('li', 'line', el('span', 'to', `${PLAN[k]}, ${resets(v.resets)}`), el('span', 'time', `${v.used}% used`)))))
+      : el('p', 'note', 'To see how much of your Claude plan is used, turn on the status line. The README says how.'));
+    if (tokens?.total) parts.push(el('p', 'note', `${count(tokens.total)} tokens sent and received today, not counting what was reread from the cache.`));
     if (!t?.seconds) return [...parts, el('p', 'note', 'No work yet.')];
-    parts.push(el('p', 'total', worked(t.seconds)), el('p', 'note', 'All agents added together'));
+    const all = t.projects.flatMap((p) => p.agents.flatMap((a) => a.spans ?? [])), now = data.now ?? Date.now() / 1000;
+    const from = Math.min(now - 3600, ...all.map(([start]) => start)), span = Math.max(1, now - from);
+    const strip = (spans) => {
+      const bar = el('span', 'strip');
+      bar.setAttribute('aria-hidden', 'true');
+      for (const [start, end] of spans ?? []) {
+        const piece = el('i');
+        piece.style.left = `${(100 * (start - from)) / span}%`; piece.style.width = `${Math.max(0.6, (100 * (end - start)) / span)}%`;
+        bar.append(piece);
+      }
+      return bar;
+    };
+    parts.push(el('p', 'total', worked(t.seconds)), el('p', 'note', 'All agents added together'),
+      el('p', 'line note', el('span', '', `From ${clockTime(from)}`), el('span', '', 'to now')));
     for (const p of t.projects) {
-      parts.push(el('section', '', el('h3', 'line', el('span', 'to', p.project), el('span', 'time', worked(p.seconds))),
-        el('ul', '', ...p.agents.map((a) => el('li', 'line', el('span', 'to', `${a.name} · ${a.family[0].toUpperCase()}${a.family.slice(1)}`), el('span', 'time', worked(a.seconds)))))));
+      const used = tokens?.projects?.find((x) => x.project === p.project)?.tokens;
+      parts.push(el('section', '', el('h3', 'line', el('span', 'to', p.project), el('span', 'time', used ? `${count(used)} tokens · ${worked(p.seconds)}` : worked(p.seconds))),
+        el('ul', '', ...p.agents.map((a) => el('li', 'day', el('span', 'line', el('span', 'to', `${a.name} · ${a.family[0].toUpperCase()}${a.family.slice(1)}`), el('span', 'time', worked(a.seconds))), strip(a.spans))))));
     }
     return parts;
   },
@@ -669,10 +747,12 @@ async function refresh() {
     if (next.now) {
       clockSkew = next.now - Date.now() / 1000;
       data = withLeavers(next);
-      const waiting = new Set(queue().map((a) => a.id));
-      if (waitingBefore && [...waiting].some((id) => !waitingBefore.has(id))) chime();
-      waitingBefore = waiting;
+      const waiting = new Set(queue().map((a) => a.id)), done = new Set(everyone().filter((a) => a.done).map((a) => a.id));
+      const asked = waitingBefore ? [...waiting].filter((id) => !waitingBefore.has(id)) : [], ended = doneBefore ? [...done].filter((id) => !doneBefore.has(id)) : [];
+      if (asked.length) chime(); else if (ended.length) chime(FINISHED);
+      waitingBefore = waiting; doneBefore = done;
       render();
+      if (TV && (asked.length || ended.length)) spotlight(asked[0] ?? ended[0]);
       seen = 'yes';
       labels();
       if (openId) showPanel(openId);

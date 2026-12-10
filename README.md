@@ -30,13 +30,34 @@ An agent with a question stops working until you notice. Here it walks to the fr
 
 ### Keep track of several projects at once
 
-Every desk shows the agent's name, model, effort, status, time on the task and how far through its task list it is. The speech bubble says what it's doing right now. Six projects with twelve agents fit on one screen the size of an iPad. An agent sits in the room of the project its last tool calls touched, which may not be the folder it started in. An agent keeps the name you gave it. Without one it gets the title Claude Code wrote for the session, or its first request until a title arrives. Links in those show only the site's name. When two projects share a folder name, the second one to appear shows the folder above it too.
+Every desk shows the agent's name, model, effort, status, time on the task and how far through its task list it is. The speech bubble says what it's doing right now. Six projects with twelve agents fit on one screen the size of an iPad. An agent sits in the room of the project its last tool calls touched, which may not be the folder it started in. An agent keeps the name you gave it. Without one it gets the title Claude Code wrote for the session, or its first request until a title arrives. Links in those show only the site's name. When two projects share a folder name, the second one to appear shows the folder above it too. Each room picks its wall color, curtains, posters and shelf from the project's name, so you can tell rooms apart at a glance.
+
+The desks tell you how it's going without reading a word:
+
+- An agent that finished its turn with a result raises a green flag, says Done and plays a lower chime than a question, so you know there's something to review.
+- The mug on the desk empties as the agent's context window fills, and turns red when little room is left. Tap the agent for the exact share.
+- A trophy stands on the desk of an agent that opened a pull request, and a second cup joins it for more. Tap the agent to open them.
+- Smoke rises from the laptop when the last test or build command it ran failed, and stops once one passes.
 
 A Claude project's coordinator runs in the cloud and starts threads, some of which run on your computer. Those threads sit together, right after a desk for the coordinator that started them, in the room where most of them work. Tap the coordinator to list its threads and open it in Claude. Its desk takes a place in the room, so a screen with many coordinators may need to scroll.
 
 ![Six rooms with twelve agents, two of them waiting at the front desk](docs/crowd.png)
 
 ![The panel of a project coordinator, listing the two threads it started, beside the room where they sit next to its desk](docs/team.png)
+
+### Watch your plan and your tokens
+
+The whiteboard shows how many tokens your agents used today and, once you turn it on, how much of your Claude plan's 5-hour and weekly limits is used. Tap it for when each limit resets, the tokens of each project, and a timeline of when each agent worked today. The token count leaves out what Claude Code reread from its cache, which counts the same text again and again.
+
+![The Today panel open beside the studio, with the plan's limits, the tokens of each project and a timeline for each agent](docs/today.png)
+
+Claude Code only tells its status line how much of your plan is used, so the studio reads it there. To turn it on, add this to `~/.claude/settings.json` yourself:
+
+```json
+"statusLine": { "type": "command", "command": "pixel-agent-pals statusline" }
+```
+
+It prints the limits at the bottom of Claude Code. If you already have a status line, put your command after it, like `pixel-agent-pals statusline ~/.claude/statusline.sh`, and yours keeps printing. The plan's limits only exist for Pro, Max and Ultra plans, and show after a session's first reply.
 
 ### See what an agent has been up to
 
@@ -60,6 +81,8 @@ The same link works on a phone. Agents that need you come first.
 
 Put a tablet on a stand, or use a spare monitor, and set it to never sleep. The lamps come on at 19:00 and the rooms dim further at 21:00, so it isn't a bright screen in a dark room. The whiteboard shows how long your agents worked today and on which projects. Tap it for the full list.
 
+On a TV across the room, add `?tv` to the end of the link. When an agent asks a question or finishes, the studio leans in to it for eight seconds, then steps back.
+
 ![The same studio by day, in the evening and at night](docs/light.png)
 
 ## Who's who
@@ -77,6 +100,7 @@ The hat tells you the model, and the bars next to it on the desk show the effort
 | `pixel-agent-pals start --local` | Lets only this computer open the studio |
 | `pixel-agent-pals start --wifi` | Opens it to your local network again (the default) |
 | `pixel-agent-pals start --port NUMBER` | Uses another port instead of 7257 |
+| `pixel-agent-pals statusline` | Saves your plan's limits for the studio when Claude Code runs it as its status line |
 | `pixel-agent-pals stop` | Stops it and takes it out of login |
 | `pixel-agent-pals uninstall` | Removes the app and everything it saved |
 
@@ -84,7 +108,7 @@ To update, run the install command again. Your link and settings stay the same.
 
 ## Privacy
 
-The studio reads Claude Code's own files on your computer and sends nothing to the internet. It is read-only: it can't reply to an agent, approve anything or edit a file.
+The studio reads Claude Code's own files on your computer and sends nothing to the internet. It is read-only: it can't reply to an agent, approve anything or edit a file. It never changes your Claude Code settings: the status line is a line you add yourself.
 
 Your link contains a random key. Anyone on your network who has the link can read your project names and what your agents write, so treat it like a password. The connection isn't encrypted. On a network you don't trust, use `--local`. [SECURITY.md](SECURITY.md) has the details.
 

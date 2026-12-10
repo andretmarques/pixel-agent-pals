@@ -2,7 +2,7 @@
 
 Claude Code's files under ~/.claude are undocumented, so every read tolerates missing or half-written data.
 """
-import collections, html, itertools, json, math, mmap, os, re, shutil, subprocess, threading, time
+import calendar, collections, html, itertools, json, math, mmap, os, re, shutil, subprocess, threading, time
 from pathlib import Path
 
 HOME = Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude")
@@ -25,6 +25,14 @@ MOVE = 5  # calls in another project before an agent leaves the project it start
 NAME = 60  # longest made-up name
 LEAD = "Project coordinator"  # a Claude project's coordinator runs in the cloud: only the threads it started run here
 ACTIVE_SECONDS = 120  # shortcut: a subagent counts as running if it wrote in the last 2 minutes, because many never record that they finished
+PLAN = DATA / "plan.json"  # written by `pixel-agent-pals statusline`, which Claude Code runs only if the person set it up
+WINDOWS = {"five_hour": "hours", "seven_day": "week"}  # Claude Code's names for the plan's limits -> the page's
+# shortcut: Claude Code doesn't write the size of a model's context window. A conversation past the usual size must have the large one.
+CONTEXT, LARGE_CONTEXT = 200_000, 1_000_000
+CHECKS = re.compile(r"(?<![\w-])(?:test|tests|pytest|jest|vitest|mocha|rspec|tox|nox|tsc|lint|eslint|ruff|mypy|build|make|cargo|gradle|mvn|xcodebuild|ctest)(?![\w-])")
+PULL = re.compile(r"https://github\.com/[\w.-]+/[\w.-]+/pull/\d+")
+PULL_MADE = re.compile(r"\bgh\s+pr\s+create\b|\bgh\s+api\b(?=.*\brepos/[^/\s]+/[^/\s]+/pulls(?![/\w]))(?=.*\s(?:-f|-F|--field|--raw-field|-X\s*POST|--method\s+POST)\b)")
+PULLS = 5  # newest pull requests kept per agent
 
 
 def family(model):
@@ -284,7 +292,7 @@ def recent_projects(path):
     return found
 
 
-EMPTY = {"turns": [], "plan": [], "model": None, "effort": None, "projects": []}
+EMPTY = {"turns": [], "plan": [], "model": None, "effort": None, "projects": [], "pulls": []}
 
 
 def digest(path, helper=False):
@@ -298,7 +306,60 @@ def digest(path, helper=False):
     plan = [r for r in _scan(path, [b"update_plan", b"TodoWrite"]) if any(u.get("name") in PLAN_TOOLS for u in _uses(r))]
     model, effort = next(((_message(r)["model"], r.get("effort")) for r in _scan(path, [b'"type":"assistant"'])
                           if r.get("type") == "assistant" and _message(r).get("model") not in (None, SYNTHETIC)), (None, None))
-    return {"turns": turns[::-1], "plan": plan[::-1], "model": model, "effort": effort, "projects": [] if helper else recent_projects(path)}  # only a main agent has a room
+    return {"turns": turns[::-1], "plan": plan[::-1], "model": model, "effort": effort, "projects": [] if helper else recent_projects(path),  # only a main agent has a room
+            "pulls": [] if helper else pull_requests(path)}
+
+
+def finished(turns):
+    """True when the newest record is a reply in words with no tool call after it: the agent ended its turn with a result."""
+    last = turns[-1] if turns else {}
+    return last.get("type") == "assistant" and not _uses(last) and any(i.get("type") == "text" for i in _items(last)) and not last.get("isApiErrorMessage")
+
+
+def context(turns):
+    """How full the context window is, 0 to 1, from the token counts of the newest reply; None before the first."""
+    for turn in reversed(turns):
+        usage = _message(turn).get("usage")
+        if turn.get("type") == "assistant" and isinstance(usage, dict) and not turn.get("isSidechain"):
+            used = sum(v for k, v in usage.items() if k in ("input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens", "output_tokens") and _number(v))
+            if used:
+                return round(min(1, used / (CONTEXT if used <= CONTEXT else LARGE_CONTEXT)), 2)
+    return None
+
+
+def trouble(turns):
+    """True when the newest test, build or lint command the agent ran failed. Shortcut: only Bash calls, judged by their words."""
+    checks, failed = {}, False
+    for turn in turns:
+        for use in _uses(turn):
+            command = (use.get("input") or {}).get("command") if isinstance(use.get("input"), dict) else None
+            if use.get("name") == "Bash" and isinstance(command, str) and CHECKS.search(command):
+                checks[use.get("id")] = True
+        for item in _items(turn) if turn.get("type") == "user" else ():
+            if item.get("type") == "tool_result" and checks.pop(item.get("tool_use_id"), False):
+                failed = item.get("is_error") is True
+    return failed
+
+
+def pull_requests(path):
+    """Links to the pull requests this session opened, newest first: a link in the result of a call that opens one."""
+    results, found = {}, []
+    for rec in _scan(path, [b"/pull/", b"pr create", b"pull_request", b"/pulls"]):
+        for item in _items(rec):
+            if item.get("type") == "tool_result":
+                links = PULL.findall(json.dumps(item.get("content"))[:20_000])
+                if links:
+                    results[item.get("tool_use_id")] = links[0]
+            elif item.get("type") == "tool_use" and item.get("id") in results:
+                inp = item.get("input") if isinstance(item.get("input"), dict) else {}
+                command = inp.get("command") if isinstance(inp.get("command"), str) else ""
+                if "create_pull_request" in (item.get("name") or "") or PULL_MADE.search(command):
+                    link = results[item["id"]]
+                    if link not in found:
+                        found.append(link)
+                    if len(found) == PULLS:
+                        return found
+    return found
 
 
 _digests, KEPT = {}, 64  # path -> (mtime, digest): only the newest version of a file, since each can hold megabytes
@@ -539,7 +600,8 @@ def with_leads(rooms):
         where = max(by_room, key=lambda r: len(by_room[r]))  # the first by name of those with the most
         team = sorted((a for people in by_room.values() for a in people), key=lambda a: a["name"].lower())
         rooms[where].append({"id": lead, "name": LEAD, "family": "unknown", "model": "In the cloud", "effort": None, "state": "Leading",
-                             "activity": "", "progress": None, "since": None, "link": f"https://claude.ai/code/{lead}", "subagents": [],
+                             "activity": "", "done": False, "context": None, "trouble": False, "pulls": [],
+                             "progress": None, "since": None, "link": f"https://claude.ai/code/{lead}", "subagents": [],
                              "lead": None, "team": [a["id"] for a in team]})
     for where, people in rooms.items():
         here = {a["id"] for a in people if a["team"]}
@@ -575,7 +637,8 @@ def describe(agent, now, sessions, log=None):
         name = log and made_up_name(log)
     return {"id": sid, "name": name or "Unnamed agent", "family": family(seen["model"]),
             "model": model_name(seen["model"]), "effort": seen["effort"], "state": state,
-            "activity": doing,
+            "activity": doing, "done": state == "Idle" and finished(seen["turns"]), "context": context(seen["turns"]),
+            "trouble": state != "Needs you" and trouble(seen["turns"]), "pulls": seen["pulls"],
             "progress": list(points) if points else None,
             "since": info["statusUpdatedAt"] / 1000 if info.get("statusUpdatedAt") else None,
             "link": f"https://claude.ai/code/{bridge}" if isinstance(bridge, str) and bridge.startswith("session_") else None,
@@ -679,14 +742,15 @@ def _history_lines(history):
 def recap(history, now, rooms=()):
     """Seconds worked since midnight: the total, then by project and by agent, most first. Work still running counts."""
     midnight = time.mktime(time.localtime(now)[:3] + (0, 0, 0, 0, 0, -1))
-    rows = {}  # (project, id) -> [name, family, seconds]; old lines without an id group per project
+    rows = {}  # (project, id) -> [name, family, seconds, spans]; old lines without an id group per project
 
     def add(where, sid, name, kind, start, end):
         secs = int(end - max(start, midnight))
         if secs > 0:
-            row = rows.setdefault((where, sid), [name, kind, 0])
+            row = rows.setdefault((where, sid), [name, kind, 0, []])
             row[:2] = name, kind  # the latest name wins
             row[2] += secs
+            row[3].append([int(max(start, midnight)), int(end)])
     for line in _history_lines(history):
         try:
             e = json.loads(line)
@@ -702,11 +766,98 @@ def recap(history, now, rooms=()):
             if a["state"] == "Working" and began(a):
                 add(room["project"], a["id"], a["name"], a["family"], began(a), now)
     projects = {}
-    for (where, _), (name, kind, secs) in rows.items():
-        projects.setdefault(where, []).append({"name": name, "family": kind, "seconds": secs})
+    for (where, _), (name, kind, secs, spans) in rows.items():
+        projects.setdefault(where, []).append({"name": name, "family": kind, "seconds": secs, "spans": merged(spans)})
     out = [{"project": where, "seconds": sum(r["seconds"] for r in people), "agents": sorted(people, key=lambda r: -r["seconds"])} for where, people in projects.items()]
     out.sort(key=lambda p: -p["seconds"])
     return {"seconds": sum(p["seconds"] for p in out), "projects": out}
+
+
+def merged(spans, gap=60):
+    """Stretches of work in time order, those less than `gap` seconds apart joined, for the day's timeline."""
+    out = []
+    for start, end in sorted(spans):
+        if out and start - out[-1][1] <= gap:
+            out[-1][1] = max(out[-1][1], end)
+        else:
+            out.append([start, end])
+    return out
+
+
+_usage = {}  # transcript path -> [bytes read, {message id: (day, session, cwd, tokens)}]
+USAGE_KEYS = ("input_tokens", "output_tokens", "cache_creation_input_tokens")  # not what was reread from the cache: that counts the same text again and again
+
+
+def _when(stamp):
+    try:
+        return calendar.timegm(time.strptime(stamp[:19], "%Y-%m-%dT%H:%M:%S")) if stamp.endswith("Z") else None
+    except (TypeError, ValueError, AttributeError):
+        return None
+
+
+def _read_usage(path, kept):
+    """Adds the token counts of the replies written since the last read. Only whole lines are read."""
+    try:
+        with open(path, "rb") as f:
+            f.seek(kept[0])
+            chunk = f.read()
+    except OSError:
+        return
+    end = chunk.rfind(b"\n") + 1
+    kept[0] += end
+    for line in chunk[:end].split(b"\n"):
+        if b'"usage"' not in line or b'"assistant"' not in line:
+            continue
+        try:
+            rec = json.loads(line)
+        except ValueError:
+            continue
+        m = _message(rec) if isinstance(rec, dict) else {}
+        usage, at = m.get("usage"), _when(rec.get("timestamp")) if isinstance(rec, dict) else None
+        if rec.get("type") != "assistant" or not isinstance(usage, dict) or at is None or m.get("model") == SYNTHETIC:
+            continue
+        tokens = sum(v for k, v in usage.items() if k in USAGE_KEYS and _number(v))
+        key = m.get("id") or rec.get("uuid")  # one reply is written as a record per part, each with the same counts
+        if tokens and isinstance(key, str):
+            kept[1][key] = (time.localtime(at)[:3], rec.get("sessionId"), rec.get("cwd") if isinstance(rec.get("cwd"), str) else "", int(tokens))
+
+
+def tokens(now):
+    """Tokens Claude Code sent and received since midnight, helpers included: the total and by project, most first.
+    A session counts in the room it sits in, else the project of its folder."""
+    midnight, day = time.mktime(time.localtime(now)[:3] + (0, 0, 0, 0, 0, -1)), time.localtime(now)[:3]
+    logs = [*PROJECTS.glob("*/*.jsonl"), *PROJECTS.glob("*/*/subagents/**/agent-*.jsonl")]
+    for log in logs:
+        if modified(log) >= midnight:
+            kept = _usage.setdefault(log, [0, {}])
+            if kept[0] > log.stat().st_size:  # rewritten
+                kept[:] = [0, {}]
+            _read_usage(log, kept)
+    for log in [p for p in _usage if p not in set(logs)]:
+        del _usage[log]
+    by, places = {}, {}
+    for _, seen in _usage.values():
+        for key in [k for k, v in seen.items() if v[0] != day]:
+            del seen[key]  # yesterday's
+        for _, sid, cwd, n in seen.values():
+            where = _rooms[sid][0] if sid in _rooms else places.get(cwd) or places.setdefault(cwd, project(cwd) if cwd else "No project")
+            by[where] = by.get(where, 0) + n
+    return {"total": sum(by.values()), "projects": [{"project": p, "tokens": n} for p, n in sorted(by.items(), key=lambda r: -r[1])]}
+
+
+def plan(now):
+    """How much of the Claude plan's limits is used, as the status line last saw it: each limit's percentage and when it resets.
+    None when the status line isn't set up, or every limit it saw has reset since."""
+    try:
+        saved = json.loads(PLAN.read_text())
+    except (OSError, ValueError):
+        return None
+    out = {}
+    for name, key in WINDOWS.items():
+        w = saved.get(name) if isinstance(saved, dict) else None
+        if isinstance(w, dict) and _number(w.get("used_percentage")) and _number(w.get("resets_at")) and w["resets_at"] > now:
+            out[key] = {"used": round(max(0, min(100, w["used_percentage"]))), "resets": w["resets_at"]}
+    return out or None
 
 
 def snapshot():
@@ -728,7 +879,7 @@ def snapshot():
     for sid in [k for k, v in _rooms.items() if v[1] < now - KEEP_SECONDS]:  # not on one missed listing: the agent may be back
         del _rooms[sid]
     with_leads(rooms)
-    return {"now": now, "today": None, "home": sorted(home, key=lambda a: a["name"].lower()),
+    return {"now": now, "today": None, "tokens": None, "plan": plan(now), "home": sorted(home, key=lambda a: a["name"].lower()),
             "rooms": [{"project": name, "agents": rows} for name, rows in sorted(rooms.items(), key=lambda r: r[0].lower())]}
 
 
