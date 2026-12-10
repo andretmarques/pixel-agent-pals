@@ -1,0 +1,149 @@
+"""The web server: key check, the studio page, its JSON, and one snapshot shared by every viewer."""
+import html, json, re, secrets, socket, subprocess, sys, threading, time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.parse import urlsplit
+
+import agents
+import qr
+
+WEB = Path(__file__).parent / "web"
+KEY_FILE = agents.DATA / "key"
+STATIC = {"studio.css": "text/css; charset=utf-8", "studio.js": "text/javascript; charset=utf-8", "art.js": "text/javascript; charset=utf-8"}
+POLL_SECONDS = 10
+NOT_FOUND = "Can't find Claude Code on this computer."
+BLOCKED = "Your computer is blocking access to Claude Code's files. The README says how to allow it."
+UNREADABLE = "Can't read the agents right now. This may be out of date."
+shared = {"state": {"now": None, "rooms": [], "today": None}, "previous": None}
+source = agents  # the demo module takes its place in demo mode
+
+
+def key():
+    """The private part of the link, made once and kept, so a Home Screen icon never stops working."""
+    saved = KEY_FILE.read_text().strip() if KEY_FILE.exists() else ""
+    if saved:
+        return saved
+    KEY_FILE.parent.mkdir(parents=True, exist_ok=True)
+    fresh, new = secrets.token_urlsafe(16), KEY_FILE.with_suffix(".new")
+    new.touch(mode=0o600)
+    new.write_text(fresh)
+    new.replace(KEY_FILE)  # in one step, so a crash can't leave half a key
+    return fresh
+
+
+def address(wifi):
+    """The name or number other devices reach this computer by. None without a network."""
+    if not wifi:
+        return "localhost"
+    if sys.platform == "darwin":
+        name = subprocess.run(["scutil", "--get", "LocalHostName"], capture_output=True, text=True).stdout.strip()
+        if name and len(name) <= 40:
+            return f"{name.lower()}.local"  # survives a new IP address
+    return ip_address()
+
+
+def ip_address():
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+        try:
+            s.connect(("192.0.2.1", 9))  # picks the network card; nothing is sent
+            return s.getsockname()[0]
+        except OSError:
+            return None
+
+
+def refresh():
+    """Reads the agents once. A failure keeps the last good rooms and adds an error string."""
+    try:
+        current = source.snapshot()
+    except Exception as e:
+        message = NOT_FOUND if isinstance(e, FileNotFoundError) else BLOCKED if isinstance(e, PermissionError) else UNREADABLE
+        if shared["state"].get("error") != message:  # once per outage, not every 10 seconds
+            print(f"{type(e).__name__}: {e} (running {sys.executable})", file=sys.stderr, flush=True)
+        shared["state"] = {**shared["state"], "error": message}
+        return
+    try:
+        if source is agents:
+            agents.record(agents.HISTORY, shared["previous"], current, current["now"])
+    except OSError as e:  # a full disk costs the recap a line, not the whole page
+        print(f"history: {e}", file=sys.stderr)
+    shared["previous"] = current
+    shared["state"] = current
+
+
+def poll():
+    while True:
+        refresh()
+        time.sleep(POLL_SECONDS)
+
+
+def make_server(host, port):
+    secret = key()
+
+    def reply(path):
+        """(status, headers, body) for one request path."""
+        if path == "/icon.png":  # no key: it shows nothing private
+            return static("icon.png", "image/png")
+        name, slash, rest = path[1:].partition("/")
+        if not secrets.compare_digest(name.encode(), secret.encode()):
+            return not_found()
+        if not slash:
+            return 301, {"Location": f"/{name}/"}, b""
+        if rest == "":
+            return static("studio.html", "text/html; charset=utf-8")
+        if rest == "state.json":
+            return as_json(shared["state"])
+        if rest == "scan":
+            return scan_page(secret, host != "127.0.0.1", port)
+        found = re.fullmatch(r"agent/([^/]+)\.json", rest)
+        if found:
+            detail = source.detail(found[1])
+            return as_json(detail) if detail else not_found()
+        if rest in STATIC:
+            return static(rest, STATIC[rest])
+        return not_found()
+
+    class Handler(BaseHTTPRequestHandler):
+        timeout = 10  # seconds before an idle connection is dropped
+
+        def do_GET(self):
+            status, headers, body = reply(urlsplit(self.path).path)
+            self.send_response(status)
+            for k, v in {**headers, "Cache-Control": "no-store", "Referrer-Policy": "no-referrer", "X-Content-Type-Options": "nosniff", "Content-Length": str(len(body))}.items():
+                self.send_header(k, v)
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *args):  # keeps the key out of the log
+            pass
+
+    return ThreadingHTTPServer((host, port), Handler)
+
+
+def scan_page(secret, wifi, port):
+    """The page that opens after installing: a QR code for the iPad."""
+    place = address(wifi)
+    link = f"http://{place or 'localhost'}:{port}/{secret}/"
+    page = (WEB / "scan.html").read_text()
+    for mark, value in (("{{qr}}", qr.svg(link)), ("{{link}}", html.escape(link)), ("{{reach}}", "wifi" if wifi and place else "local")):
+        page = page.replace(mark, value)
+    return 200, {"Content-Type": "text/html; charset=utf-8"}, page.encode()
+
+
+def static(name, kind):
+    path = WEB / name
+    if not path.is_file():
+        return not_found()
+    return 200, {"Content-Type": kind}, path.read_bytes()
+
+
+def as_json(data):
+    return 200, {"Content-Type": "application/json"}, json.dumps(data).encode()
+
+
+def not_found():
+    return 404, {"Content-Type": "text/plain; charset=utf-8"}, b"Not found"
+
+
+def serve(host, port):
+    threading.Thread(target=poll, daemon=True).start()
+    make_server(host, port).serve_forever()

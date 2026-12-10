@@ -1,0 +1,29 @@
+name: Tests
+on:
+  push:
+    branches: [main]
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-latest, python: "3.9" }
+          - { os: ubuntu-latest, python: "3.14" }
+          - { os: macos-latest, python: "3.14" }
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - run: python tests/test_agents.py
+      - name: The demo answers
+        run: |
+          python pals.py demo --local > out.txt &
+          for i in 1 2 3 4 5 6 7 8 9 10; do grep -q "The studio" out.txt && break; sleep 1; done
+          curl -fsS "$(grep -o 'http://localhost[^ ]*' out.txt | head -1)state.json" | grep -q moonbase-app
+      - run: sh -n install.sh

@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="icon" type="image/png" href="/icon.png">
+<link rel="stylesheet" href="studio.css">
+<title>pixel-agent-pals: put it on your iPad</title>
+</head>
+<body class="scan {{reach}}">
+<canvas aria-hidden="true"></canvas>
+<main class="card">
+  <h1>Put the studio on your iPad</h1>
+  <div class="code">{{qr}}</div>
+  <div class="how">
+    <ol class="wifi-only">
+      <li>Point the iPad's camera at the code and open the link.</li>
+      <li>Tap Share, then <b>Add to Home Screen</b>.</li>
+    </ol>
+    <p class="wifi-only note">Both devices need the same Wi-Fi. Anyone with this code can read what your agents write, so share it like a password.</p>
+    <p class="local-only note">The studio is open to this computer only. To use it on an iPad, connect to Wi-Fi and run <code>pixel-agent-pals start --wifi</code>.</p>
+    <a class="open" href="./">Open it on this computer</a>
+    <p class="note link">{{link}}</p>
+  </div>
+</main>
+<script type="module">
+  import * as art from './art.js';
+  const canvas = document.querySelector('canvas'), c = canvas.getContext('2d'), still = matchMedia('(prefers-reduced-motion: reduce)');
+  const pals = ['fable', 'opus', 'sonnet', 'haiku'], scale = 4;
+  function draw(ms) {
+    const w = Math.ceil(innerWidth / scale), h = Math.ceil(innerHeight / scale), t = still.matches ? 0 : ms / 1000, floor = h - 34;
+    if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; canvas.style.width = `${w * scale}px`; }
+    art.shell(c, w, h, floor, art.WALLS[0]);
+    for (const x of [0.06, 0.94]) art.windowFrame(c, Math.round(w * x) - (x > 0.5 ? 36 : 0), 17, 36, 27, false, t);
+    art.stringLights(c, w, t, false);
+    art.plant(c, 12, h - 8, t); art.plant(c, w - 12, h - 8, t);
+    pals.forEach((family, i) => art.drawMascot(c, Math.round(w * (0.14 + 0.24 * i)), h - 6, family, 'wave', Math.floor(t * 3 + i * 0.7) % 2, (t + i) % 4 < 0.15));
+  }
+  let last = -100;
+  (function loop(ms = 0) { if (ms - last >= 1000 / 12) { last = ms; draw(ms); } requestAnimationFrame(loop); })();
+</script>
+</body>
+</html>

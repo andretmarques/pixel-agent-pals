@@ -1,0 +1,15 @@
+# Security
+
+## What is exposed
+
+pixel-agent-pals serves a read-only web page from your computer. By default any device on your Wi-Fi can reach the server, and every address except the icon needs a random 128-bit key that is part of the link.
+
+Someone with the link can see your project names, what each agent is doing, and the last message of each agent. They cannot send anything to your agents, change files or read other files.
+
+The connection is plain HTTP. On a network you don't trust, someone could read the traffic, including the key. Run `pixel-agent-pals start --local` there, and only your own computer can open the studio.
+
+To get a new key, run `pixel-agent-pals uninstall` and install again. Old links stop working.
+
+## Report a problem
+
+Please use [private vulnerability reporting](https://github.com/andretmarques/pixel-agent-pals/security/advisories/new) and leave the details out of public issues.

@@ -1,0 +1,578 @@
+"""Checks for the data, the server, the QR code and the login service. Run: python3 tests/test_agents.py
+
+Every test uses a temporary folder, so the real ~/.claude and the real key are never read, and no service is installed.
+"""
+import http.client, json, os, plistlib, sys, tempfile, threading, time
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import agents, demo, pals, qr
+import server as board
+
+LISTING = agents.listing  # other tests replace it
+
+
+def call(name, id, **inp):
+    return {"type": "assistant", "message": {"model": "claude-opus-5-5", "content": [{"type": "tool_use", "id": id, "name": name, "input": inp}]}}
+
+
+def text(s, model="claude-opus-5-5"):
+    return {"type": "assistant", "message": {"model": model, "content": [{"type": "text", "text": s}]}}
+
+
+def compact(rec):
+    return json.dumps(rec, separators=(",", ":"))
+
+
+def user(s):
+    return {"type": "user", "message": {"role": "user", "content": s}}
+
+
+def result(id):
+    return {"type": "user", "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": id, "content": "ok"}]}}
+
+
+def row(project, id, state, since=None, family="opus"):
+    return (project, {"id": id, "name": id, "family": family, "model": "Opus 5.5", "effort": None, "state": state,
+                      "activity": "", "progress": None, "since": since, "link": None, "subagents": []})
+
+
+def snap(*rows):
+    rooms = {}
+    for project, a in rows:
+        rooms.setdefault(project, []).append(a)
+    return {"now": 0, "rooms": [{"project": p, "agents": v} for p, v in rooms.items()], "today": None}
+
+
+def use_root(tmp):
+    """Point agents and server at a temporary ~/.claude and history file."""
+    root = Path(tmp)
+    agents.PROJECTS = root / "projects"
+    agents.SESSIONS = root / "sessions"
+    agents.HISTORY = root / "history.jsonl"
+    agents.PROJECTS.mkdir(exist_ok=True)
+    agents.SESSIONS.mkdir(exist_ok=True)
+    board.WEB = root
+    board.KEY_FILE = root / "key"
+    return root
+
+
+def transcript(root, folder, session, records):
+    d = root / "projects" / folder
+    d.mkdir(parents=True, exist_ok=True)
+    (d / f"{session}.jsonl").write_text("".join(json.dumps(r, separators=(",", ":")) + "\n" for r in records))
+
+
+def test_progress():
+    items = [{"content": f"step {i}", "status": "pending"} for i in range(5)]
+    items[0]["status"] = "in_progress"
+    full = call("mcp__ccd_turn__update_plan", "p1", items=items)
+    assert agents.progress([full]) == (0, 5)
+    assert agents.progress([full, call("mcp__ccd_turn__update_plan", "p2", advance=True),
+                            call("mcp__ccd_turn__update_plan", "p3", advance=True)]) == (2, 5)
+    assert agents.progress([full, call("mcp__ccd_turn__update_plan", "p2", done=[1, 3])]) == (2, 5)
+    newer = [{"content": "x", "status": "completed"}, {"content": "y", "status": "pending"}]
+    assert agents.progress([full, call("mcp__ccd_turn__update_plan", "p4", items=newer)]) == (1, 2)
+    todos = [{"content": "a", "status": "completed"}, {"content": "b", "status": "pending"}]
+    assert agents.progress([call("TodoWrite", "t1", todos=todos)]) == (1, 2)
+    assert agents.progress([text("no list")]) is None
+
+
+def test_question():
+    asked = call("AskUserQuestion", "q1", questions=[{"question": " Close at 18:00? "}])
+    assert agents.question([asked]) == "Close at 18:00?"
+    assert agents.question([call("AskUserQuestion", "q1", questions=[])]) == "Waiting for your answer"
+    assert agents.question([asked, result("q1")]) is None
+    assert agents.question([asked, user("never mind, carry on")]) is None
+    assert agents.question([text("hi")]) is None
+
+
+def test_activity():
+    assert agents.activity([call("Edit", "e", file_path="/x/board.py")]) == "Editing board.py"
+    assert agents.activity([call("Read", "r", file_path="/x/board.py")]) == "Reading board.py"
+    assert agents.activity([call("Bash", "b", command="ls", description="List the files")]) == "List the files"
+    assert agents.activity([call("Bash", "b", command="ls")]) == "Using Bash"
+    assert agents.activity([call("mcp__a__b_c", "m")]) == "Using b c"
+    assert agents.activity([call("Edit", "e", file_path="/x/board.py"), text("done")]) == "Thinking"
+    assert agents.activity([text("only words")]) == "Thinking"
+    assert agents.activity([]) == "Thinking"
+
+
+def test_record_and_recap():
+    with tempfile.TemporaryDirectory() as tmp:
+        h = Path(tmp) / "history.jsonl"
+        now = time.time()
+        working = snap(row("app", "s1", "Working", since=now - 100))
+        idle = snap(row("app", "s1", "Idle", since=now))
+        agents.record(h, None, working, now)
+        assert not h.exists(), "the first snapshot records nothing"
+        agents.record(h, working, idle, now)
+        agents.record(h, idle, idle, now + 10)
+        lines = h.read_text().splitlines()
+        assert len(lines) == 1, lines
+        assert json.loads(lines[0]) == {"at": now, "project": "app", "family": "opus", "seconds": 100}
+        with h.open("a") as f:
+            f.write(json.dumps({"at": now - 2 * 86400, "project": "old", "family": "haiku", "seconds": 999}) + "\n")
+        assert agents.recap(h, now) == {"finished": 1, "models": {"opus": 1}, "busiest": "app"}
+    assert agents.recap(Path(tmp) / "missing.jsonl", now) == {"finished": 0, "models": {}, "busiest": None}
+
+
+def test_snapshot_shape_and_fields():
+    with tempfile.TemporaryDirectory() as tmp:
+        root = use_root(tmp)
+        transcript(root, "-x-app", "s1", [user("fix it"), call("Edit", "e1", file_path="/x/board.py")])
+        (root / "sessions" / "1.json").write_text(json.dumps({"sessionId": "s1", "statusUpdatedAt": 1000000, "bridgeSessionId": "session_abc"}))
+        agents.listing = lambda: [
+            {"sessionId": "s1", "cwd": "/x/app", "name": "Alpha", "status": "busy"},
+            {"sessionId": "s2", "cwd": "/x/app", "name": "Beta", "status": "idle"},
+        ]
+        s = agents.snapshot()
+        assert set(s) == {"now", "rooms", "today"}
+        alpha, beta = s["rooms"][0]["agents"]
+        assert s["rooms"][0]["project"] == "app"
+        assert set(alpha) == {"id", "name", "family", "model", "effort", "state", "activity", "progress", "since", "link", "subagents"}
+        assert (alpha["state"], alpha["activity"], alpha["model"], alpha["family"]) == ("Working", "Editing board.py", "Opus 5.5", "opus")
+        assert (alpha["progress"], alpha["since"], alpha["link"]) == (None, 1000.0, "https://claude.ai/code/session_abc")
+        assert (beta["state"], beta["activity"], beta["link"], beta["model"]) == ("Idle", "", None, "Unknown model")
+
+
+def test_needs_you_from_unanswered_question():
+    with tempfile.TemporaryDirectory() as tmp:
+        root = use_root(tmp)
+        transcript(root, "-x-app", "s1", [user("ask me"), call("AskUserQuestion", "q1", questions=[{"question": "Which one?"}])])
+        agents.listing = lambda: [{"sessionId": "s1", "cwd": "/x/app", "name": "Q", "status": "idle", "pid": 7}]
+        a = agents.snapshot()["rooms"][0]["agents"][0]
+        assert (a["state"], a["activity"]) == ("Needs you", "Which one?")
+        agents.listing = lambda: [{"sessionId": "s1", "cwd": "/x/app", "name": "Q", "status": "idle"}]
+        assert agents.snapshot()["rooms"][0]["agents"][0]["state"] == "Idle", "a closed session waits for nobody"
+
+
+def test_detail_only_for_listed_agents():
+    with tempfile.TemporaryDirectory() as tmp:
+        root = use_root(tmp)
+        records = [call("Bash", f"b{i}", command="x", description=f"step {i}") for i in range(10)]
+        records.append(text("x" * 1000))
+        transcript(root, "-x-app", "s1", records)
+        agents.listing = lambda: [{"sessionId": "s1", "cwd": "/x/app", "name": "Alpha", "status": "busy"}]
+        d = agents.detail("s1")
+        assert d["name"] == "Alpha"
+        assert d["steps"] == [f"step {i}" for i in range(9, 1, -1)], "eight newest, newest first"
+        assert d["message"] == "x" * 600
+        assert agents.detail("../../x") is None
+        assert agents.detail("missing") is None
+
+
+def test_long_transcript_with_half_written_line_is_fast():
+    with tempfile.TemporaryDirectory() as tmp:
+        root = use_root(tmp)
+        filler = (b'{"type":"progress","data":"' + b"a" * 1000 + b'"}\n') * 50000  # about 50 MB
+        d = root / "projects" / "-x-big"
+        d.mkdir(parents=True)
+        log = d / "s9.jsonl"
+        with log.open("wb") as f:
+            f.write((compact(call("Bash", "old", command="x", description="far away")) + "\n").encode())
+            f.write(filler)
+            f.write((compact(text("near the end", model="claude-sonnet-5-5")) + "\n").encode())
+            f.write(b'{"type":"assistant","mess')
+        agents.listing = lambda: [{"sessionId": "s9", "cwd": "/x/big", "name": "Big", "status": "busy"}]
+        started = time.time()
+        a = agents.snapshot()["rooms"][0]["agents"][0]
+        assert time.time() - started < 1.0, "a page must not wait on a big transcript"
+        assert (a["model"], a["activity"]) == ("Sonnet 5.5", "Thinking")
+
+
+def test_server_routes_and_key():
+    with tempfile.TemporaryDirectory() as tmp:
+        root = use_root(tmp)
+        for name, body in (("studio.html", b"<p>studio</p>"), ("studio.css", b"a{}"), ("studio.js", b"1"), ("art.js", b"2"), ("icon.png", b"png"), ("scan.html", b"{{reach}} {{link}} {{qr}}")):
+            (root / name).write_bytes(body)
+        transcript(root, "-x-app", "s1", [call("Bash", "b", command="x", description="Run tests")])
+        agents.listing = lambda: [{"sessionId": "s1", "cwd": "/x/app", "name": "Alpha", "status": "busy"}]
+        server = board.make_server("127.0.0.1", 0)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        port = server.server_address[1]
+        try:
+            key = (root / "key").read_text().strip()
+            board.refresh()
+
+            def get(path):
+                c = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+                c.request("GET", path)
+                r = c.getresponse()
+                body = r.read()
+                c.close()
+                return r.status, r.getheader("Cache-Control"), r.getheader("Location"), body
+
+            assert get("/icon.png")[0] == 200
+            assert get("/state.json")[0] == 404, "state needs the key"
+            assert get("/wrong-key/state.json")[0] == 404
+            assert get(f"/{key}")[2] == f"/{key}/"
+            status, cache, _, body = get(f"/{key}/")
+            assert (status, cache, body) == (200, "no-store", b"<p>studio</p>")
+            status, _, _, body = get(f"/{key}/state.json")
+            state = json.loads(body)
+            assert status == 200 and state["rooms"][0]["agents"][0]["activity"] == "Run tests"
+            assert get(f"/{key}/agent/s1.json")[0] == 200
+            assert get(f"/{key}/agent/nope.json")[0] == 404
+            assert get(f"/{key}/agent/../../x.json")[0] == 404
+            assert get(f"/{key}/key")[0] == 404
+            assert get(f"/{key}/../key")[0] == 404
+            assert get(f"/{key}/studio.css")[0] == 200 and get(f"/{key}/art.js")[0] == 200
+            assert get("/nothing")[0] == 404 and get("/scan")[0] == 404
+            assert get(f"/{key}/scan")[3].startswith(f"local http://localhost:0/{key}/ <svg".encode())
+        finally:
+            server.shutdown()
+            server.server_close()
+
+
+def test_poller_keeps_last_good_rooms_on_error():
+    with tempfile.TemporaryDirectory() as tmp:
+        root = use_root(tmp)
+        board.make_server("127.0.0.1", 0).server_close()  # creates the key in the temporary folder
+        transcript(root, "-x-app", "s1", [call("Bash", "b", command="x", description="Run tests")])
+        good = lambda: [{"sessionId": "s1", "cwd": "/x/app", "name": "Alpha", "status": "busy"}]
+
+        def broken():
+            raise OSError("claude not found")
+
+        agents.listing = good
+        board.refresh()
+        agents.listing = broken
+        board.refresh()
+        state = board.shared["state"]
+        assert state["error"] == board.UNREADABLE and state["rooms"][0]["agents"][0]["name"] == "Alpha"
+        agents.listing = good
+        board.refresh()
+        assert "error" not in board.shared["state"]
+
+
+def test_names_and_projects():
+    assert [agents.model_name(m) for m in ("claude-opus-5-5", "haiku", "claude-sonnet-5-20260101", "gpt", None)] == ["Opus 5.5", "Haiku", "Sonnet 5", "Unknown model", "Unknown model"]
+    assert [agents.family(m) for m in ("claude-fable-1", "claude-haiku-5-5", "gpt", None)] == ["fable", "haiku", "unknown", "unknown"]
+    assert [agents.project(p) for p in ("/x/app", "/x/app/.claude/worktrees/fix", "/x/app-wt/fix", "/x/bot/task-workspaces/1/2", "/x/scratch-workspaces/9", str(Path.home()))] == ["app", "app", "app", "bot", "No project", "Home folder"]
+
+
+def test_tool_lines():
+    assert agents.describe_tool(call("Write", "w", file_path="/x/new.md")["message"]["content"][0]) == "Writing new.md"
+    assert agents.describe_tool(call("MultiEdit", "m", file_path="/x/a.py")["message"]["content"][0]) == "Editing a.py"
+    assert agents.describe_tool(call("Read", "r", file_path=None)["message"]["content"][0]) == "Using Read"
+    assert agents.describe_tool(call("AskUserQuestion", "q")["message"]["content"][0]) == "Asking you a question"
+    assert agents.describe_tool(call("Bash", "b", description="   ")["message"]["content"][0]) == "Using Bash"
+    assert agents.activity([call("Bash", "b1", description="first"), call("Edit", "e", file_path="/x/last.py")]) == "Editing last.py"
+
+
+def test_progress_edges():
+    items = [{"content": f"s{i}", "status": "pending"} for i in range(3)]
+    full = call("TodoWrite", "t", todos=items)
+    assert agents.progress([full]) == (0, 3), "no step is in progress yet"
+    assert agents.progress([full, call("mcp__ccd_turn__update_plan", "a", advance=True)]) == (0, 3)
+    assert agents.progress([full, call("mcp__ccd_turn__update_plan", "a", advance=True), call("mcp__ccd_turn__update_plan", "b", advance=True)]) == (1, 3)
+    assert agents.progress([full, call("mcp__ccd_turn__update_plan", "s", start=2, done=[9, 0, "x"])]) == (0, 3), "out-of-range and non-number entries are ignored"
+    assert agents.progress([call("mcp__ccd_turn__update_plan", "n", items="no")]) is None
+    assert agents.progress([call("mcp__ccd_turn__update_plan", "u", advance=True)]) is None, "updates without a list do nothing"
+
+
+def test_cache_keeps_one_version_per_file():
+    with tempfile.TemporaryDirectory() as tmp:
+        root = use_root(tmp)
+        transcript(root, "-x-app", "busy", [text("hi")])
+        log = agents.transcript("busy")
+        agents._digests.clear()
+        for mtime in range(1, 200):
+            os.utime(log, (mtime, mtime))
+            agents._cached(log)
+        assert len(agents._digests) == 1
+        for n in range(agents.KEPT + 20):
+            agents._cached(Path(tmp) / f"missing-{n}")
+        assert len(agents._digests) == agents.KEPT
+
+
+def test_history_failure_keeps_the_page():
+    real, kept = (agents.snapshot, agents.record), dict(board.shared)
+    def full(*a):
+        raise OSError("disk full")
+    agents.snapshot, agents.record = (lambda: {"now": 1, "rooms": [], "today": None}), full
+    try:
+        board.refresh()
+        assert "error" not in board.shared["state"] and board.shared["previous"]["now"] == 1
+    finally:
+        agents.snapshot, agents.record = real
+        board.shared.clear(); board.shared.update(kept)
+
+
+def test_empty_plan_shows_no_progress():
+    assert agents.progress([call("mcp__ccd_turn__update_plan", "p", items=[])]) is None
+
+
+def test_question_edges():
+    first, second = (call("AskUserQuestion", i, questions=[{"question": i}]) for i in ("q1", "q2"))
+    assert agents.question([first, result("q1"), second]) == "q2"
+    assert agents.question([first, result("q1"), text("thanks")]) is None
+    assert agents.question([first, result("another call")]) == "q1", "only its own result answers a question"
+
+
+def test_listing_drops_dead_background_agents():
+    with tempfile.TemporaryDirectory() as tmp:
+        root = use_root(tmp)
+        transcript(root, "-x-app", "kept", [text("hi")])
+        rows = [{"sessionId": "open", "pid": 7}, {"sessionId": "kept", "state": "blocked"}, {"sessionId": "gone", "state": "blocked"}]
+        real = agents.subprocess.run
+        agents.subprocess.run = lambda *a, **k: type("Done", (), {"stdout": json.dumps(rows)})
+        try:
+            assert [a["sessionId"] for a in LISTING()] == ["open", "kept"]
+        finally:
+            agents.subprocess.run = real
+
+
+def test_subagents_and_link():
+    with tempfile.TemporaryDirectory() as tmp:
+        root = use_root(tmp)
+        transcript(root, "-x-app", "s1", [call("Bash", "b", command="x", description="Parent")])
+        sub = root / "projects" / "-x-app" / "s1" / "subagents"
+        sub.mkdir(parents=True)
+        (sub / "agent-run.jsonl").write_text(compact(text("working", model="claude-haiku-5-5")) + "\n")
+        (sub / "agent-run.meta.json").write_text(json.dumps({"description": "Zeta check"}))
+        (sub / "agent-done.jsonl").write_text(compact(text("done", model="claude-haiku-5-5")) + "\n")
+        (sub / "agent-done.meta.json").write_text(json.dumps({"description": "Done one", "finished": True}))
+        (sub / "agent-old.jsonl").write_text(compact(text("old")) + "\n")
+        (sub / "agent-old.meta.json").write_text(json.dumps({"description": "Old one"}))
+        old = time.time() - agents.ACTIVE_SECONDS - 60
+        os.utime(sub / "agent-old.jsonl", (old, old))
+        (root / "sessions" / "2.json").write_text(json.dumps({"sessionId": "s1", "statusUpdatedAt": 5000, "bridgeSessionId": "local_abc"}))
+        agents.listing = lambda: [{"sessionId": "s1", "cwd": "/x/app", "name": "Alpha", "status": "idle"}]
+        a = agents.snapshot()["rooms"][0]["agents"][0]
+        assert [s["name"] for s in a["subagents"]] == ["Zeta check"]
+        assert a["subagents"][0] == {"id": "agent-run", "name": "Zeta check", "family": "haiku", "model": "Haiku 5.5", "effort": None, "state": "Working"}
+        assert a["link"] is None, "only a session_ bridge id makes a link"
+        assert a["since"] == 5.0
+
+
+def test_record_edges():
+    with tempfile.TemporaryDirectory() as tmp:
+        h = Path(tmp) / "history.jsonl"
+        now = time.time()
+        before = snap(row("app", "s1", "Working", since=None), row("app", "s2", "Working", since=now - 50, family="sonnet"))
+        after = snap(row("app", "s1", "Idle", since=None), row("app", "s3", "Idle", since=now, family="haiku"))
+        agents.record(h, before, after, now)
+        lines = [json.loads(x) for x in h.read_text().splitlines()]
+        assert lines == [{"at": now, "project": "app", "family": "opus", "seconds": 0}], "no start time gives 0 seconds; a closed agent is not a finish"
+        agents.record(h, snap(row("app", "s4", "Needs you", since=now - 9)), snap(row("app", "s4", "Idle", since=now)), now)
+        assert len(h.read_text().splitlines()) == 1, "Needs you to Idle is not a finish"
+
+
+def test_recap_edges():
+    with tempfile.TemporaryDirectory() as tmp:
+        h = Path(tmp) / "history.jsonl"
+        now = time.time()
+        h.write_text("\n".join([
+            json.dumps({"at": now, "project": "a", "family": "haiku", "seconds": 0}),
+            json.dumps({"at": now, "project": "b", "family": "haiku", "seconds": 0}),
+            "not json",
+            json.dumps({"at": now}),
+        ]) + "\n")
+        assert agents.recap(h, now) == {"finished": 2, "models": {"haiku": 2}, "busiest": None}, "no working seconds means no busiest project"
+        with h.open("a") as f:
+            f.write(json.dumps({"at": now, "project": "c", "family": "opus", "seconds": 30}) + "\n")
+        assert agents.recap(h, now)["busiest"] == "c"
+
+
+def test_detail_without_text():
+    with tempfile.TemporaryDirectory() as tmp:
+        root = use_root(tmp)
+        transcript(root, "-x-app", "s1", [user("hello")])
+        agents.listing = lambda: [{"sessionId": "s1", "cwd": "/x/app", "name": "Alpha", "status": "idle"}]
+        d = agents.detail("s1")
+        assert (d["steps"], d["message"], d["activity"]) == ([], None, "")
+
+
+def test_key_file_is_private_and_stable():
+    with tempfile.TemporaryDirectory() as tmp:
+        root = use_root(tmp)
+        board.make_server("127.0.0.1", 0).server_close()
+        first = (root / "key").read_text()
+        assert len(first.strip()) >= 16 and (root / "key").stat().st_mode & 0o777 == 0o600
+        board.make_server("127.0.0.1", 0).server_close()
+        assert (root / "key").read_text() == first, "an existing key is kept"
+
+
+def test_states_and_order():
+    with tempfile.TemporaryDirectory() as tmp:
+        root = use_root(tmp)
+        transcript(root, "-x-Zed", "z1", [call("Bash", "b", command="x", description="Zed work")])
+        transcript(root, "-x-app", "a1", [text("just words")])
+        listing = [
+            {"sessionId": "z1", "cwd": "/x/Zed", "name": "beta", "status": "working"},
+            {"sessionId": "a1", "cwd": "/x/app", "name": "Gamma", "state": "waiting"},
+            {"sessionId": "a2", "cwd": "/x/app", "name": "alpha", "status": "something-new"},
+            {"sessionId": "a3", "cwd": "/x/app", "name": "delta", "status": "busy"},
+        ]
+        agents.listing = lambda: listing
+        s = agents.snapshot()
+        assert [r["project"] for r in s["rooms"]] == ["app", "Zed"], "rooms sort without case"
+        app = s["rooms"][0]["agents"]
+        assert [a["name"] for a in app] == ["alpha", "delta", "Gamma"], "agents sort by name"
+        assert [a["state"] for a in app] == ["Idle", "Working", "Needs you"]
+        assert app[2]["activity"] == "Waiting for you" and app[0]["activity"] == ""
+        assert s["rooms"][1]["agents"][0]["activity"] == "Zed work"
+
+
+def test_reads_stop_at_the_cap():
+    with tempfile.TemporaryDirectory() as tmp:
+        root = use_root(tmp)
+        far = root / "projects" / "-x-far"
+        far.mkdir(parents=True)
+        pad = (b'{"type":"progress","data":"' + b"b" * 1000 + b'"}\n') * 9000  # about 9 MB of other records
+        (far / "f1.jsonl").write_bytes(compact(text("very old", model="claude-opus-5-5")).encode() + b"\n" + pad)
+        assert agents.digest(far / "f1.jsonl")["model"] is None, "a model more than 8 MB back is not read"
+        assert agents.digest(far / "f1.jsonl")["turns"] == []
+        assert agents._cached(far / "f1.jsonl") is agents._cached(far / "f1.jsonl"), "the cache holds unchanged files"
+
+
+def test_subagent_fallbacks():
+    with tempfile.TemporaryDirectory() as tmp:
+        root = use_root(tmp)
+        sub = root / "projects" / "-x-app" / "p1" / "subagents" / "deep"
+        sub.mkdir(parents=True)
+        (sub / "agent-k.jsonl").write_text(compact(text("hi", model="claude-sonnet-5-5")) + "\n")
+        (sub / "agent-k.meta.json").write_text(json.dumps({"agentType": "Explore", "model": "claude-haiku-5-5", "effort": "low"}))
+        (sub / "agent-n.jsonl").write_text("")
+        (sub / "agent-n.meta.json").write_text("[]")
+        assert [(s["name"], s["model"], s["effort"]) for s in agents.subagents("p1", time.time())] == [("Explore", "Sonnet 5.5", "low"), ("Subagent", "Unknown model", None)], "meta fills in what the transcript lacks; bad meta is ignored"
+
+
+def test_http_content_types_and_missing_files():
+    with tempfile.TemporaryDirectory() as tmp:
+        root = use_root(tmp)
+        (root / "studio.html").write_bytes(b"<p>studio</p>")
+        (root / "icon.png").write_bytes(b"png")
+        agents.listing = lambda: []
+        server = board.make_server("127.0.0.1", 0)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        port = server.server_address[1]
+        key = (root / "key").read_text().strip()
+
+        def get(path):
+            c = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+            c.request("GET", path)
+            r = c.getresponse()
+            body = r.read()
+            c.close()
+            return r.status, r.getheader("Content-Type"), body
+
+        try:
+            board.refresh()
+            assert get("/icon.png")[1] == "image/png"
+            assert get(f"/{key}/")[1].startswith("text/html")
+            assert get(f"/{key}/state.json")[1] == "application/json"
+            assert get(f"/{key}/studio.css")[0] == 404, "a missing static file is a 404, not a crash"
+            assert get(f"/{key}/agent/none.json")[0] == 404
+            assert get(f"/{key}/?x=1")[0] == 200, "a query string does not change the route"
+        finally:
+            server.shutdown()
+            server.server_close()
+
+
+def test_missing_claude_says_so():
+    real, kept = agents.snapshot, dict(board.shared)
+    def missing():
+        raise FileNotFoundError("claude")
+    agents.snapshot = missing
+    try:
+        board.refresh()
+        assert board.shared["state"]["error"] == board.NOT_FOUND
+    finally:
+        agents.snapshot = real
+        board.shared.clear(); board.shared.update(kept)
+
+
+def test_qr_code():
+    """The squares for a known link. The picture was read back by a real scanner when this was recorded."""
+    import hashlib
+    grid = qr.matrix("http://my-mac.local:7257/abcdefghijklmnopqrstuv/")
+    assert len(grid) == 37 and all(len(row) == 37 and None not in row for row in grid)
+    assert hashlib.sha256(str(grid).encode()).hexdigest()[:16] == "a56ffca57fdb430b"
+    try:
+        qr.matrix("x" * 107)
+        assert False, "a link that doesn't fit must not give a broken code"
+    except ValueError:
+        pass
+
+
+def test_demo_matches_the_real_shape():
+    with tempfile.TemporaryDirectory() as tmp:
+        root = use_root(tmp)
+        transcript(root, "-x-app", "s1", [text("hi")])
+        agents.listing = lambda: [{"sessionId": "s1", "cwd": "/x/app", "name": "Alpha", "status": "busy"}]
+        real, made_up = agents.snapshot(), demo.snapshot()
+        assert real.keys() == made_up.keys() and real["today"].keys() == made_up["today"].keys()
+        assert real["rooms"][0]["agents"][0].keys() == made_up["rooms"][0]["agents"][0].keys()
+        assert agents.detail("s1").keys() == demo.detail("demo-0").keys() and demo.detail("nope") is None
+
+
+def test_settings_survive_bad_files():
+    with tempfile.TemporaryDirectory() as tmp:
+        pals.SETTINGS = Path(tmp) / "settings.json"
+        assert pals.settings() == {"wifi": True, "port": 7257}
+        for body, expected in (('{"wifi": false, "port": 9000}', (False, 9000)), ("broken", (True, 7257)), ('{"port": 0}', (True, 7257)), ('{"port": 99999}', (True, 7257)), ('{"port": "9"}', (True, 7257))):
+            pals.SETTINGS.write_text(body)
+            assert tuple(pals.settings().values()) == expected
+
+
+def test_uninstall_leaves_other_folders_alone():
+    with tempfile.TemporaryDirectory() as tmp:
+        kept, pals.DATA = pals.DATA, Path(tmp)
+        try:
+            (Path(tmp) / "app").mkdir()
+            (Path(tmp) / "app/precious").touch()
+            (Path(tmp) / "key").touch()
+            try:
+                pals.uninstall()
+                assert False, "it must refuse"
+            except SystemExit:
+                pass
+            assert (Path(tmp) / "app/precious").exists() and (Path(tmp) / "key").exists()
+        finally:
+            pals.DATA = kept
+
+
+def test_key_is_never_empty():
+    with tempfile.TemporaryDirectory() as tmp:
+        use_root(tmp)
+        board.KEY_FILE.touch()
+        first = board.key()
+        assert len(first) >= 16 and board.key() == first and board.KEY_FILE.stat().st_mode & 0o777 == 0o600
+
+
+def test_blocked_folder_says_so():
+    with tempfile.TemporaryDirectory() as tmp:
+        use_root(tmp)
+        kept, listdir = dict(board.shared), os.listdir
+        def blocked(*a):
+            raise PermissionError(1, "Operation not permitted")
+        agents.os.listdir = blocked
+        try:
+            board.refresh()
+            assert board.shared["state"]["error"] == board.BLOCKED
+        finally:
+            agents.os.listdir = listdir
+            board.shared.clear(); board.shared.update(kept)
+
+
+def test_service_file():
+    kept = pals.MAC
+    try:
+        pals.MAC = True
+        plist = plistlib.loads(pals.service_file())
+        assert plist["ProgramArguments"][-1] == "serve" and plist["EnvironmentVariables"]["PATH"] == os.environ["PATH"]
+        pals.MAC = False
+        unit = pals.service_file().decode()
+        assert 'serve"\n' in unit and 'Environment="PATH=' in unit and "WantedBy=default.target" in unit
+    finally:
+        pals.MAC = kept
+
+
+if __name__ == "__main__":
+    for name, fn in list(globals().items()):
+        if name.startswith("test_") and callable(fn):
+            fn()
+    print("ok")

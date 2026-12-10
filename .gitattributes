@@ -1,0 +1,5 @@
+# The installer downloads only what runs.
+docs export-ignore
+_tools export-ignore
+tests export-ignore
+.github export-ignore
