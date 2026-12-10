@@ -11,14 +11,14 @@ Shows Claude Code agents as a pixel studio on any screen on the local network. W
 - [qr.py](qr.py): the QR code for the link.
 - `web/`: the page. `studio.css` holds the color and size tokens, `studio.js` layout, movement and refresh, `art.js` all pixel art and canvas colors, `scan.html` the page that opens after installing.
 - [install.sh](install.sh): install and update. `.gitattributes` keeps `docs/`, `tests/`, `_tools/` and `.github/` out of the download.
-- `tests/`: `test_agents.py` runs every check, including those of `test_names.py`. No packages.
-- `_tools/`: makes every picture in `docs/`. Never edit those by hand.
+- `tests/`: `test_agents.py` runs every check, including those of `test_names.py` and `test_readme.py`, which fails when the README or its pictures fall behind the code. No packages.
+- `_tools/`: `pictures.py` makes every picture in `docs/` and records what they were made from in `docs/pictures.json`; `stamp.py` computes that record. Never edit those by hand.
 
 ## Run and check
 
 - `python3 tests/test_agents.py` prints `ok`. It never reads the real `~/.claude`, and installs nothing.
 - `python3 pals.py demo --local` opens the demo without installing.
-- `uv run --no-project --with playwright python _tools/pictures.py` remakes the pictures. Run it when the look changes, and commit pictures rarely: every version stays in git history.
+- `uv run --no-project --with playwright python _tools/pictures.py` remakes the pictures. Run it when the look changes, and commit the pictures it changes with that change: it leaves unchanged pictures alone.
 - `PIXEL_AGENT_PALS_HOME`, `PIXEL_AGENT_PALS_BIN` and `PIXEL_AGENT_PALS_SOURCE` point an install at other folders or a local archive, for testing.
 
 ## Rules
@@ -29,6 +29,7 @@ Shows Claude Code agents as a pixel studio on any screen on the local network. W
 - Sizes in rem, spacing in px, colors only from tokens in `studio.css` or palettes in `art.js`.
 - Six rooms with 12 agents fit one screen at 1180x820. Agent names are at least 1.0625rem and text contrast at least 4.5:1, day and evening. With Reduce Motion on, mascots change place without walking.
 - Demo data and pictures use invented projects only.
+- A change people will notice updates the README in the same pull request. `tests/test_readme.py` fails when its pictures, commands, numbers or kinds of information fall behind; add a new kind of information to `COVERED` there.
 
 ## Status
 
