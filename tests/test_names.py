@@ -1,10 +1,10 @@
 """Checks for the names of agents and rooms. Run with the others: python3 tests/test_agents.py"""
-import json, tempfile, time
+import json, os, shutil, tempfile, time
 from pathlib import Path
 from unittest import mock
 
 import agents
-from test_agents import NOON, compact, row, snap, text, use_root, transcript, user
+from test_agents import NOON, compact, make_repo, row, snap, text, use_root, transcript, user
 
 
 def first_name(tmp, records, source="derived", sid="n1"):
@@ -169,3 +169,44 @@ def test_today_lists_a_renamed_agent_once_under_its_newest_name():
         live = snap(row("app", "a", "Working", since=NOON - 30))["rooms"]
         live[0]["agents"][0]["name"] = "Fix the login page for good"
         assert agents.recap(h, NOON, live)["projects"][0]["agents"] == [{"name": "Fix the login page for good", "family": "opus", "seconds": 210}]
+
+
+def test_two_projects_with_one_folder_name_get_two_rooms():
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp = Path(tmp)
+        a, b, c = (make_repo(tmp / p, "web") for p in ("client-a", "client-b/shared", "client-c/shared"))
+        for d in (a, b, c):
+            (d / "src").mkdir()
+        assert [agents.project(str(d / "src")) for d in (a, b, c)] == ["web", "shared/web", "client-c/shared/web"], "the first keeps the plain name"
+        assert [agents.repository(d / "src") for d in (a, a, b)] == ["web", "web", "shared/web"], "the same folder keeps its name"
+        (tmp / "link").symlink_to(a)
+        other = make_repo(tmp / "elsewhere", "tree", worktree_of=b)
+        assert agents.project(str(tmp / "link" / "src")) == agents.project(str(a)) == "web", "a link is the same project"
+        assert agents.project(str(other)) == "shared/web", "a worktree is its main repository's project"
+        swapped = Path(str(a).swapcase())
+        assert not swapped.exists() or agents.project(str(swapped)) == "web", "capitals make no second room"
+        shutil.rmtree(a)
+        d = make_repo(tmp / "client-d", "web")
+        assert agents.project(str(d)) == "web", "a name is free when its folder is gone"
+        assert agents.project(str(b)) == "shared/web", "and nobody else is renamed"
+        gone = tmp / "gone" / "web"
+        assert agents.project(str(gone)) == "web" and agents.project(str(tmp / "other" / "web-wt" / "x")) == "web", "a folder that is not there keeps its plain name"
+        orphan = make_repo(tmp / "o", "tree", worktree_of=tmp / "missing" / "web")
+        assert agents.project(str(orphan)) == "web", "a worktree whose repository is gone keeps its plain name"
+
+
+def test_the_time_of_two_same_named_projects_is_recorded_apart():
+    agents._counted.clear()
+    agents._rooms.clear()
+    with tempfile.TemporaryDirectory() as tmp:
+        root, tmp = use_root(tmp), Path(tmp)
+        a, b = make_repo(tmp / "client-a", "web"), make_repo(tmp / "client-b", "web")
+        start = time.time() - 100
+        agents.listing = lambda: [{"sessionId": s, "cwd": str(d), "name": s, "status": "busy"} for s, d in (("s1", a), ("s2", b))]
+        for s in ("s1", "s2"):
+            (root / "sessions" / f"{s}.json").write_text(json.dumps({"sessionId": s, "statusUpdatedAt": start * 1000}))
+        first = agents.snapshot()
+        later = {**first, "now": first["now"] + 10, "rooms": [{**r, "agents": [{**x, "state": "Idle"} for x in r["agents"]]} for r in first["rooms"]]}
+        agents.record(agents.HISTORY, first, later, later["now"])
+        today = agents.recap(agents.HISTORY, later["now"])
+        assert sorted(p["project"] for p in today["projects"]) == ["client-b/web", "web"], today

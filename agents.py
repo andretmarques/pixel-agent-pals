@@ -52,7 +52,38 @@ def project(cwd):
         return found
     cwd = re.split(r"/\.claude/worktrees/|/task-workspaces/", cwd)[0]
     worktree = re.search(r"/([^/]+)-wt(/|$)", cwd)
-    return worktree[1] if worktree else Path(cwd).name
+    return worktree[1] if worktree else label(cwd)
+
+
+def _identity(folder):
+    try:
+        st = os.stat(folder)
+        return st.st_dev, st.st_ino
+    except (OSError, ValueError):
+        return None
+
+
+# label -> (identity, folder). shortcut: kept in memory, so after a restart the other project may get the plain name.
+_labels = {}
+
+
+def label(folder):
+    """A project folder's name, with as many parents as it takes to differ from another existing project's. A folder is told
+    apart by device and inode, so a link, a worktree or different capitals make no second room. A missing folder keeps its plain name."""
+    folder, key = Path(folder), _identity(folder)
+    if key is None:
+        return folder.name
+    for name, (known, where) in _labels.items():
+        if known == key and _identity(where) == key:
+            return name
+    parts = folder.parts[1:] or (folder.name,)
+    for depth in range(1, len(parts) + 1):
+        name = "/".join(parts[-depth:])
+        held = _labels.get(name)
+        if not held or _identity(held[1]) != held[0]:
+            _labels[name] = (key, folder)
+            return name
+    return "/".join(parts)
 
 
 def repository(folder):
@@ -66,7 +97,7 @@ def repository(folder):
             if git.is_dir() or git.is_file():
                 tree = git.is_file() and re.search(r"^gitdir: (.*?)(?:/\.git|\.git)/worktrees/", git.read_text(), re.M)
                 name = Path(tree[1]).name if tree else d.name
-                return None if not name or name.startswith(".") else name
+                return None if not name or name.startswith(".") else label(tree[1] if tree else d)
     except (OSError, ValueError):
         pass
     return None
