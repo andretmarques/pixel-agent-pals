@@ -1,6 +1,8 @@
 """A made-up studio on a 90-second loop, for trying the app without Claude Code and for the README pictures."""
 import time
 
+from agents import HOME_SECONDS
+
 clock = time.time
 LOOP = 90
 MODELS = {"fable": "Fable 5.2", "opus": "Opus 5.5", "sonnet": "Sonnet 5.5", "haiku": "Haiku 5.5"}
@@ -45,7 +47,7 @@ def snapshot():
     now, rooms, home = clock(), {}, []
     for i, row in enumerate(CAST):
         a = _agent(i, now)
-        if [s for s in row[-1] if s[0] <= now % LOOP][-1][1] == "Home":
+        if a["state"] == "Idle" and now - a["since"] > HOME_SECONDS:  # the same rule as the real studio
             home.append({**a, "project": row[0]})
         else:
             rooms.setdefault(row[0], []).append(a)

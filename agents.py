@@ -221,23 +221,19 @@ def subagents(session, now):
 def describe(agent, now, sessions):
     sid = agent["sessionId"]
     info = sessions.get(sid, {})
-    log = transcript(sid)
-    seen = _cached(log)
+    seen = _cached(transcript(sid))
     state = STATES.get(agent.get("status") or agent.get("state") or "", "Idle")
     asked = question(seen["turns"])
     if asked and agent.get("pid"):  # a session that was closed mid-question waits for nobody
         state = "Needs you"
     doing = "" if state == "Idle" else asked or "Waiting for you" if state == "Needs you" else activity(seen["turns"])
-    since = info["statusUpdatedAt"] / 1000 if info.get("statusUpdatedAt") else None
-    if since is None and state == "Idle" and log:
-        since = modified(log) or None  # Claude Code gave no time: the last words in the transcript are the best sign
     bridge = info.get("bridgeSessionId")
     points = progress(seen["plan"])
     return {"id": sid, "name": agent.get("name") or "Unnamed agent", "family": family(seen["model"]),
             "model": model_name(seen["model"]), "effort": seen["effort"], "state": state,
             "activity": doing,
             "progress": list(points) if points else None,
-            "since": since,
+            "since": info["statusUpdatedAt"] / 1000 if info.get("statusUpdatedAt") else None,
             "link": f"https://claude.ai/code/{bridge}" if isinstance(bridge, str) and bridge.startswith("session_") else None,
             "subagents": subagents(sid, now)}
 
@@ -277,6 +273,14 @@ _counted = {}
 def began(a):
     """When the current stretch of work started: the later of the status change and the last time already counted."""
     return max(filter(None, (a.get("since"), _counted.get(a["id"]))), default=None)
+
+
+def last_sign(sid, since):
+    """When the session last showed life: its status time, else its transcript's change time, or a helper's if later.
+    Change times only, no reads. A helper counts finished or not, since many never record that they finished."""
+    log = transcript(sid)
+    times = [since or (log and modified(log))] + [modified(h) for h in PROJECTS.glob(f"*/{sid}/subagents/**/agent-*.jsonl")]
+    return max(filter(None, times), default=None)
 
 
 def people(s):
@@ -368,8 +372,10 @@ def snapshot():
     rooms, home = {}, []
     for agent in listing():
         where, a = project(agent["cwd"]), describe(agent, now, sessions)
-        if a["state"] == "Idle" and a["since"] and now - a["since"] > HOME_SECONDS and not a["subagents"]:
-            home.append({**a, "project": where})
+        word = agent.get("status") or agent.get("state")
+        sign = last_sign(a["id"], a["since"]) if a["state"] == "Idle" and not a["subagents"] and (word == "idle" or not agent.get("pid")) else None
+        if sign and now - sign > HOME_SECONDS:  # an unknown word with a live process may be work, so it stays
+            home.append({**a, "project": where, "since": sign})
         else:
             rooms.setdefault(where, []).append(a)
     return {"now": now, "today": None, "home": sorted(home, key=lambda a: a["name"].lower()),

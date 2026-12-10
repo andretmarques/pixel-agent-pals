@@ -765,6 +765,52 @@ def test_an_agent_at_home_is_idle_for_the_record():
         assert [x["seconds"] for x in lines_of(h)] == [105], "it stopped working at its status time, it did not go missing"
 
 
+def aged(path, seconds):
+    os.utime(path, (time.time() - seconds,) * 2)
+
+
+def test_going_home_looks_at_helpers_and_the_status_word():
+    with tempfile.TemporaryDirectory() as tmp:
+        root = use_root(tmp)
+        now = time.time()
+        listing = []
+        for sid, status, pid, minutes in [("quiet", "idle", 1, 40), ("late", "idle", 1, 40), ("run", "running", 1, 40), ("bare", None, None, 40), ("nopid", "running", None, 40)]:
+            transcript(root, "-x-app", sid, [text("hi")])
+            if sid != "bare":
+                (root / "sessions" / f"{sid}.json").write_text(json.dumps({"sessionId": sid, "statusUpdatedAt": (now - minutes * 60) * 1000}))
+            aged(root / "projects" / "-x-app" / f"{sid}.jsonl", 40 * 60 if sid == "bare" else 10)
+            listing.append({"sessionId": sid, "cwd": "/x/app", "name": sid, **({"status": status} if status else {}), **({"pid": pid} if pid else {})})
+        for sid, silent in (("quiet", 5), ("late", 31)):  # a helper that stopped writing, not counted as running any more
+            log = root / "projects" / "-x-app" / sid / "subagents" / "agent-1.jsonl"
+            log.parent.mkdir(parents=True)
+            log.write_text(json.dumps(text("busy")) + "\n")
+            aged(log, silent * 60)
+        agents.listing = lambda: listing
+        s = agents.snapshot()
+        assert [a["name"] for a in s["rooms"][0]["agents"]] == ["quiet", "run"], "a helper that wrote 5 minutes ago and a live process with an unknown word stay"
+        assert sorted(a["name"] for a in s["home"]) == ["bare", "late", "nopid"]
+        by = {a["name"]: a for a in s["home"]}
+        assert abs(s["now"] - by["late"]["since"] - 31 * 60) < 5, "the list says how long since the last sign of life"
+        assert abs(s["now"] - by["bare"]["since"] - 40 * 60) < 5, "without a status time the transcript time is the sign"
+        assert agents.describe(listing[3], now, {})["since"] is None, "describe keeps what Claude Code says"
+
+
+def test_a_missing_status_time_changes_no_time_worked():
+    with tempfile.TemporaryDirectory() as tmp:
+        root = use_root(tmp)
+        transcript(root, "-x-app", "s1", [text("hi")])
+        agents._counted.clear()
+        row = {"sessionId": "s1", "cwd": "/x/app", "name": "s1", "status": "busy"}
+        agents.listing = lambda: [row]
+        first = agents.snapshot()
+        agents.record(agents.HISTORY, None, first, first["now"])
+        row["status"] = "idle"
+        aged(root / "projects" / "-x-app" / "s1.jsonl", 0)
+        second = {**agents.snapshot(), "now": first["now"] + 20}
+        agents.record(agents.HISTORY, first, second, second["now"])
+        assert [x["seconds"] for x in lines_of(agents.HISTORY)] == [20], "the transcript's change time does not end the stretch"
+
+
 def test_service_file():
     kept = pals.MAC
     try:
