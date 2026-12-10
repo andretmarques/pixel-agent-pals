@@ -373,7 +373,9 @@ class _Followed:
 
 _followed = {}  # log -> _Followed
 _following = threading.Lock()  # guards _followed and the reads that fill it; never _lock, which name lookups hold during a first read
-FOLLOW = re.compile(b"|".join(re.escape(n) for n in (b"backgroundTaskId", b"<task-id>", b'"Bash"', *(f'"{n}"'.encode() for n in STOPS))))  # one pass per piece
+FOLLOW = re.compile(b"|".join(re.escape(n) for n in (b"backgroundTaskId", b"<task-id>", b'"Bash"', *(f'"{n}"'.encode() for n in STOPS))))
+RESULT_ID = re.compile(rb'"tool_use_id"\s*:\s*"([^"\\]*)"')
+WAITING = 50  # checks without a result kept per log, the newest ones: some never get one
 
 
 def _note(state, rec):
@@ -403,6 +405,8 @@ def _note(state, rec):
         if use.get("name") == "Bash" and isinstance(use.get("id"), str) and isinstance(inp.get("command"), str) and CHECKS.search(inp["command"]):
             state.calls += 1
             state.waiting[use["id"]] = state.calls
+            if len(state.waiting) > WAITING:
+                del state.waiting[min(state.waiting, key=state.waiting.get)]
 
 
 def follow(path):
@@ -417,10 +421,8 @@ def follow(path):
         if state is None or size < state.offset:  # new, or rewritten shorter
             state = _followed[path] = _Followed()
         for piece in _pieces(path, state):
-            if not (FOLLOW.search(piece) or any(w.encode() in piece for w in state.waiting)):
-                continue
             for line in piece.split(b"\n"):
-                if not (FOLLOW.search(line) or any(w.encode() in line for w in state.waiting)):
+                if not (FOLLOW.search(line) or state.waiting and any(i.decode(errors="replace") in state.waiting for i in RESULT_ID.findall(line))):
                     continue
                 try:
                     rec = json.loads(line)

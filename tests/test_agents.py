@@ -893,6 +893,34 @@ def test_a_failed_check_keeps_its_cue_after_large_replies():
         assert agents._followed[log].offset == log.stat().st_size, "the next read starts where this one stopped"
 
 
+def test_only_the_newest_unanswered_checks_wait_for_a_result():
+    with tempfile.TemporaryDirectory() as tmp:
+        root = use_root(tmp)
+        log = root / "projects" / "-x-app" / "many.jsonl"
+        answer = lambda id, error: {"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": id, "content": "x", "is_error": error}]}}
+        checks = [call("Bash", f"b{i}", command="pytest") for i in range(200)]
+        transcript(root, "-x-app", "many", [call("Bash", "b199", command="pytest"), *checks])  # the newest has the id of the oldest
+        agents.follow(log)
+        assert len(agents._followed[log].waiting) <= 50, len(agents._followed[log].waiting)
+        with log.open("a") as f:
+            f.write(compact(answer("b199", True)) + "\n" + json.dumps(answer("b198", False)) + "\n")
+        assert agents.follow(log)[1] is True, "the result of the newest check counts, and an older one does not replace it"
+        assert not {"b198", "b199"} & agents._followed[log].waiting.keys(), "a result is found with and without a space after its key"
+
+
+def test_odd_ids_of_checks_do_not_stop_a_read():
+    with tempfile.TemporaryDirectory() as tmp:
+        root = use_root(tmp)
+        failed = lambda id: {"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": id, "content": "x", "is_error": True}]}}
+        for n, id in enumerate(("b" * 300, "caf\u00e9", "")):
+            log = root / "projects" / "-x-app" / f"{n}.jsonl"
+            transcript(root, "-x-app", str(n), [])
+            log.write_text("".join(json.dumps(r, ensure_ascii=False) + "\n" for r in (call("Bash", "\\", command="pytest"), call("Bash", id, command="pytest"), failed(id))), encoding="utf-8")
+            assert agents.follow(log)[1] is True, id
+        transcript(root, "-x-app", "half", [call("Bash", "\ud800", command="pytest"), text("on"), call("Bash", "b1", command="pytest"), failed("b1")])
+        assert agents.follow(root / "projects" / "-x-app" / "half.jsonl")[1] is True, "an id that is no text does not stop the read"
+
+
 def test_a_name_lookup_does_not_wait_for_a_first_read():
     with tempfile.TemporaryDirectory() as tmp:
         use_root(tmp)
