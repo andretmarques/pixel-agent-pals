@@ -747,6 +747,44 @@ def test_threads_sit_beside_the_coordinator_that_started_them():
         assert (idle["app"][0]["state"], idle["app"][0]["activity"]) == ("Idle", ""), "with every thread idle it has nothing to wait on"
 
 
+def test_ended_threads_are_read_once():
+    with tempfile.TemporaryDirectory() as tmp:
+        root = use_root(tmp)
+        agents._rooms.clear()
+        app = make_repo(Path(tmp) / "code", "pals")
+        for i in range(70):
+            transcript(root, "-disk", f"t{i}", [spawned(f"session_01L{i}"), call("Edit", f"e{i}", file_path=str(app / "board.py"))])
+        real_open, opened = open, []
+
+        def counting(path, *a, **k):
+            opened.append(str(path))
+            return real_open(path, *a, **k)
+        with mock.patch.object(agents, "open", counting, create=True):
+            agents.recent_leads(time.time())
+            first = {p for p in opened if p.endswith(".jsonl")}
+            opened.clear()
+            agents.recent_leads(time.time())
+        assert len(first) == 70, len(first)
+        assert [p for p in opened if p.endswith(".jsonl")] == [], "a second read opens no ended thread's log"
+
+
+def test_clones_share_a_room_after_a_restart():
+    with tempfile.TemporaryDirectory() as tmp:
+        root = use_root(tmp)
+
+        def clone(where):
+            d = make_repo(Path(tmp) / where, "pals")
+            (d / ".git" / "config").write_text('[remote "origin"]\n\turl = https://github.com/acme/pals.git\n')
+            return d
+        first, second = clone("work"), clone("tmp")
+        assert agents.repository(first) == "pals"
+        agents.HISTORY.write_text(json.dumps({"at": time.time(), "id": "a", "name": "A", "project": "pals", "family": "opus", "seconds": 5, "folder": str(first)}) + "\n")
+        agents._labels.clear()
+        agents._known.clear()
+        agents._loaded[0] = False
+        assert agents.repository(second) == "pals", "the second clone, looked up first, shares the first one's room"
+
+
 def launch(task, at):
     return {"type": "user", "timestamp": time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime(at)),
             "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "b" + task, "content": "started"}]},
@@ -788,6 +826,231 @@ def test_an_agent_whose_command_still_runs_is_waiting():
         assert not lines_of(agents.HISTORY), "waiting is not time worked"
 
 
+def test_a_command_started_long_ago_still_counts():
+    with tempfile.TemporaryDirectory() as tmp:
+        root = use_root(tmp)
+        now = time.time()
+        log = root / "projects" / "-x-app" / "long.jsonl"
+        log.parent.mkdir(parents=True)
+        filler = (b'{"type":"progress","data":"' + b"c" * 1000 + b'"}\n') * 9500  # about 9.5 MB between the launch and the end
+        log.write_bytes(compact(launch("t1", now - 3600)).encode() + b"\n" + filler + compact(text("still going")).encode() + b"\n")
+        assert len(agents.follow(log)[0]) == 1, "a launch more than 8 MB back is still running"
+        agents.listing = lambda: [{"sessionId": "long", "cwd": "/x/app", "name": "Long", "status": "idle", "pid": 7}]
+        assert agents.snapshot()["rooms"][0]["agents"][0]["state"] == "Waiting"
+        with log.open("ab") as f:
+            f.write(compact(finished("t1")).encode() + b"\n")
+        os.utime(log, (time.time() + 1,) * 2)
+        assert agents.follow(log)[0] == [], "the next read drops it"
+        log.write_bytes(compact(launch("t2", now - 60)).encode() + b"\n")
+        assert len(agents.follow(log)[0]) == 1, "a log rewritten shorter is read again from its start"
+
+
+def test_a_finish_is_read_where_claude_code_writes_it():
+    with tempfile.TemporaryDirectory() as tmp:
+        root = use_root(tmp)
+        now = time.time()
+        notices = {
+            "user": finished("user1"),
+            "queue": {"type": "queue-operation", "operation": "enqueue", "content": finished("queue1")["message"]["content"]},
+            "queued": {"type": "attachment", "attachment": {"type": "queued_command", "prompt": finished("queued1")["message"]["content"]}},
+        }
+        for name, notice in notices.items():
+            transcript(root, "-x-app", name, [launch(f"{name}1", now - 60), notice])
+            assert agents.follow(root / "projects" / "-x-app" / f"{name}.jsonl")[0] == [], name
+        for name, said in {"bare": "<task-id>quoted1</task-id>", "whole": finished("quoted1")["message"]["content"]}.items():
+            for content in (said, [{"type": "text", "text": said}]):
+                quoted = {"type": "user", "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "bquoted1", "content": content}]}}
+                transcript(root, "-x-app", name, [launch("quoted1", now - 60), quoted])
+                agents._followed.clear()
+                assert len(agents.follow(root / "projects" / "-x-app" / f"{name}.jsonl")[0]) == 1, (name, "a tool result that quotes a notice is not a finish")
+
+
+def test_a_plan_update_with_a_number_as_done_is_ignored():
+    items = [{"content": f"s{i}", "status": "pending"} for i in range(3)]
+    full = call("TodoWrite", "t", todos=items)
+    assert agents.progress([full, call("mcp__ccd_turn__update_plan", "d", done=5)]) == (0, 3)
+
+
+def test_odd_session_files_do_not_blank_the_page():
+    with tempfile.TemporaryDirectory() as tmp:
+        root = use_root(tmp)
+        for sid in ("a", "b", "c"):
+            transcript(root, "-x-app", sid, [text("hi")])
+        (root / "sessions" / "1.json").write_text(json.dumps({"sessionId": ["a"], "statusUpdatedAt": 1000000}))
+        (root / "sessions" / "2.json").write_text(json.dumps({"sessionId": "b", "statusUpdatedAt": "soon"}))
+        (root / "sessions" / "3.json").write_text(json.dumps({"sessionId": "c", "statusUpdatedAt": 2000000}))
+        agents.listing = lambda: [{"sessionId": s, "cwd": "/x/app", "name": s, "status": "busy"} for s in ("a", "b", "c")]
+        s = agents.snapshot()
+        by = {a["id"]: a for r in s["rooms"] for a in r["agents"]}
+        assert set(by) == {"a", "b", "c"}, by.keys()
+        assert by["a"]["since"] is None and by["b"]["since"] is None and by["c"]["since"] == 2000.0
+
+
+def test_a_failed_check_keeps_its_cue_after_large_replies():
+    with tempfile.TemporaryDirectory() as tmp:
+        root = use_root(tmp)
+        failed = {"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "b1", "content": "x", "is_error": True}]}}
+        transcript(root, "-x-app", "big", [call("Bash", "b1", command="pytest"), failed, *[text("x" * 500_000) for _ in range(20)]])
+        log = root / "projects" / "-x-app" / "big.jsonl"
+        assert agents.follow(log)[1] is True, "20 replies of 500 KB after the failed check do not clear it"
+        assert agents._followed[log].offset == log.stat().st_size, "the next read starts where this one stopped"
+
+
+def test_only_the_newest_unanswered_checks_wait_for_a_result():
+    with tempfile.TemporaryDirectory() as tmp:
+        root = use_root(tmp)
+        log = root / "projects" / "-x-app" / "many.jsonl"
+        answer = lambda id, error: {"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": id, "content": "x", "is_error": error}]}}
+        checks = [call("Bash", f"b{i}", command="pytest") for i in range(200)]
+        transcript(root, "-x-app", "many", [call("Bash", "b199", command="pytest"), *checks])  # the newest has the id of the oldest
+        agents.follow(log)
+        assert len(agents._followed[log].waiting) <= 50, len(agents._followed[log].waiting)
+        with log.open("a") as f:
+            f.write(compact(answer("b199", True)) + "\n" + json.dumps(answer("b198", False)) + "\n")
+        assert agents.follow(log)[1] is True, "the result of the newest check counts, and an older one does not replace it"
+        assert not {"b198", "b199"} & agents._followed[log].waiting.keys(), "a result is found with and without a space after its key"
+
+
+def test_odd_ids_of_checks_do_not_stop_a_read():
+    with tempfile.TemporaryDirectory() as tmp:
+        root = use_root(tmp)
+        failed = lambda id: {"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": id, "content": "x", "is_error": True}]}}
+        for n, id in enumerate(("b" * 300, "caf\u00e9", "")):
+            log = root / "projects" / "-x-app" / f"{n}.jsonl"
+            transcript(root, "-x-app", str(n), [])
+            log.write_text("".join(json.dumps(r, ensure_ascii=False) + "\n" for r in (call("Bash", "\\", command="pytest"), call("Bash", id, command="pytest"), failed(id))), encoding="utf-8")
+            assert agents.follow(log)[1] is True, id
+        transcript(root, "-x-app", "half", [call("Bash", "\ud800", command="pytest"), text("on"), call("Bash", "b1", command="pytest"), failed("b1")])
+        assert agents.follow(root / "projects" / "-x-app" / "half.jsonl")[1] is True, "an id that is no text does not stop the read"
+
+
+def test_a_read_of_one_log_holds_up_nothing_else():
+    reading, go_on, pieces = threading.Event(), threading.Event(), agents._pieces
+
+    def held(path, state, *limit):  # holds the first read of the large log until the others are done
+        if path == large:
+            reading.set()
+            go_on.wait(60)
+        yield from pieces(path, state, *limit)
+
+    with tempfile.TemporaryDirectory() as tmp, mock.patch.object(agents, "_pieces", held):
+        root = use_root(tmp)
+        folder, done, first = make_repo(tmp, "alpha"), [], []
+        large, small = (root / "projects" / "-x-app" / f"{name}.jsonl" for name in ("large", "small"))
+        for log in (large, small):
+            transcript(root, "-x-app", log.stem, [launch("t1", time.time() - 60)])
+        agents.listing = lambda: []
+        reader = threading.Thread(target=lambda: first.append(len(agents.follow(large)[0])), daemon=True)
+        reader.start()
+        try:
+            assert reading.wait(30), "the large log is being read"
+            for work in (lambda: agents.label(str(folder)), lambda: len(agents.follow(small)[0]), lambda: len(agents.snapshot()["rooms"])):
+                worker = threading.Thread(target=lambda: done.append(work()), daemon=True)
+                worker.start()
+                worker.join(10)
+            assert done == ["alpha", 1, 0] and not first, "a name lookup, a read of another log and the pruning do not wait for it"
+        finally:
+            go_on.set()
+            reader.join(30)
+        assert first == [1], "and the read itself ends well"
+
+
+def test_a_read_that_waited_for_another_does_not_start_over():
+    class Late:  # another thread reads on between the call and its turn
+        def __enter__(self):
+            state.lock = threading.Lock()
+            with log.open("a") as f:
+                f.write(compact(launch("t2", now - 30)) + "\n")
+            agents.follow(log)
+
+        def __exit__(self, *_):
+            pass
+
+    with tempfile.TemporaryDirectory() as tmp:
+        root, now = use_root(tmp), time.time()
+        transcript(root, "-x-app", "s1", [launch("t1", now - 60)])
+        log = root / "projects" / "-x-app" / "s1.jsonl"
+        agents.follow(log)
+        state = agents._followed[log]
+        state.lock = Late()
+        with mock.patch.object(state, "reset") as reset:
+            assert len(agents.follow(log)[0]) == 2
+        assert not reset.called, "the log grew, so it was not rewritten"
+
+
+def test_a_missing_log_leaves_no_state():
+    with tempfile.TemporaryDirectory() as tmp:
+        gone = Path(tmp) / "gone.jsonl"
+        assert agents.follow(gone) == ([], False) and gone not in agents._followed
+
+
+def test_a_log_nobody_has_changed_for_a_day_is_forgotten():
+    with tempfile.TemporaryDirectory() as tmp:
+        root = use_root(tmp)
+        transcript(root, "-x-app", "old", [call("Bash", "b1", command="x")])
+        log = root / "projects" / "-x-app" / "old.jsonl"
+        agents.follow(log)
+        assert log in agents._followed
+        os.utime(log, (time.time() - agents.KEEP_SECONDS - 60,) * 2)
+        agents.listing = lambda: []
+        agents.snapshot()
+        assert log not in agents._followed
+
+
+def test_a_notice_the_agent_quotes_does_not_finish_a_command():
+    with tempfile.TemporaryDirectory() as tmp:
+        root = use_root(tmp)
+        now = time.time()
+        transcript(root, "-x-app", "quote", [launch("t1", now - 60), text("<task-notification>\n<task-id>t1</task-id>\n</task-notification>")])
+        assert len(agents.follow(root / "projects" / "-x-app" / "quote.jsonl")[0]) == 1, "a notice in the agent's own reply is a quote"
+
+
+def test_a_log_is_followed_line_by_line():
+    with tempfile.TemporaryDirectory() as tmp:
+        log = Path(tmp) / "f.jsonl"
+        log.write_bytes(b"a\n" + b"x" * 100 + b"\n" + b"b\n" + b"half")
+        state = agents._Followed()
+        with mock.patch.object(agents, "PIECE", 64):
+            got = b"".join(agents._pieces(log, state))
+            assert b"a\n" in got and b"b\n" in got and b"half" not in got, "a line over the piece is read whole, a half line waits"
+            assert state.offset == len(b"a\n" + b"x" * 100 + b"\n" + b"b\n")
+            with log.open("ab") as f:
+                f.write(b"-end\n")
+            assert b"".join(agents._pieces(log, state)) == b"half-end\n"
+
+
+def test_a_line_up_to_the_limit_is_read_whole_and_once():
+    import io
+
+    class Counting(io.BufferedReader):
+        def read(self, *a):
+            data = super().read(*a)
+            amounts.append(len(data))
+            return data
+
+        def readline(self, *a):
+            data = super().readline(*a)
+            amounts.append(len(data))
+            return data
+
+    with tempfile.TemporaryDirectory() as tmp, mock.patch.object(agents, "PIECE", 64), mock.patch.object(agents, "LINE_LIMIT", 200), \
+            mock.patch.object(agents, "open", lambda path, mode: Counting(io.FileIO(path)), create=True):
+        log, amounts = Path(tmp) / "f.jsonl", []
+
+        def pieces(data, *limit):
+            log.write_bytes(data)
+            amounts.clear()
+            return list(agents._pieces(log, agents._Followed(), *limit))
+        longest = b"x" * 199 + b"\n"
+        assert pieces(longest) == [longest], "a line of exactly the limit is read"
+        assert sum(amounts) == 200, f"its bytes are read once, not {sum(amounts)}"
+        assert b"".join(pieces(b"x" * 200 + b"\nnext\n")).endswith(b"\nnext\n"), "the lines after a longer one are read"
+        assert longest not in pieces(b"x" + longest), "a line over the limit is not"
+        assert pieces(longest[:-1]) == [], "a line without its end waits"
+        assert pieces(longest, 10) == [longest], "a line that is begun is finished, even with little of the limit left"
+        assert pieces(longest + b"next\n", 10) == [longest], "and nothing is read after it"
+
+
 def test_demo_matches_the_real_shape():
     with tempfile.TemporaryDirectory() as tmp:
         root = use_root(tmp)
@@ -813,10 +1076,25 @@ def test_done_context_and_trouble():
     assert agents.context([text("no counts")]) is None
     test = lambda id, cmd="python3 -m pytest": call("Bash", id, command=cmd)
     failed = lambda id, error=True: {"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": id, "content": "x", "is_error": error}]}}
-    assert agents.trouble([test("t1"), failed("t1")])
-    assert not agents.trouble([test("t1"), failed("t1"), test("t2"), failed("t2", False)]), "fixed since"
-    assert not agents.trouble([test("t1", "ls -la"), failed("t1")]), "only tests, builds and linters count"
-    assert agents.trouble([test("t1"), failed("t1"), test("t2", "ls"), failed("t2", False)]), "another command doesn't fix a test"
+    with tempfile.TemporaryDirectory() as tmp:
+        root = use_root(tmp)
+
+        fresh = iter(range(1000))
+
+        def trouble_of(*records):
+            name = f"t{next(fresh)}"  # each case is its own log: follow keeps what it read of a log
+            transcript(root, "-x-app", name, list(records))
+            return agents.follow(root / "projects" / "-x-app" / f"{name}.jsonl")[1]
+        assert trouble_of(test("t1"), failed("t1"))
+        assert not trouble_of(test("t1"), failed("t1"), test("t2"), failed("t2", False)), "fixed since"
+        assert not trouble_of(test("t1", "ls -la"), failed("t1")), "only tests, builds and linters count"
+        assert trouble_of(test("t1"), failed("t1"), test("t2", "ls"), failed("t2", False)), "another command doesn't fix a test"
+        replies = [text(f"reply {i}") for i in range(80)]
+        assert trouble_of(test("t1"), failed("t1"), *replies), "a failed check stays after 80 replies"
+        assert not trouble_of(test("t1"), failed("t1"), *replies, test("t2"), failed("t2", False)), "a later passing check clears it"
+        odd = {"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": ["t9"], "content": "x", "is_error": True}]}}
+        odd_call = {"type": "assistant", "message": {"content": [{"type": "tool_use", "id": ["t9"], "name": "Bash", "input": {"command": "pytest"}}]}}
+        assert trouble_of(test("t1"), failed("t1"), odd_call, odd), "a list id is no id"
 
 
 def test_pull_requests_it_opened():
@@ -830,6 +1108,31 @@ def test_pull_requests_it_opened():
             call("mcp__github__create_pull_request", "m1", title="x"), made("m1", '{"html_url": "https://github.com/me/lib/pull/12"}'),
             call("Bash", "b4", command="gh api repos/me/app/pulls -f title=t -f head=h"), made("b4", '{"html_url":"https://github.com/me/app/pull/4"}')])
         assert agents.pull_requests(root / "projects/-x-app/s1.jsonl") == ["https://github.com/me/app/pull/4", "https://github.com/me/lib/pull/12", "https://github.com/me/app/pull/3"]
+
+
+def test_pull_requests_and_list_ids_do_not_stop_a_read():
+    with tempfile.TemporaryDirectory() as tmp:
+        root = use_root(tmp)
+        transcript(root, "-x-app", "s1", [
+            call("Bash", "b1", command="gh pr create --fill"), {"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "b1", "content": "https://github.com/me/app/pull/3"}]}},
+            {"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": ["b9"], "content": "https://github.com/me/app/pull/7"}]}},
+            {"type": "assistant", "message": {"content": [{"type": "tool_use", "id": ["b9"], "name": "Bash", "input": {"command": "gh pr create"}}]}}])
+        assert agents.pull_requests(root / "projects/-x-app/s1.jsonl") == ["https://github.com/me/app/pull/3"]
+
+
+def test_odd_records_do_not_stop_a_snapshot():
+    with tempfile.TemporaryDirectory() as tmp:
+        root = use_root(tmp)
+        now = time.time()
+        transcript(root, "-x-app", "odd", [
+            user("run it"), launch("t1", now - 60), call("Bash", "b1", command="pytest"),
+            {"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "b1", "content": "x", "is_error": True}]}},
+            ["backgroundTaskId", "<task-id>", "tool_result", "Bash", "/pull/"],
+            {"type": "user", "sessionId": ["s"], "message": {"content": [{"type": "tool_result", "tool_use_id": ["x"], "content": "/pull/"}]}},
+            {"type": "assistant", "message": {"content": [{"type": "tool_use", "id": ["x"], "name": "Bash", "input": {"command": "pytest"}}]}}])
+        agents.listing = lambda: [{"sessionId": "odd", "cwd": "/x/app", "name": "Odd", "status": "idle", "pid": 7}]
+        a = agents.snapshot()["rooms"][0]["agents"][0]
+        assert (a["state"], a["trouble"]) == ("Waiting", True), "the background command and the failed check still count"
 
 
 def test_tokens_today_count_each_reply_once():
@@ -847,6 +1150,96 @@ def test_tokens_today_count_each_reply_once():
         with log.open("a") as f:
             f.write(json.dumps(part("m4", stamp, 889)) + "\n" + '{"half": ')
         assert agents.tokens(now)["total"] == 1000, "only the new lines are read, and a half-written one waits"
+
+
+def test_tokens_survive_odd_records():
+    with tempfile.TemporaryDirectory() as tmp:
+        root = use_root(tmp)
+        now, stamp = time.time(), time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime())
+        reply = lambda id, sid="s1": {"type": "assistant", "sessionId": sid, "cwd": str(root), "timestamp": stamp,
+                                      "message": {"id": id, "model": "claude-opus-5-5", "usage": {"input_tokens": 40, "output_tokens": 2}, "content": []}}
+        transcript(root, "-x-app", "s1", [reply("m0", sid=["s1"]), ["usage", "assistant"], reply("m1")])
+        agents._usage.clear()
+        assert agents.tokens(now)["total"] == 84, "a list id is no session, a list line is no reply, the good replies count"
+        assert agents.tokens(now)["total"] == 84
+
+
+def test_a_reply_on_a_line_of_32_megabytes_counts():
+    with tempfile.TemporaryDirectory() as tmp:
+        root = use_root(tmp)
+        now, stamp = time.time(), time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime())
+        reply = lambda id, text="", n=10: {"type": "assistant", "sessionId": "s1", "cwd": str(root), "timestamp": stamp,
+                                           "message": {"id": id, "model": "claude-opus-5-5", "usage": {"input_tokens": n, "output_tokens": 1}, "content": [{"type": "text", "text": text}]}}
+        transcript(root, "-x-app", "s1", [reply("a"), reply("big", "x" * ((32 << 20) - 4096), 700), reply("c")])
+        agents._usage.clear()
+        assert agents.tokens(now)["total"] == 11 + 701 + 11, "a long reply is read whole, not skipped"
+
+
+def test_tokens_catch_up_on_large_logs():
+    with tempfile.TemporaryDirectory() as tmp:
+        root = use_root(tmp)
+        now, stamp = time.time(), time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime())
+        reply = lambda id: {"type": "assistant", "sessionId": "s1", "cwd": str(root), "timestamp": stamp,
+                            "message": {"id": id, "model": "claude-opus-5-5", "usage": {"input_tokens": 10, "output_tokens": 1}, "content": []}}
+        transcript(root, "-x-app", "a", [reply(f"a{i}") for i in range(30)])
+        transcript(root, "-x-app", "b", [reply(f"b{i}") for i in range(30)])
+        agents._usage.clear()
+        totals = []
+        with mock.patch.object(agents, "USAGE_LIMIT", 2000), mock.patch.object(agents, "PIECE", 512):
+            for _ in range(30):
+                totals.append(agents.tokens(now)["total"])
+        assert totals == sorted(totals) and totals[0] < 660 and max(totals) <= 660, totals
+        assert totals[-1] == 660, "the following calls count the rest, each reply once"
+
+
+def test_a_token_log_rewritten_shorter_is_counted_from_its_start():
+    with tempfile.TemporaryDirectory() as tmp:
+        root = use_root(tmp)
+        now, stamp = time.time(), time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime())
+        reply = lambda id, n: {"type": "assistant", "sessionId": "s1", "cwd": str(root), "timestamp": stamp,
+                               "message": {"id": id, "model": "claude-opus-5-5", "usage": {"input_tokens": n, "output_tokens": 1}, "content": []}}
+        transcript(root, "-x-app", "s1", [reply("a", 100), reply("b", 200), reply("c", 300)])
+        agents._usage.clear()
+        assert agents.tokens(now)["total"] == 101 + 201 + 301
+        transcript(root, "-x-app", "s1", [reply("z", 5)])
+        assert agents.tokens(now)["total"] == 6, "the old replies are gone with the old file"
+
+
+def test_the_newest_log_is_counted_first():
+    with tempfile.TemporaryDirectory() as tmp:
+        root = use_root(tmp)
+        now = time.time()
+        midnight = time.mktime(time.localtime(now)[:3] + (0, 0, 0, 0, 0, -1))
+        stamp = time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime(now))
+        reply = lambda id, n: {"type": "assistant", "sessionId": "s1", "cwd": str(root), "timestamp": stamp,
+                               "message": {"id": id, "model": "claude-opus-5-5", "usage": {"input_tokens": n, "output_tokens": 1}, "content": []}}
+        for i in range(5):
+            transcript(root, "-x-app", f"old{i}", [reply(f"o{i}-{j}", 10) for j in range(30)])
+            os.utime(root / "projects" / "-x-app" / f"old{i}.jsonl", (midnight + 60 + i,) * 2)
+        transcript(root, "-x-app", "new", [reply("n1", 1000)])
+        agents._usage.clear()
+        with mock.patch.object(agents, "USAGE_LIMIT", 2000):
+            assert agents.tokens(now)["total"] >= 1001, "the newest log is read first, so a short budget reaches it"
+
+
+def test_tokens_open_each_log_once_per_call_over_many_logs():
+    with tempfile.TemporaryDirectory() as tmp:
+        root = use_root(tmp)
+        now, stamp = time.time(), time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime())
+        for i in range(3000):
+            transcript(root, "-x-app", f"s{i}", [{"type": "assistant", "sessionId": f"s{i}", "timestamp": stamp,
+                                                   "message": {"id": f"m{i}", "model": "claude-opus-5-5", "usage": {"input_tokens": 1}, "content": []}}])
+        agents._usage.clear()
+        real_open, opened = open, []
+
+        def counting(path, *a, **k):
+            opened.append(str(path))
+            return real_open(path, *a, **k)
+        with mock.patch.object(agents, "open", counting, create=True):
+            assert agents.tokens(now)["total"] == 3000
+            opened.clear()
+            assert agents.tokens(now)["total"] == 3000
+        assert len([p for p in opened if p.endswith(".jsonl")]) == 3000, "each log is opened once per call, no rescan"
 
 
 def test_plan_comes_from_the_status_line():
