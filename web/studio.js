@@ -228,6 +228,7 @@ function cast() {
     a.subagents.slice(0, z.places[i]).forEach((h, n) => {
       const id = `${a.id}/${h.id}`, spot = helperSpot(z, i, n), fresh = !actors.has(id) && seen && !still.matches;
       alive.add(id);
+      if (actors.get(id)?.leaving) Object.assign(actors.get(id), { leaving: false, key: null });   // listed again: walk back from where it is
       const actor = place(id, z.project, spot, 'help');
       Object.assign(actor, { helper: h, big: z.big });
       if (fresh) { actor.x = side(z.project, spot.x); actor.path = [{ zone: z.project, ...spot }]; }
@@ -240,21 +241,15 @@ function cast() {
 }
 const helperSpot = (z, i, n) => ({ x: Math.round(z.seats[i].x - z.deskW / 2 + (z.big ? 14 : 8)), y: z.ground + (n + 1) * z.pitch - 2 });
 
-/** Takes a leaver out of its room, and the room out of the page when it was the last one. */
-function dismiss(id) {
-  const room = data.rooms.find((r) => r.agents.some((a) => a.id === id));
-  actors.delete(id);
-  if (!room) return;
-  room.agents = room.agents.filter((a) => a.id !== id);
-  fades.delete(room.project);
-  if (!room.agents.length) data.rooms = data.rooms.filter((r) => r !== room);
-}
-
-/** True when the leaver is gone. The last agent of a room waits while the lights go out. */
+/** True when the leaver is gone, out of its room and out of the page when it was the last one. The last agent of a room waits while the lights go out. */
 function goneNow(id, dt) {
   const room = data.rooms.find((r) => r.agents.some((a) => a.id === id)), dark = (fades.get(room?.project) ?? 0) + dt / DARK;
   if (room?.agents.length === 1 && dark < 1 && !still.matches) { fades.set(room.project, dark); return false; }
-  dismiss(id);
+  actors.delete(id);
+  if (!room) return true;
+  room.agents = room.agents.filter((a) => a.id !== id);
+  fades.delete(room.project);
+  if (!room.agents.length) data.rooms = data.rooms.filter((r) => r !== room);
   return true;
 }
 
@@ -322,9 +317,10 @@ function labels() {
     return call;
   }), more ? put(el('span', 'more', `+${more} waiting at their desks`), lobby, lobby.w - board - 8, 9) : '');
   else {
-    const count = (state) => everyone().filter((a) => a.state === state).length, helpers = everyone().reduce((n, a) => n + a.subagents.length, 0);
+    const staying = everyone().filter((a) => !a.leaving);   // someone on the way out is already gone from the front desk
+    const count = (state) => staying.filter((a) => a.state === state).length, helpers = staying.reduce((n, a) => n + a.subagents.length, 0);
     const words = [`${count('Working')} working`, `${count('Idle')} idle`, helpers ? plural(helpers, 'helper') : ''].filter(Boolean).join(', ');
-    const [title, body] = everyone().length ? ['Nobody needs you', words]
+    const [title, body] = staying.length ? ['Nobody needs you', words]
       : data.home.length ? ['Everyone went home', 'They walk back in when they start working.']
       : [seen ? 'The studio is empty' : 'Opening the studio…', seen ? 'Start Claude Code on your computer and its room opens here.' : ''];
     $('.queue').replaceChildren(put(el('div', 'quiet', el('b', '', title), body), lobby, phone ? 6 : from + 4, (phone ? 16 : lobby.h - 36) + plan.note));
@@ -370,6 +366,7 @@ function furnish(z, t, evening) {
 }
 
 function drawRoom(z, t, flip, evening, lights) {
+  const from = lights.length;
   furnish(z, t, evening);
   const inside = [...actors].filter(([, actor]) => actor.zone === z.project);
   // Anyone walking at desk height passes behind the desks.
@@ -401,7 +398,9 @@ function drawRoom(z, t, flip, evening, lights) {
     lights.push([z.x + x, z.y + y - 8, big ? 28 : 16, art.LIGHT.screen, 1]);
   }
   if (!evening && z.wallH >= 84) for (const f of z.w > 150 ? [0.1, 0.72] : [0.15]) art.sunbeam(ctx, Math.round(z.w * f), Math.min(34, z.w * 0.2), z.wallH, z.h - z.wallH);
-  if (fades.has(z.project)) art.lightsOff(ctx, z.w, z.h, fades.get(z.project));
+  const dark = fades.get(z.project) ?? 0;
+  if (dark) art.lightsOff(ctx, z.w, z.h, dark);
+  for (let i = from; i < lights.length; i++) lights[i][4] *= 1 - dark;   // every light of the room dims with it
 }
 
 const atDesk = (actor) => actor.leaving && actor.stay && actor.wave > 0;
@@ -441,9 +440,10 @@ function draw(now) {
     ctx.restore();
   }
   if (!evening) return;
-  for (const z of plan.zones) for (let x = 16; x < z.w; x += 32) lights.push([z.x + x, z.y + 12, 26, art.LIGHT.string, 0.8]);
+  const lit = (z) => 1 - (fades.get(z.project) ?? 0);
+  for (const z of plan.zones) for (let x = 16; x < z.w; x += 32) lights.push([z.x + x, z.y + 12, 26, art.LIGHT.string, 0.8 * lit(z)]);
   art.dusk(ctx, plan.w, plan.h, lights, isNight() ? art.LIGHT.night : art.LIGHT.evening);
-  for (const z of plan.zones) for (const x of art.bulbSpots(z.w)) art.glow(ctx, z.x + x, z.y + 11, 5, art.LIGHT.bulb, 0.4, 'screen');
+  for (const z of plan.zones) for (const x of art.bulbSpots(z.w)) art.glow(ctx, z.x + x, z.y + 11, 5, art.LIGHT.bulb, 0.4 * lit(z), 'screen');
 }
 
 function loop(now) {
@@ -578,7 +578,7 @@ const LISTS = {
       row.type = 'button'; row.dataset.open = a.id;
       return el('li', '', row);
     }))
-    : el('p', 'note', 'Nobody is home.')],
+    : el('p', 'note', 'Everyone is back.')],
 };
 
 document.addEventListener('click', (e) => {
@@ -609,7 +609,6 @@ function render() {
  * A listing can miss a live agent, so one that is in neither list waits for a second miss.
  */
 function withLeavers(next) {
-  next.home ??= [];
   const home = new Set(next.home.map((a) => a.id));
   const rooms = next.rooms.map((r) => ({ ...r, agents: [...r.agents] }));
   for (const old of data.rooms) for (const a of old.agents) {

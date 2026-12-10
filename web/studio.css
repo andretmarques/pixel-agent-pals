@@ -64,7 +64,6 @@ canvas { display: block; image-rendering: pixelated; }
 .quiet b { display: block; color: var(--ink); font-size: var(--text-name); }
 
 .gone { min-height: var(--tap); padding: var(--s1) var(--s2); background: var(--wood); color: var(--sign-text); box-shadow: 0 0 0 3px var(--wood-light), 0 4px 0 3px var(--shade); font-weight: 700; line-height: 1.2; }
-.gone[hidden] { display: none; }
 .pick { display: grid; grid-template-columns: 1fr auto; gap: 2px var(--s4); width: 100%; min-height: var(--tap); padding: var(--s1) 0; background: none; }
 .pick .sub { grid-column: 1 / -1; color: var(--ink-soft); }
 .corner { display: flex; justify-content: flex-end; align-items: stretch; gap: var(--s3); }
