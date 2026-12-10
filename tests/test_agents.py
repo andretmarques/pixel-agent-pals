@@ -294,7 +294,8 @@ def test_snapshot_shape_and_fields():
         assert set(s) == {"now", "rooms", "home", "today"}
         alpha, beta = s["rooms"][0]["agents"]
         assert s["rooms"][0]["project"] == "app"
-        assert set(alpha) == {"id", "name", "family", "model", "effort", "state", "activity", "progress", "since", "link", "subagents"}
+        assert set(alpha) == {"id", "name", "family", "model", "effort", "state", "activity", "progress", "since", "link", "subagents", "lead", "team"}
+        assert (alpha["lead"], alpha["team"]) == (None, None)
         assert (alpha["state"], alpha["activity"], alpha["model"], alpha["family"]) == ("Working", "Editing board.py", "Opus 5.5", "opus")
         assert (alpha["progress"], alpha["since"], alpha["link"]) == (None, 1000.0, "https://claude.ai/code/session_abc")
         assert (beta["state"], beta["activity"], beta["link"], beta["model"]) == ("Idle", "", None, "Unknown model")
@@ -647,6 +648,59 @@ def test_the_demo_sends_an_agent_home_and_back():
             assert all(r["agents"] for r in s["rooms"]) and demo.detail(s["home"][-1]["id"])["name"] == s["home"][-1]["name"]
     finally:
         demo.clock = clock
+
+
+def spawned(lead, **flags):
+    """The note a Claude project coordinator opens a thread with, as Claude Code saves it."""
+    note = f'<relay from="coordinator" session="{lead}" current-time="2026-12-10T18:15:10Z" reason="spawn">\n  <note>Fix the export button.</note>\n</relay>'
+    return {"type": "user", "isMeta": True, "projectsSession": True, "message": {"role": "user", "content": [{"type": "text", "text": note}]}, **flags}
+
+
+def test_a_coordinator_is_read_from_the_note_that_started_a_thread():
+    with tempfile.TemporaryDirectory() as tmp:
+        root = use_root(tmp)
+        cases = {
+            "t1": [spawned("session_01Lead"), text("on it")],
+            "t2": [{"type": "user", "isMeta": True, "message": {"role": "user", "content": "<system-reminder>x</system-reminder>"}}, spawned("session_01Lead")],
+            "own": [user('<relay from="coordinator" session="session_01Fake"><note>typed</note></relay>')],  # a person typing one
+            "peer": [{**spawned("session_01Lead"), "message": {"content": '<relay from="thread" session="session_01Lead">'}}],
+            "odd": [spawned("session_01Le/../ad")],  # only a plain id goes into a link
+            "plain": [user("fix it"), spawned("session_01Late")],
+            "side": [{**spawned("session_01Side"), "isSidechain": True}, user("hi")],
+            "none": [text("no request yet")],
+        }
+        for sid, records in cases.items():
+            transcript(root, "-x-app", sid, records)
+        found = {sid: agents.coordinator(agents.transcript(sid)) for sid in cases}
+        assert found == {"t1": "session_01Lead", "t2": "session_01Lead", "own": None, "peer": None, "odd": None, "plain": None, "side": None, "none": None}, found
+        assert agents.coordinator(None) is None and agents.coordinator(root / "missing.jsonl") is None
+        log = agents.transcript("none")
+        with log.open("a") as f:
+            f.write(compact(spawned("session_01Later")) + "\n")
+        assert agents.coordinator(log) == "session_01Later", "a log read before its first request is read again when it grows"
+
+
+def test_threads_sit_beside_the_coordinator_that_started_them():
+    with tempfile.TemporaryDirectory() as tmp:
+        root = use_root(tmp)
+        for sid, lead in (("t1", "session_01A"), ("t2", "session_01A"), ("t3", "session_01A"), ("t4", "session_01B"), ("lone", None)):
+            transcript(root, "-x-app", sid, [spawned(lead)] if lead else [user("hi")])
+        agents.listing = lambda: [{"sessionId": "t1", "cwd": "/x/app", "name": "Zeta", "status": "busy"},
+                                  {"sessionId": "t2", "cwd": "/x/app", "name": "Beta", "status": "idle"},
+                                  {"sessionId": "t3", "cwd": "/x/web", "name": "Gamma", "status": "busy"},
+                                  {"sessionId": "t4", "cwd": "/x/web", "name": "Delta", "status": "busy"},
+                                  {"sessionId": "lone", "cwd": "/x/app", "name": "Alpha", "status": "busy"}]
+        s = agents.snapshot()
+        rooms = {r["project"]: [a["name"] for a in r["agents"]] for r in s["rooms"]}
+        assert rooms == {"app": ["Alpha", agents.LEAD, "Beta", "Zeta"], "web": [agents.LEAD, "Delta", "Gamma"]}, rooms
+        lead = s["rooms"][0]["agents"][1]
+        assert set(lead) == set(s["rooms"][0]["agents"][0]) and lead["id"] == "session_01A" and lead["link"] == "https://claude.ai/code/session_01A"
+        assert lead["team"] == ["t2", "t3", "t1"] and lead["state"] == "Leading" and lead["lead"] is None, "the whole team, also in other rooms, by name"
+        assert [a["lead"] for a in s["rooms"][1]["agents"]] == [None, "session_01B", "session_01A"]
+        agents._counted.clear()
+        agents.record(agents.HISTORY, s, s, s["now"] + 5)
+        assert all(line["id"] != lead["id"] for line in lines_of(agents.HISTORY)), "a coordinator's desk records no time worked"
+        assert agents.detail("session_01A") is None, "nothing on this computer to show for it"
 
 
 def test_demo_matches_the_real_shape():

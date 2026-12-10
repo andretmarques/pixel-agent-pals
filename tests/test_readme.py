@@ -19,6 +19,7 @@ COVERED = {
     "name": ("shows the agent's name", "name you gave"), "family": ("the hat tells you the model",), "model": ("name, model, effort, status",),
     "effort": ("name, model, effort, status",), "state": ("name, model, effort, status",), "activity": ("speech bubble",), "progress": ("task list",),
     "since": ("time on the task",), "link": ("open in claude",), "subagents": ("helpers",), "steps": ("recent steps",), "message": ("last message",),
+    "lead": ("coordinator",), "team": ("its threads",),
     "home": ("gone home", "went home"), "today": ("worked today",), "seconds": ("how long your agents worked",), "projects": ("on which projects",),
 }
 
@@ -128,7 +129,7 @@ def crowd_size():
     crowd = next(ast.literal_eval(n.value) for n in ast.parse((ROOT / "_tools/pictures.py").read_text()).body if isinstance(n, ast.Assign) and getattr(n.targets[0], "id", "") == "CROWD")
     with mock.patch.object(demo, "CAST", demo.CAST + crowd), mock.patch.object(demo, "clock", lambda: demo.LOOP + 25):
         rooms = demo.snapshot()["rooms"]
-    return len(rooms), sum(len(r["agents"]) for r in rooms)
+    return len(rooms), sum(not a["team"] for r in rooms for a in r["agents"])  # a coordinator's desk is not an agent here
 
 
 def code_numbers():
