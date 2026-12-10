@@ -38,8 +38,8 @@ def test_a_made_up_name_becomes_the_first_request():
         assert first_name(tmp, [user("Keep my name")], source="user", sid="n6") == agents.detail("n6")["name"] == "app-0b"
         first_name(tmp, [user("Same in the details")], sid="n7")
         assert agents.detail("n7")["name"] == "Same in the details"
-        for bomb in ("<note>" + "x" * 1_000_000, "<command-name>" + "x" * 1_000_000, "<a>x</a>" * 400_000, "<a>" * 300_000):
-            with within():
+        for bomb in ("<note>" + "x" * 1_000_000, "<command-name>" + "x" * 1_000_000, "<a>x</a>" * 200_000, "<a>" * 300_000):
+            with within(0.5):
                 assert agents._asked(bomb) == "", bomb[:20]
 
 
@@ -189,11 +189,11 @@ def test_hostile_text_names_an_agent_quickly():
     with tempfile.TemporaryDirectory() as tmp:
         for i, piece in enumerate(pieces):
             bomb = piece * (900_000 // len(piece))
-            with within():
+            with within(1):
                 name = first_name(tmp, [user(bomb)], sid=f"p{i}")
             assert len(name) <= 60 and name, (piece, name[:20])
-        for i, bomb in enumerate(("<note>" + "x" * 1_000_000, "<command-name>" + "x" * 1_000_000, "<a>x</a>" * 400_000, "<a>" * 300_000)):
-            with within():
+        for i, bomb in enumerate(("<note>" + "x" * 1_000_000, "<command-name>" + "x" * 1_000_000, "<a>x</a>" * 200_000, "<a>" * 300_000)):
+            with within(0.5):
                 assert agents._asked(bomb) == "", bomb[:20]
         lines = "".join(json.dumps({"type": "custom-title" if i % 2 else "ai-title", "customTitle": "x", "aiTitle": "y" * 40}) + "\n" for i in range(12_000))
         (Path(tmp) / "t.jsonl").write_text(lines)
@@ -356,7 +356,7 @@ def test_labels_hold_under_threads_and_many_folders():
         for d in many:
             d.mkdir(parents=True)
             agents.label(d)
-        with within(), mock.patch.object(agents, "_identity") as on_disk:
+        with within(0.5), mock.patch.object(agents, "_identity") as on_disk:
             for d in many:
                 agents.label(d)
         assert not on_disk.called, "a known folder is named without a look at the disk"

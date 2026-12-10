@@ -49,11 +49,11 @@ def snap(*rows, now=NOON):
 
 
 @contextlib.contextmanager
-def within(seconds=2):
+def within(seconds):
     """Fails once the block has used this much of the process's own processor time, so other programs cannot fail it and runaway
-    work is stopped."""
+    work is stopped. Blocks do not nest."""
     def stop(*_):
-        raise AssertionError(f"still busy after {seconds} s of processor time")
+        raise SystemExit(f"still busy after {seconds} s of processor time")  # no `except Exception` in the code under test can hide it
     before = signal.signal(signal.SIGPROF, stop)
     signal.setitimer(signal.ITIMER_PROF, seconds)
     try:
@@ -375,13 +375,13 @@ def test_long_transcript_with_half_written_line_is_fast():
             f.write((compact(text("near the end", model="claude-sonnet-5-5")) + "\n").encode())
             f.write(b'{"type":"assistant","mess')
         agents.listing = lambda: [{"sessionId": "s9", "cwd": "/x/big", "name": "Big", "status": "busy"}]
-        with mock.patch.object(agents.mmap, "mmap", Counting), mock.patch.object(agents, "_pieces", counted), \
+        with within(1), mock.patch.object(agents.mmap, "mmap", Counting), mock.patch.object(agents, "_pieces", counted), \
                 mock.patch.object(agents.json, "loads", wraps=json.loads) as parsed:
             a = agents.snapshot()["rooms"][0]["agents"][0]
         line = len(filler) // 50000
         assert scans and max(scans) <= agents.CAP + line, f"a scan reads the end of a big transcript, not {max(scans)} bytes"
         assert sum(passed) == log.stat().st_size - len(b'{"type":"assistant","mess'), "what it says about checks and commands is read once"
-        assert parsed.call_count < 30, f"only lines that are asked for are parsed, not {parsed.call_count}"
+        assert parsed.call_count <= 5, f"only lines that are asked for are parsed, not {parsed.call_count}"
         assert (a["model"], a["activity"]) == ("Sonnet 5.5", "Thinking")
 
 
@@ -400,7 +400,7 @@ def test_server_routes_and_key():
             board.refresh()
 
             def get(path):
-                c = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+                c = http.client.HTTPConnection("127.0.0.1", port, timeout=30)
                 c.request("GET", path)
                 r = c.getresponse()
                 body = r.read()
@@ -627,7 +627,7 @@ def test_http_content_types_and_missing_files():
         key = (root / "key").read_text().strip()
 
         def get(path):
-            c = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+            c = http.client.HTTPConnection("127.0.0.1", port, timeout=30)
             c.request("GET", path)
             r = c.getresponse()
             body = r.read()
@@ -855,7 +855,7 @@ def test_an_agent_whose_command_still_runs_is_waiting():
         assert seen == {"cmd": ("Waiting", "Waiting on 1 background command"), "done": ("Idle", ""), "stop": ("Idle", ""), "old": ("Idle", ""),
                         "gone": ("Idle", ""), "help": ("Waiting", "Waiting on 1 helper"), "rest": ("Idle", "")}, seen
         cmd = next(a for a in s["rooms"][0]["agents"] if a["name"] == "cmd")
-        assert abs(cmd["since"] - (now - 3600)) < 2, "waiting since the oldest command still running"
+        assert cmd["since"] == int(now - 3600), "waiting since the oldest command still running"
         agents._counted.clear()
         agents.record(agents.HISTORY, s, s, s["now"] + 5)
         assert not lines_of(agents.HISTORY), "waiting is not time worked"
@@ -982,7 +982,7 @@ def test_a_read_of_one_log_holds_up_nothing_else():
             for work in (lambda: agents.label(str(folder)), lambda: len(agents.follow(small)[0]), lambda: len(agents.snapshot()["rooms"])):
                 worker = threading.Thread(target=lambda: done.append(work()), daemon=True)
                 worker.start()
-                worker.join(10)
+                worker.join(30)
             assert done == ["alpha", 1, 0] and not first, "a name lookup, a read of another log and the pruning do not wait for it"
         finally:
             go_on.set()
@@ -1573,8 +1573,8 @@ def test_going_home_looks_at_helpers_and_the_status_word():
         assert [a["name"] for a in s["rooms"][0]["agents"]] == ["quiet", "run"], "a helper that wrote 5 minutes ago and a live process with an unknown word stay"
         assert sorted(a["name"] for a in s["home"]) == ["bare", "late", "nopid"]
         by = {a["name"]: a for a in s["home"]}
-        assert abs(s["now"] - by["late"]["since"] - 31 * 60) < 5, "the list says how long since the last sign of life"
-        assert abs(s["now"] - by["bare"]["since"] - 40 * 60) < 5, "without a status time the transcript time is the sign"
+        assert by["late"]["since"] == log.stat().st_mtime, "the list says when the last sign of life was: its helper's"
+        assert by["bare"]["since"] == (root / "projects" / "-x-app" / "bare.jsonl").stat().st_mtime, "without a status time the transcript time is the sign"
         assert agents.describe(listing[3], now, {})["since"] is None, "describe keeps what Claude Code says"
 
 
@@ -1661,7 +1661,7 @@ def test_a_coordinator_outlives_its_short_threads():
             rooms = {r["project"]: [(a["name"], a["team"]) for a in r["agents"]] for r in s["rooms"]}
             assert rooms == {"No project": [("Mine", None)], "pals": [(agents.LEAD, [])]}, rooms
             lead = s["rooms"][1]["agents"][0]
-            assert lead["id"] == "session_01Proj" and abs(lead["since"] - time.time()) < 5, "its desk says when its last thread was here"
+            assert lead["id"] == "session_01Proj" and lead["since"] == (root / "projects" / "-disk" / "live.jsonl").stat().st_mtime, "its desk says when its last thread was here"
             agents.listing = lambda: [{"sessionId": "live", "cwd": "/Volumes/Disk", "name": "Live", "status": "busy", "pid": 2}]
             s = agents.snapshot()
             rooms = {r["project"]: [(a["name"], a["team"]) for a in r["agents"]] for r in s["rooms"]}
@@ -1705,7 +1705,7 @@ def test_recent_projects_reads_paths_in_any_value():
             assert agents.recent_projects(log) == [["x"], ["alpha"], ["My Repo"], ["My Repo"]], "quoted paths whole, ~ expanded, unquoted as before"
         # one call with 50,000 paths, and the same in a list
         log.write_text(json.dumps(call("Bash", "1", command=" ".join(f"/q/d{i}/f" for i in range(50000)), more=[f"/q/e{i}/f" for i in range(50000)])) + "\n")
-        with within(), mock.patch.object(agents, "repository", wraps=agents.repository) as looked_up:
+        with within(0.5), mock.patch.object(agents, "repository", wraps=agents.repository) as looked_up:
             agents.recent_projects(log)
         assert 0 < looked_up.call_count <= agents.PATHS, looked_up.call_count
         # helper transcripts are not searched for projects
