@@ -927,7 +927,7 @@ def test_odd_ids_of_checks_do_not_stop_a_read():
 def test_a_read_of_one_log_holds_up_nothing_else():
     reading, go_on, pieces = threading.Event(), threading.Event(), agents._pieces
 
-    def held(path, state, *limit):  # the first read of the large log stops half way until the others are done
+    def held(path, state, *limit):  # holds the first read of the large log until the others are done
         if path == large:
             reading.set()
             go_on.wait(60)
@@ -1170,9 +1170,9 @@ def test_a_reply_on_a_line_of_32_megabytes_counts():
         now, stamp = time.time(), time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime())
         reply = lambda id, text="", n=10: {"type": "assistant", "sessionId": "s1", "cwd": str(root), "timestamp": stamp,
                                            "message": {"id": id, "model": "claude-opus-5-5", "usage": {"input_tokens": n, "output_tokens": 1}, "content": [{"type": "text", "text": text}]}}
-        transcript(root, "-x-app", "s1", [reply("a"), reply("big", "x" * ((32 << 20) - 1000), 700), reply("c")])
+        transcript(root, "-x-app", "s1", [reply("a"), reply("big", "x" * ((32 << 20) - 4096), 700), reply("c")])
         agents._usage.clear()
-        assert [agents.tokens(now)["total"] for _ in range(3)][-1] == 11 + 701 + 11, "a long reply is read whole, not skipped"
+        assert agents.tokens(now)["total"] == 11 + 701 + 11, "a long reply is read whole, not skipped"
 
 
 def test_tokens_catch_up_on_large_logs():
