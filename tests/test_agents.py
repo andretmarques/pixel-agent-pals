@@ -44,7 +44,7 @@ def snap(*rows, now=NOON):
     rooms = {}
     for project, a in rows:
         rooms.setdefault(project, []).append(a)
-    return {"now": now, "rooms": [{"project": p, "agents": v} for p, v in rooms.items()], "today": None}
+    return {"now": now, "rooms": [{"project": p, "agents": v} for p, v in rooms.items()], "home": [], "today": None}
 
 
 def use_root(tmp):
@@ -287,7 +287,7 @@ def test_snapshot_shape_and_fields():
             {"sessionId": "s2", "cwd": "/x/app", "name": "Beta", "status": "idle"},
         ]
         s = agents.snapshot()
-        assert set(s) == {"now", "rooms", "today"}
+        assert set(s) == {"now", "rooms", "home", "today"}
         alpha, beta = s["rooms"][0]["agents"]
         assert s["rooms"][0]["project"] == "app"
         assert set(alpha) == {"id", "name", "family", "model", "effort", "state", "activity", "progress", "since", "link", "subagents"}
@@ -629,6 +629,22 @@ def test_qr_code():
         pass
 
 
+def real_home():
+    return agents.describe({"sessionId": "x", "name": "x"}, time.time(), {})
+
+
+def test_the_demo_sends_an_agent_home_and_back():
+    clock = demo.clock
+    try:
+        for into, at_home in ((10, 1), (50, 2), (70, 1)):
+            demo.clock = lambda: 90 * 1000 + into
+            s = demo.snapshot()
+            assert len(s["home"]) == at_home and all(a["state"] == "Idle" and s["now"] - a["since"] > agents.HOME_SECONDS for a in s["home"]), into
+            assert all(r["agents"] for r in s["rooms"]) and demo.detail(s["home"][-1]["id"])["name"] == s["home"][-1]["name"]
+    finally:
+        demo.clock = clock
+
+
 def test_demo_matches_the_real_shape():
     with tempfile.TemporaryDirectory() as tmp:
         root = use_root(tmp)
@@ -636,6 +652,7 @@ def test_demo_matches_the_real_shape():
         agents.listing = lambda: [{"sessionId": "s1", "cwd": "/x/app", "name": "Alpha", "status": "busy"}]
         real, made_up = agents.snapshot(), demo.snapshot()
         today = made_up["today"]
+        assert made_up["home"] and made_up["home"][0].keys() == {**real_home(), "project": 0}.keys(), "an agent at home has the same fields"
         assert real.keys() == made_up.keys() and agents.recap(agents.HISTORY, 0).keys() == today.keys()
         assert today["seconds"] == sum(p["seconds"] for p in today["projects"])
         assert all(p["seconds"] == sum(a["seconds"] for a in p["agents"]) and p["agents"][0].keys() == {"name", "family", "seconds"} for p in today["projects"])
@@ -702,6 +719,96 @@ def test_blocked_folder_says_so():
         finally:
             agents.os.listdir = listdir
             board.shared.clear(); board.shared.update(kept)
+
+
+def test_idle_agents_go_home_after_half_an_hour():
+    with tempfile.TemporaryDirectory() as tmp:
+        root = use_root(tmp)
+        now = time.time()
+        listing = []
+        for sid, project, status, minutes in [("i29", "app", "idle", 29), ("i31", "app", "idle", 31), ("w5", "app", "busy", 300),
+                                              ("q5", "app", "waiting", 300), ("h40", "app", "idle", 40), ("solo", "solo", "idle", 90)]:
+            transcript(root, f"-x-{project}", sid, [text("hi")])
+            (root / "sessions" / f"{sid}.json").write_text(json.dumps({"sessionId": sid, "statusUpdatedAt": (now - minutes * 60) * 1000}))
+            listing.append({"sessionId": sid, "cwd": f"/x/{project}", "name": sid, "status": status})
+        helper = root / "projects" / "-x-app" / "h40" / "subagents" / "agent-1.jsonl"
+        helper.parent.mkdir(parents=True)
+        helper.write_text(json.dumps(text("busy")) + "\n")
+        agents.listing = lambda: listing
+        s = agents.snapshot()
+        assert [a["name"] for a in s["rooms"][0]["agents"]] == ["h40", "i29", "q5", "w5"], "29 minutes, Working, Needs you and a running helper stay"
+        assert [(a["name"], a["project"]) for a in s["home"]] == [("i31", "app"), ("solo", "solo")]
+        assert [r["project"] for r in s["rooms"]] == ["app"], "a room with nobody left is gone"
+        assert agents.detail("solo")["name"] == "solo", "the details answer for an agent at home"
+
+
+def test_idle_without_a_status_time_uses_the_transcript():
+    with tempfile.TemporaryDirectory() as tmp:
+        root = use_root(tmp)
+        for sid, age in (("old", 3600), ("new", 60)):
+            transcript(root, "-x-app", sid, [text("hi")])
+            os.utime(root / "projects" / "-x-app" / f"{sid}.jsonl", (time.time() - age,) * 2)
+        agents.listing = lambda: [{"sessionId": s, "cwd": "/x/app", "name": s, "status": "idle"} for s in ("old", "new")]
+        s = agents.snapshot()
+        assert [a["name"] for a in s["home"]] == ["old"] and [a["name"] for a in s["rooms"][0]["agents"]] == ["new"]
+        assert agents.describe({"sessionId": "none", "status": "busy"}, time.time(), {})["since"] is None, "work keeps its own timing"
+
+
+def test_an_agent_at_home_is_idle_for_the_record():
+    home = row("app", "a", "Idle", since=NOON + 5)[1]
+    before = {**snap(row("app", "a", "Working", since=NOON - 100), now=NOON), "home": []}
+    after = {**snap(now=NOON + 10), "home": [{**home, "project": "app"}]}
+    with tempfile.TemporaryDirectory() as tmp:
+        h = Path(tmp) / "history.jsonl"
+        agents._counted.clear()
+        agents.record(h, before, after, NOON + 10)
+        assert [x["seconds"] for x in lines_of(h)] == [105], "it stopped working at its status time, it did not go missing"
+
+
+def aged(path, seconds):
+    os.utime(path, (time.time() - seconds,) * 2)
+
+
+def test_going_home_looks_at_helpers_and_the_status_word():
+    with tempfile.TemporaryDirectory() as tmp:
+        root = use_root(tmp)
+        now = time.time()
+        listing = []
+        for sid, status, pid, minutes in [("quiet", "idle", 1, 40), ("late", "idle", 1, 40), ("run", "running", 1, 40), ("bare", None, None, 40), ("nopid", "running", None, 40)]:
+            transcript(root, "-x-app", sid, [text("hi")])
+            if sid != "bare":
+                (root / "sessions" / f"{sid}.json").write_text(json.dumps({"sessionId": sid, "statusUpdatedAt": (now - minutes * 60) * 1000}))
+            aged(root / "projects" / "-x-app" / f"{sid}.jsonl", 40 * 60 if sid == "bare" else 10)
+            listing.append({"sessionId": sid, "cwd": "/x/app", "name": sid, **({"status": status} if status else {}), **({"pid": pid} if pid else {})})
+        for sid, silent in (("quiet", 5), ("late", 31)):  # a helper that stopped writing, not counted as running any more
+            log = root / "projects" / "-x-app" / sid / "subagents" / "agent-1.jsonl"
+            log.parent.mkdir(parents=True)
+            log.write_text(json.dumps(text("busy")) + "\n")
+            aged(log, silent * 60)
+        agents.listing = lambda: listing
+        s = agents.snapshot()
+        assert [a["name"] for a in s["rooms"][0]["agents"]] == ["quiet", "run"], "a helper that wrote 5 minutes ago and a live process with an unknown word stay"
+        assert sorted(a["name"] for a in s["home"]) == ["bare", "late", "nopid"]
+        by = {a["name"]: a for a in s["home"]}
+        assert abs(s["now"] - by["late"]["since"] - 31 * 60) < 5, "the list says how long since the last sign of life"
+        assert abs(s["now"] - by["bare"]["since"] - 40 * 60) < 5, "without a status time the transcript time is the sign"
+        assert agents.describe(listing[3], now, {})["since"] is None, "describe keeps what Claude Code says"
+
+
+def test_a_missing_status_time_changes_no_time_worked():
+    with tempfile.TemporaryDirectory() as tmp:
+        root = use_root(tmp)
+        transcript(root, "-x-app", "s1", [text("hi")])
+        agents._counted.clear()
+        row = {"sessionId": "s1", "cwd": "/x/app", "name": "s1", "status": "busy"}
+        agents.listing = lambda: [row]
+        first = agents.snapshot()
+        agents.record(agents.HISTORY, None, first, first["now"])
+        row["status"] = "idle"
+        aged(root / "projects" / "-x-app" / "s1.jsonl", 0)
+        second = {**agents.snapshot(), "now": first["now"] + 20}
+        agents.record(agents.HISTORY, first, second, second["now"])
+        assert [x["seconds"] for x in lines_of(agents.HISTORY)] == [20], "the transcript's change time does not end the stretch"
 
 
 def test_service_file():

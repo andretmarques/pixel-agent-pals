@@ -18,6 +18,7 @@ VERBS = {"Edit": "Editing", "MultiEdit": "Editing", "Write": "Writing", "Read": 
 FIXED = {"AskUserQuestion": "Asking you a question"}
 CAP = 8 << 20  # bytes read from the end of a transcript; a page never waits on more
 TURNS = 60  # records of conversation kept for the activity and the details panel
+HOME_SECONDS = 1800  # an idle agent with no helper goes home after this long
 ACTIVE_SECONDS = 120  # shortcut: a subagent counts as running if it wrote in the last 2 minutes, because many never record that they finished
 
 
@@ -274,10 +275,23 @@ def began(a):
     return max(filter(None, (a.get("since"), _counted.get(a["id"]))), default=None)
 
 
+def last_sign(sid, since):
+    """When the session last showed life: its status time, else its transcript's change time, or a helper's if later.
+    Change times only, no reads. A helper counts finished or not, since many never record that they finished."""
+    log = transcript(sid)
+    times = [since or (log and modified(log))] + [modified(h) for h in PROJECTS.glob(f"*/{sid}/subagents/**/agent-*.jsonl")]
+    return max(filter(None, times), default=None)
+
+
+def people(s):
+    """(project, agent) for everyone in a snapshot, at home or not."""
+    return [(r["project"], a) for r in s["rooms"] for a in r["agents"]] + [(a["project"], a) for a in s["home"]]
+
+
 def record(history, before, after, now):
     """Appends one line per main agent whose stretch of work ended since the previous snapshot."""
     def index(s):
-        return {a["id"]: (a, room["project"]) for room in s["rooms"] for a in room["agents"]}
+        return {a["id"]: (a, where) for where, a in people(s)}
     new, lines = index(after), []
     for sid, (a, where) in (index(before).items() if before else ()):
         start = began(a)
@@ -355,10 +369,16 @@ def snapshot():
     if PROJECTS.exists():
         os.listdir(PROJECTS)  # raises when the system blocks this folder; a search would only find nothing
     sessions = session_info()
-    rooms = {}
+    rooms, home = {}, []
     for agent in listing():
-        rooms.setdefault(project(agent["cwd"]), []).append(describe(agent, now, sessions))
-    return {"now": now, "today": None,
+        where, a = project(agent["cwd"]), describe(agent, now, sessions)
+        word = agent.get("status") or agent.get("state")
+        sign = last_sign(a["id"], a["since"]) if a["state"] == "Idle" and not a["subagents"] and (word == "idle" or not agent.get("pid")) else None
+        if sign and now - sign > HOME_SECONDS:  # an unknown word with a live process may be work, so it stays
+            home.append({**a, "project": where, "since": sign})
+        else:
+            rooms.setdefault(where, []).append(a)
+    return {"now": now, "today": None, "home": sorted(home, key=lambda a: a["name"].lower()),
             "rooms": [{"project": name, "agents": sorted(rows, key=lambda a: a["name"].lower())}
                       for name, rows in sorted(rooms.items(), key=lambda r: r[0].lower())]}
 

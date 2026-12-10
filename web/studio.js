@@ -1,6 +1,6 @@
 import * as art from './art.js';
 
-const REFRESH = 10000, FPS = 12, WALK = 46;
+const REFRESH = 10000, FPS = 12, WALK = 46, WAVE = 1.6, DARK = 0.8;   // seconds: the goodbye wave, the lights going out
 const LOBBY = 52, LOW_WALL = 66, HIGH_WALL = 100;      // art pixels
 const PLATE = 6.5, MIN_DESK = 11.75, BOARD = 19.5, SOUND = 5.5, CALL = 8;   // rem: name plate height, narrowest desk, whiteboard with its button, button alone, narrowest question
 const HELPER = { big: 34, mini: 17 };                  // floor each helper needs, in art pixels
@@ -10,16 +10,19 @@ const $ = (selector) => document.querySelector(selector);
 const still = matchMedia('(prefers-reduced-motion: reduce)');
 const stage = $('.studio'), canvas = $('.studio > canvas'), ctx = canvas.getContext('2d'), panel = $('.panel');
 
-let data = { rooms: [], today: null }, clockSkew = 0, seen = '';
+let data = { rooms: [], home: [], today: null }, clockSkew = 0, seen = '';
 let plan = null, last = 0;
 const backdrop = document.createElement('canvas');
-const actors = new Map();   // agent or helper id -> { x, y, zone, path, spot, leaving }
+const actors = new Map();   // agent or helper id -> { x, y, zone, path, spot, leaving, wave }
+const fades = new Map();    // project -> how dark the room has gone, 0 to 1, while its last agent leaves
+const missed = new Map();   // agent id -> refreshes in a row that did not list it
 const nodes = new Map();    // agent id -> its name plate, kept between refreshes so a tap or focus survives
 
 const hour = () => new Date().getHours();
 const isEvening = () => hour() >= 19 || hour() < 7;
 const isNight = () => hour() >= 21 || hour() < 7;
 const everyone = () => data.rooms.flatMap((r) => r.agents);
+const projectOf = (id) => data.rooms.find((r) => r.agents.some((a) => a.id === id))?.project ?? data.home.find((a) => a.id === id)?.project;
 /** fetch that gives up after 15 seconds, also on older iPads. */
 function get(url) {
   const stop = new AbortController(), timer = setTimeout(() => stop.abort(), 15000);
@@ -108,8 +111,9 @@ function pack(scale) {
   const hideBoard = !phone && waiting > 0 && free() / waiting < call;
   if (hideBoard) board = Math.ceil((SOUND * rem) / scale);
   const calls = phone ? waiting : Math.min(waiting, Math.max(1, Math.floor(free() / call)));
-  const lobbyH = phone ? 20 + 36 * Math.max(1, waiting) + Math.ceil((7 * rem) / scale) : LOBBY;
-  return { scale, w, phone, front, lineH, rows, board, hideBoard, from, calls, lobbyH, min: lobbyH + rows.reduce((sum, r) => sum + r.min, 0) };
+  const note = phone && data.home.length ? Math.ceil((3 * rem) / scale) : 0;   // the "gone home" sign takes a line of its own on a phone
+  const lobbyH = phone ? 20 + note + 36 * Math.max(1, waiting) + Math.ceil((7 * rem) / scale) : LOBBY;
+  return { scale, w, phone, front, lineH, rows, board, hideBoard, from, calls, note, lobbyH, min: lobbyH + rows.reduce((sum, r) => sum + r.min, 0) };
 }
 
 function layout() {
@@ -170,7 +174,7 @@ function layout() {
 
 function callSpots() {
   const { lobby, phone, board, from } = plan, line = queue().slice(0, plan.calls);
-  if (phone) return line.map((_, k) => ({ x: 20, y: 18 + 36 * (k + 1), left: 38, width: lobby.w - 42 }));
+  if (phone) return line.map((_, k) => ({ x: 20, y: 18 + plan.note + 36 * (k + 1), left: 38, width: lobby.w - 42 }));
   const slot = Math.min(150, (lobby.w - board - 8 - from) / Math.max(1, line.length));
   return line.map((_, k) => ({ x: Math.round(from + slot * k + 17), y: lobby.h - 5, left: Math.round(from + slot * k + 36), width: Math.floor(slot - 40) }));
 }
@@ -182,11 +186,10 @@ function place(id, zone, spot, kind) {
   if (!actor) return actors.set(id, { ...goal, key, path: [] }).get(id);
   const moved = actor.key !== key;
   actor.key = key;
-  if (still.matches || (!moved && kind !== 'call')) Object.assign(actor, goal, { path: [] });
-  else if (moved || actor.x !== goal.x || actor.y !== goal.y) {
-    if (moved && actor.zone !== zone) actor.path = [...exit(actor), ...entrance(zone, goal), goal];
-    else actor.path = [goal];
-  }
+  if (still.matches || (!moved && kind !== 'call' && !actor.path.length)) Object.assign(actor, goal, { path: [] });
+  else if (moved) actor.path = actor.zone !== zone ? [...exit(actor), ...entrance(zone, goal), goal] : [goal];
+  else if (actor.path.length) actor.path.splice(-1, 1, goal);   // a refresh or resize keeps the trip going, to the new place
+  else if (actor.x !== goal.x || actor.y !== goal.y) actor.path = [goal];
   return actor;
 }
 /** People leave a room behind the desks through the nearest side, and come in to the lobby from the left. */
@@ -197,16 +200,35 @@ function side(zone, x) {
 const exit = (actor) => [{ zone: actor.zone, x: side(actor.zone, actor.x), y: actor.y }];
 const entrance = (zone, goal) => [{ zone, x: side(zone, goal.x), y: goal.y, jump: true }];
 
+/** A main agent without an actor walks in from the near side, once the page has shown something. */
+function arrive(actor, zone, spot) {
+  if (!seen || still.matches) return;
+  actor.x = side(zone, spot.x); actor.y = spot.y; actor.path = [{ zone, ...spot }];
+}
+
+function leave(actor, z, seat) {
+  const done = actor.leaving && !actor.path.length;
+  if (!actor.leaving) Object.assign(actor, { leaving: true, wave: WAVE, stay: !actor.path.length && actor.zone === z.project, out: side(actor.zone, actor.x) < 0 ? -1 : 1 });
+  const out = actor.zone === z.project && actor.out > 0 ? z.w + 22 : -22;
+  if (actor.wave > 0 && actor.stay) Object.assign(actor, { x: seat.x, y: seat.y + 4 });   // a resize moves the desk
+  actor.path = [{ zone: actor.zone, x: out, y: actor.y }];
+  if (done) Object.assign(actor, actor.path.pop());   // already out of sight: a new layout must not bring it back
+}
+
 function cast() {
   const alive = new Set(), line = queue().slice(0, plan.calls), spots = callSpots();
   for (const z of plan.zones) z.agents.forEach((a, i) => {
-    const k = line.indexOf(a), seat = z.seats[i];
+    const k = line.indexOf(a), seat = z.seats[i], before = actors.get(a.id);
     alive.add(a.id);
-    if (k >= 0) place(a.id, 'lobby', { x: spots[k].x, y: spots[k].y }, 'call');
-    else place(a.id, z.project, { x: seat.x, y: seat.y + 4 }, 'seat');
+    if (a.leaving && before) return leave(before, z, seat);
+    if (before?.leaving) { Object.assign(before, { leaving: false, wave: 0, key: null }); fades.delete(z.project); }   // it started again: walk back to the seat
+    const spot = k >= 0 ? { x: spots[k].x, y: spots[k].y } : { x: seat.x, y: seat.y + 4 }, kind = k >= 0 ? 'call' : 'seat';
+    const actor = place(a.id, k >= 0 ? 'lobby' : z.project, spot, kind);
+    if (!before) arrive(actor, actor.zone, spot);
     a.subagents.slice(0, z.places[i]).forEach((h, n) => {
       const id = `${a.id}/${h.id}`, spot = helperSpot(z, i, n), fresh = !actors.has(id) && seen && !still.matches;
       alive.add(id);
+      if (actors.get(id)?.leaving) Object.assign(actors.get(id), { leaving: false, key: null });   // listed again: walk back from where it is
       const actor = place(id, z.project, spot, 'help');
       Object.assign(actor, { helper: h, big: z.big });
       if (fresh) { actor.x = side(z.project, spot.x); actor.path = [{ zone: z.project, ...spot }]; }
@@ -219,16 +241,32 @@ function cast() {
 }
 const helperSpot = (z, i, n) => ({ x: Math.round(z.seats[i].x - z.deskW / 2 + (z.big ? 14 : 8)), y: z.ground + (n + 1) * z.pitch - 2 });
 
+/** True when the leaver is gone, out of its room and out of the page when it was the last one. The last agent of a room waits while the lights go out. */
+function goneNow(id, dt) {
+  const room = data.rooms.find((r) => r.agents.some((a) => a.id === id)), dark = (fades.get(room?.project) ?? 0) + dt / DARK;
+  if (room?.agents.length === 1 && dark < 1 && !still.matches) { fades.set(room.project, dark); return false; }
+  actors.delete(id);
+  if (!room) return true;
+  room.agents = room.agents.filter((a) => a.id !== id);
+  fades.delete(room.project);
+  if (!room.agents.length) data.rooms = data.rooms.filter((r) => r !== room);
+  return true;
+}
+
 function advance(dt) {
+  let changed = false;
   for (const [id, actor] of actors) {
+    if (still.matches && actor.leaving && !actor.helper) Object.assign(actor, { wave: 0, path: [] });   // Reduce Motion: no wave, no walk, no dark
+    if (actor.wave > 0) { actor.wave -= dt; continue; }
     let left = WALK * dt;
     while (actor.path.length && left > 0) {
       const to = actor.path[0], dx = to.x - actor.x, dy = to.y - actor.y, d = Math.hypot(dx, dy);
       if (to.jump || d <= left) { actor.x = to.x; actor.y = to.y; actor.zone = to.zone; actor.path.shift(); if (!to.jump) left -= d; }
       else { actor.x += (dx / d) * left; actor.y += (dy / d) * left; left = 0; }
     }
-    if (actor.leaving && !actor.path.length) actors.delete(id);
+    if (actor.leaving && !actor.path.length) { if (actor.helper) actors.delete(id); else changed = goneNow(id, dt) || changed; }
   }
+  if (changed) render();
   for (const node of stage.querySelectorAll('[data-for]')) node.classList.toggle('walking', !!actors.get(node.dataset.for)?.path.length);
 }
 
@@ -279,13 +317,20 @@ function labels() {
     return call;
   }), more ? put(el('span', 'more', `+${more} waiting at their desks`), lobby, lobby.w - board - 8, 9) : '');
   else {
-    const count = (state) => everyone().filter((a) => a.state === state).length, helpers = everyone().reduce((n, a) => n + a.subagents.length, 0);
+    const staying = everyone().filter((a) => !a.leaving);   // someone on the way out is already gone from the front desk
+    const count = (state) => staying.filter((a) => a.state === state).length, helpers = staying.reduce((n, a) => n + a.subagents.length, 0);
     const words = [`${count('Working')} working`, `${count('Idle')} idle`, helpers ? plural(helpers, 'helper') : ''].filter(Boolean).join(', ');
-    $('.queue').replaceChildren(put(everyone().length
-      ? el('div', 'quiet', el('b', '', 'Nobody needs you'), words)
-      : el('div', 'quiet', el('b', '', seen ? 'The studio is empty' : 'Opening the studio…'), seen ? 'Start Claude Code on your computer and its room opens here.' : ''), lobby, phone ? 6 : from + 4, phone ? 16 : lobby.h - 36));
+    const [title, body] = staying.length ? ['Nobody needs you', words]
+      : data.home.length ? ['Everyone went home', 'They walk back in when they start working.']
+      : [seen ? 'The studio is empty' : 'Opening the studio…', seen ? 'Start Claude Code on your computer and its room opens here.' : ''];
+    $('.queue').replaceChildren(put(el('div', 'quiet', el('b', '', title), body), lobby, phone ? 6 : from + 4, (phone ? 16 : lobby.h - 36) + plan.note));
     $('.quiet').style.maxWidth = `${(phone ? lobby.w - 12 : lobby.w - board - from - 8) * s}px`;
   }
+  const note = $('.gone');
+  note.hidden = !data.home.length;
+  note.textContent = `${data.home.length} gone home`;
+  put(note, lobby, 4, 4);
+  note.style.maxWidth = `${(phone ? lobby.w - 8 : from - 8) * s}px`;
   const corner = $('.corner');
   if (phone) put(corner, lobby, 4, lobby.h - 34, lobby.w - 8, 30);
   else put(corner, lobby, lobby.w - board, lobby.h - 42, board - 4, 36);
@@ -321,22 +366,25 @@ function furnish(z, t, evening) {
 }
 
 function drawRoom(z, t, flip, evening, lights) {
+  const from = lights.length;
   furnish(z, t, evening);
   const inside = [...actors].filter(([, actor]) => actor.zone === z.project);
   // Anyone walking at desk height passes behind the desks.
-  for (const [id, actor] of inside) if (actor.path.length && !actor.helper) art.drawMascot(ctx, actor.x, actor.y, everyone().find((a) => a.id === id)?.family, 'walk', flip(6));
+  for (const [id, actor] of inside) if (actor.path.length && !actor.helper && !atDesk(actor)) walker(actor, everyone().find((a) => a.id === id)?.family, flip);
   z.agents.forEach((a, i) => {
-    const s = z.seats[i], actor = actors.get(a.id), seated = actor.zone === z.project && !actor.path.length, busy = seated && a.state === 'Working';
+    const s = z.seats[i], actor = actors.get(a.id), seated = !a.leaving && actor.zone === z.project && !actor.path.length, busy = seated && a.state === 'Working';
+    const laptop = !(a.leaving && actor.wave <= 0);   // it takes the laptop when it starts walking
     art.chair(ctx, s.x, s.y + 2);
     if (seated) art.drawMascot(ctx, s.x, s.y + 3, a.family, a.state === 'Idle' ? 'sleep' : 'sit', flip(0.7, i), (t + i * 1.7) % 4.3 < 0.15);
+    else if (atDesk(actor)) art.drawMascot(ctx, s.x, s.y + 3, a.family, 'wave', flip(3));   // in front of its chair, not behind it
     art.desk(ctx, s.x - z.deskW / 2, s.y, z.deskW, plan.front);
-    art.laptop(ctx, s.x, s.y + 1, busy, flip(2, i));
+    if (laptop) art.laptop(ctx, s.x, s.y + 1, busy, flip(2, i));
     if (busy) art.hands(ctx, s.x, s.y + 1, a.family, flip(5, i));
     const extra = a.subagents[z.places[i]];
     if (extra) art.drawMini(ctx, s.x - z.deskW / 2 + 7, s.y + 3, extra.family, 'stand', flip(2));
     else if (z.deskW > 50) art.deskThing(ctx, Math.round(s.x + z.deskW / 2 - 9), s.y + 1, i % 4, t);
     if (seated && a.state === 'Idle') art.sleepZ(ctx, s.x + 14, s.y - 18, t);
-    lights.push([z.x + s.x, z.y + s.y - 4, 34, art.LIGHT.screen, busy ? 1 : 0.45]);
+    if (laptop) lights.push([z.x + s.x, z.y + s.y - 4, 34, art.LIGHT.screen, busy ? 1 : 0.45]);
     if (a.state === 'Needs you') lights.push([z.x + s.x, z.y + s.y - 8, 26, art.LIGHT.call, 0.8]);
   });
   for (const [, actor] of inside.filter(([, p]) => p.helper).sort((p, q) => p[1].y - q[1].y)) {
@@ -350,10 +398,21 @@ function drawRoom(z, t, flip, evening, lights) {
     lights.push([z.x + x, z.y + y - 8, big ? 28 : 16, art.LIGHT.screen, 1]);
   }
   if (!evening && z.wallH >= 84) for (const f of z.w > 150 ? [0.1, 0.72] : [0.15]) art.sunbeam(ctx, Math.round(z.w * f), Math.min(34, z.w * 0.2), z.wallH, z.h - z.wallH);
+  const dark = fades.get(z.project) ?? 0;
+  if (dark) art.lightsOff(ctx, z.w, z.h, dark);
+  for (let i = from; i < lights.length; i++) lights[i][4] *= 1 - dark;   // every light of the room dims with it
+}
+
+const atDesk = (actor) => actor.leaving && actor.stay && actor.wave > 0;
+
+/** Someone who waves goodbye stands still; everyone else on the move walks. */
+function walker(actor, family, flip) {
+  const waving = actor.wave > 0;
+  art.drawMascot(ctx, actor.x, actor.y, family, waving ? 'wave' : 'walk', flip(waving ? 3 : 6));
 }
 
 function drawLobby(t, flip, evening, lights) {
-  const z = plan.lobby, waiting = [...actors].filter(([, a]) => a.zone === 'lobby'), ringing = waiting.some(([, a]) => !a.path.length);
+  const z = plan.lobby, waiting = [...actors].filter(([, a]) => a.zone === 'lobby'), ringing = waiting.some(([, a]) => !a.path.length && !a.leaving);
   const bell = plan.from - 36;
   if (!plan.phone) {
     if (!plan.zones.length) furnish(z, t, evening);
@@ -361,11 +420,14 @@ function drawLobby(t, flip, evening, lights) {
     if (bell > 30) art.plant(ctx, 13, z.h - 5, t);
     art.frontDesk(ctx, Math.max(19, bell), z.h - 6, ringing && t % 2 < 0.5 && flip(8));
   }
-  for (const [id, actor] of waiting) art.drawMascot(ctx, actor.x, actor.y, everyone().find((a) => a.id === id)?.family, actor.path.length ? 'walk' : 'wave', flip(actor.path.length ? 6 : 3));
+  for (const [id, actor] of waiting) {
+    const family = everyone().find((a) => a.id === id)?.family;
+    if (actor.path.length) walker(actor, family, flip); else art.drawMascot(ctx, actor.x, actor.y, family, 'wave', flip(3));
+  }
   lights.push([z.x + (plan.phone ? 20 : bell), z.y + z.h - 20, 50, ringing ? art.LIGHT.call : art.LIGHT.lamp, 1]);
   if (ringing) {
     const r = 40 + 2 * flip(1);
-    for (const [, a] of waiting) if (!a.path.length) { lights.push([a.x, z.y + a.y - 14, r, art.LIGHT.call, 1]); if (!evening) art.glow(ctx, a.x, a.y - 14, r, art.LIGHT.amber, 0.28, 'screen'); }
+    for (const [, a] of waiting) if (!a.path.length && !a.leaving) { lights.push([a.x, z.y + a.y - 14, r, art.LIGHT.call, 1]); if (!evening) art.glow(ctx, a.x, a.y - 14, r, art.LIGHT.amber, 0.28, 'screen'); }
   }
 }
 
@@ -378,9 +440,10 @@ function draw(now) {
     ctx.restore();
   }
   if (!evening) return;
-  for (const z of plan.zones) for (let x = 16; x < z.w; x += 32) lights.push([z.x + x, z.y + 12, 26, art.LIGHT.string, 0.8]);
+  const lit = (z) => 1 - (fades.get(z.project) ?? 0);
+  for (const z of plan.zones) for (let x = 16; x < z.w; x += 32) lights.push([z.x + x, z.y + 12, 26, art.LIGHT.string, 0.8 * lit(z)]);
   art.dusk(ctx, plan.w, plan.h, lights, isNight() ? art.LIGHT.night : art.LIGHT.evening);
-  for (const z of plan.zones) for (const x of art.bulbSpots(z.w)) art.glow(ctx, z.x + x, z.y + 11, 5, art.LIGHT.bulb, 0.4, 'screen');
+  for (const z of plan.zones) for (const x of art.bulbSpots(z.w)) art.glow(ctx, z.x + x, z.y + 11, 5, art.LIGHT.bulb, 0.4 * lit(z), 'screen');
 }
 
 function loop(now) {
@@ -432,17 +495,16 @@ addEventListener('pointerup', (e) => { if (!e.target.closest?.('.sound')) wakeSo
 
 /* ---------- Details panel ---------- */
 
-const TODAY = '#today';
-let openId = null, shown = null;
+let openId = null, shown = null, opener = null;
 
 async function showPanel(id) {
-  if (id === TODAY) {
+  if (id.startsWith('#')) {
     openId = id;
-    fillToday();
+    frame(...LISTS[id]());
     if (!panel.open) panel.showModal();
     return;
   }
-  const again = panel.open && openId === id, known = everyone().find((a) => a.id === id);
+  const again = panel.open && openId === id, known = everyone().find((a) => a.id === id) ?? data.home.find((a) => a.id === id);
   openId = id;
   if (!again) { shown = known; fillPanel(known); }
   if (!panel.open) panel.showModal();
@@ -459,64 +521,77 @@ async function showPanel(id) {
   }
 }
 
-function fillPanel(a, note) {
+/** The dialog's one frame: a close button, then whatever the list or the agent puts in it. */
+function frame(...parts) {
   const close = el('button', 'close', 'Close');
   close.type = 'button'; close.onclick = () => panel.close();
-  const title = el('h2', '', a.name); title.id = 'panel-name';
-  const inside = el('div', 'inside', close);
+  swap(el('div', 'inside', close, ...parts), close);
+}
+const heading = (text) => Object.assign(el('h2', '', text), { id: 'panel-name' });
+
+function fillPanel(a, note) {
   const portrait = art.mascot(a.family ?? 'unknown', a.state === 'Needs you' ? 'wave' : a.state === 'Idle' ? 'sleep' : 'stand'), face = document.createElement('canvas');
   face.width = portrait.width; face.height = portrait.height; face.getContext('2d').drawImage(portrait, 0, 0); face.setAttribute('aria-hidden', 'true');
-  const project = data.rooms.find((r) => r.agents.some((x) => x.id === a.id))?.project;
-  inside.append(el('div', 'who', face, el('div', '', title, project ? el('p', '', project) : '')));
-  if (note) inside.append(el('p', 'asking', note));
+  const project = projectOf(a.id), parts = [el('div', 'who', face, el('div', '', heading(a.name), project ? el('p', '', project) : ''))];
+  if (note) parts.push(el('p', 'asking', note));
   if (a.state) {
-    inside.append(el('div', `facts ${stateClass(a)}`, stateLine(a), el('span', '', a.model), effortMark(a.effort), stepsMark(a.progress)));
-    if (a.state === 'Needs you') inside.append(el('p', 'asking', a.activity));
+    parts.push(el('div', `facts ${stateClass(a)}`, stateLine(a), el('span', '', a.model), effortMark(a.effort), stepsMark(a.progress)));
+    if (a.state === 'Needs you') parts.push(el('p', 'asking', a.activity));
     if (a.link) {
       const open = el('a', 'open', 'Open in Claude');
       open.href = a.link; open.target = '_blank'; open.rel = 'noopener';
-      inside.append(open);
-    } else if (!note) inside.append(el('p', 'note', 'Remote Control is off for this session, so it can only be opened on your computer.'));
-    if (a.subagents?.length) inside.append(el('section', '', el('h3', '', 'Helpers'), el('ul', '', ...a.subagents.map((h) => el('li', '', el('div', '', h.name), el('span', 'line', h.model, effortMark(h.effort)))))));
+      parts.push(open);
+    } else if (!note) parts.push(el('p', 'note', 'Remote Control is off for this session, so it can only be opened on your computer.'));
+    if (a.subagents?.length) parts.push(el('section', '', el('h3', '', 'Helpers'), el('ul', '', ...a.subagents.map((h) => el('li', '', el('div', '', h.name), el('span', 'line', h.model, effortMark(h.effort)))))));
     if (a.message) {
       const said = a.message.replace(/\*\*|`|^#+ /gm, '');
-      inside.append(el('section', '', el('h3', '', 'Last message'), el('p', 'said', a.message.length >= 600 ? `${said}…` : said)));
+      parts.push(el('section', '', el('h3', '', 'Last message'), el('p', 'said', a.message.length >= 600 ? `${said}…` : said)));
     }
-    if (a.steps?.length) inside.append(el('section', '', el('h3', '', 'Recent steps'), el('ol', '', ...a.steps.map((step) => el('li', '', step)))));
+    if (a.steps?.length) parts.push(el('section', '', el('h3', '', 'Recent steps'), el('ol', '', ...a.steps.map((step) => el('li', '', step)))));
   }
-  swap(inside, close);
+  frame(...parts);
 }
 
 /** Puts new content in the dialog, keeping the scroll place and the focused control. */
 function swap(inside, close) {
-  const scroll = panel.scrollTop, hadFocus = panel.open && panel.contains(document.activeElement) ? document.activeElement.className : '';
+  const scroll = panel.scrollTop, had = panel.open && panel.contains(document.activeElement) ? document.activeElement : null;
   panel.replaceChildren(inside);
   panel.scrollTop = scroll;
-  if (hadFocus) (panel.querySelector(`.${hadFocus.split(' ')[0]}`) ?? close).focus({ preventScroll: true });
+  if (had) (panel.querySelector(`[data-open="${CSS.escape(had.dataset.open ?? '')}"]`) ?? panel.querySelector(`.${had.className.split(' ')[0]}`) ?? close).focus({ preventScroll: true });
 }
 
-function fillToday() {
-  const t = data.today, close = el('button', 'close', 'Close'), title = el('h2', '', 'Today');
-  close.type = 'button'; close.onclick = () => panel.close();
-  title.id = 'panel-name';
-  const inside = el('div', 'inside', close, title);
-  if (!t?.seconds) inside.append(el('p', 'note', 'No work yet.'));
-  else {
-    inside.append(el('p', 'total', worked(t.seconds)), el('p', 'note', 'All agents added together'));
+/** Each list in the dialog: the id of the button that opens it, and its title and rows. */
+const LISTS = {
+  '#today': () => {
+    const t = data.today, parts = [heading('Today')];
+    if (!t?.seconds) return [...parts, el('p', 'note', 'No work yet.')];
+    parts.push(el('p', 'total', worked(t.seconds)), el('p', 'note', 'All agents added together'));
     for (const p of t.projects) {
-      inside.append(el('section', '', el('h3', 'line', el('span', 'to', p.project), el('span', 'time', worked(p.seconds))),
+      parts.push(el('section', '', el('h3', 'line', el('span', 'to', p.project), el('span', 'time', worked(p.seconds))),
         el('ul', '', ...p.agents.map((a) => el('li', 'line', el('span', 'to', `${a.name} · ${a.family[0].toUpperCase()}${a.family.slice(1)}`), el('span', 'time', worked(a.seconds)))))));
     }
-  }
-  swap(inside, close);
-}
+    return parts;
+  },
+  '#home': () => [heading('Gone home'), data.home.length
+    ? el('ul', '', ...data.home.map((a) => {
+      const row = el('button', 'pick', el('b', 'to', a.name), el('span', 'time', `idle ${ago(a.since)}`), el('span', 'sub', `${a.project} · ${a.model}`));
+      row.type = 'button'; row.dataset.open = a.id;
+      return el('li', '', row);
+    }))
+    : el('p', 'note', 'Everyone is back.')],
+};
 
-stage.addEventListener('click', (e) => { const target = e.target.closest('[data-open]'); if (target) showPanel(target.dataset.open); });
+document.addEventListener('click', (e) => {
+  const target = e.target.closest('[data-open]');
+  if (!target) return;
+  if (!panel.open) opener = target.dataset.open;   // focus goes back here, even after the list led to an agent
+  showPanel(target.dataset.open);
+});
 panel.addEventListener('click', (e) => { if (e.target === panel) panel.close(); });
 panel.addEventListener('close', () => {
-  const id = openId;
   openId = null;
-  if (id) stage.querySelector(`[data-open="${CSS.escape(id)}"]`)?.focus({ preventScroll: true });
+  if (opener) stage.querySelector(`[data-open="${CSS.escape(opener)}"]`)?.focus({ preventScroll: true });
+  opener = null;
 });
 
 /* ---------- Refresh ---------- */
@@ -529,6 +604,29 @@ function render() {
   draw(last / 1000);   // resizing a canvas clears it, so repaint before the browser shows it
 }
 
+/**
+ * The next listing, plus a ghost for every agent that just left, kept in its place until its walk ends.
+ * A listing can miss a live agent, so one that is in neither list waits for a second miss.
+ */
+function withLeavers(next) {
+  const home = new Set(next.home.map((a) => a.id));
+  const rooms = next.rooms.map((r) => ({ ...r, agents: [...r.agents] }));
+  for (const old of data.rooms) for (const a of old.agents) {
+    const inNext = next.rooms.some((r) => r.agents.some((x) => x.id === a.id));
+    if (inNext) { missed.delete(a.id); continue; }
+    if (still.matches || !actors.has(a.id)) { missed.delete(a.id); continue; }   // nothing to watch: it is simply gone
+    const gone = a.leaving || home.has(a.id) || (missed.set(a.id, (missed.get(a.id) ?? 0) + 1).get(a.id) >= 2);
+    if (gone) missed.delete(a.id);
+    let room = rooms.find((r) => r.project === old.project);
+    if (!room) { rooms.push(room = { project: old.project, agents: [] }); rooms.sort((p, q) => (p.project.toLowerCase() < q.project.toLowerCase() ? -1 : 1)); }
+    const ghost = a.leaving || !gone ? a : { ...a, leaving: true, state: home.has(a.id) ? 'Going home' : 'Leaving', activity: '', subagents: [], since: null, progress: null };
+    room.agents.push(ghost);
+    room.agents.sort((p, q) => (p.name.toLowerCase() < q.name.toLowerCase() ? -1 : 1));
+  }
+  next.rooms = rooms;
+  return next;
+}
+
 let busy = false;
 async function refresh() {
   if (document.hidden || busy) return;
@@ -539,7 +637,7 @@ async function refresh() {
     const next = await reply.json();
     if (next.now) {
       clockSkew = next.now - Date.now() / 1000;
-      data = next;
+      data = withLeavers(next);
       const waiting = new Set(queue().map((a) => a.id));
       if (waitingBefore && [...waiting].some((id) => !waitingBefore.has(id))) chime();
       waitingBefore = waiting;

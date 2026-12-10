@@ -22,7 +22,7 @@ button { font: inherit; color: inherit; text-align: inherit; border: 0; border-r
 
 .studio { position: relative; overflow: hidden; }
 canvas { display: block; image-rendering: pixelated; }
-.sign, .plate, .bubble, .call, .helper, .more, .quiet, .corner, .lost { position: absolute; }
+.sign, .plate, .bubble, .call, .helper, .more, .quiet, .corner, .lost, .gone { position: absolute; }
 .lost { z-index: 2; top: var(--s2); left: 50%; transform: translateX(-50%); width: max-content; max-width: calc(100% - 2 * var(--s4)); padding: var(--s2) var(--s4); background: var(--alert); color: var(--alert-ink); font-weight: 700; }
 .lost:empty { display: none; }
 
@@ -63,6 +63,9 @@ canvas { display: block; image-rendering: pixelated; }
 .quiet { padding: var(--s2) var(--s4); background: var(--paper); box-shadow: inset 0 0 0 2px var(--paper-edge); color: var(--ink-soft); }
 .quiet b { display: block; color: var(--ink); font-size: var(--text-name); }
 
+.gone { min-height: var(--tap); padding: var(--s1) var(--s2); background: var(--wood); color: var(--sign-text); box-shadow: 0 0 0 3px var(--wood-light), 0 4px 0 3px var(--shade); font-weight: 700; line-height: 1.2; }
+.pick { display: grid; grid-template-columns: 1fr auto; gap: 2px var(--s4); width: 100%; min-height: var(--tap); padding: var(--s1) 0; background: none; }
+.pick .sub { grid-column: 1 / -1; color: var(--ink-soft); }
 .corner { display: flex; justify-content: flex-end; align-items: stretch; gap: var(--s3); }
 .board[hidden] { display: none; }
 .board { flex: 1; min-width: 0; min-height: var(--tap); display: flex; flex-direction: column; gap: 2px; padding: var(--s2) var(--s3); background: var(--board); color: var(--board-ink); box-shadow: 0 0 0 4px var(--wood-light), 0 4px 0 4px var(--shade); overflow: hidden; }

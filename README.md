@@ -40,6 +40,10 @@ Tap an agent for its question, last message and recent steps. With Remote Contro
 
 ![The details panel open beside the studio](docs/details.png)
 
+### Let finished agents go home
+
+An agent that has been idle for 30 minutes waves, walks out and frees its desk. It walks back in when it starts working again. The note at the front desk says who is home, and tapping it lists them. An agent that needs you never leaves.
+
 ### Check in from the sofa
 
 The same link works on a phone. Agents that need you come first.
