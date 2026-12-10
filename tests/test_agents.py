@@ -754,16 +754,18 @@ def test_ended_threads_are_read_once():
         app = make_repo(Path(tmp) / "code", "pals")
         for i in range(70):
             transcript(root, "-disk", f"t{i}", [spawned(f"session_01L{i}"), call("Edit", f"e{i}", file_path=str(app / "board.py"))])
-        real, calls = agents.recent_projects, []
+        real_open, opened = open, []
 
-        def counting(path):
-            calls.append(path)
-            return real(path)
-        with mock.patch.object(agents, "recent_projects", counting):
+        def counting(path, *a, **k):
+            opened.append(str(path))
+            return real_open(path, *a, **k)
+        with mock.patch.object(agents, "open", counting, create=True):
             agents.recent_leads(time.time())
-            first = len(calls)
+            first = {p for p in opened if p.endswith(".jsonl")}
+            opened.clear()
             agents.recent_leads(time.time())
-        assert first == 70 and len(calls) == first, (first, len(calls))
+        assert len(first) == 70, len(first)
+        assert [p for p in opened if p.endswith(".jsonl")] == [], "a second read opens no ended thread's log"
 
 
 def test_clones_share_a_room_after_a_restart():
@@ -1041,6 +1043,19 @@ def test_tokens_catch_up_on_large_logs():
         assert totals[-1] == 660, "the following calls count the rest, each reply once"
 
 
+def test_a_token_log_rewritten_shorter_is_counted_from_its_start():
+    with tempfile.TemporaryDirectory() as tmp:
+        root = use_root(tmp)
+        now, stamp = time.time(), time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime())
+        reply = lambda id, n: {"type": "assistant", "sessionId": "s1", "cwd": str(root), "timestamp": stamp,
+                               "message": {"id": id, "model": "claude-opus-5-5", "usage": {"input_tokens": n, "output_tokens": 1}, "content": []}}
+        transcript(root, "-x-app", "s1", [reply("a", 100), reply("b", 200), reply("c", 300)])
+        agents._usage.clear()
+        assert agents.tokens(now)["total"] == 101 + 201 + 301
+        transcript(root, "-x-app", "s1", [reply("z", 5)])
+        assert agents.tokens(now)["total"] == 6, "the old replies are gone with the old file"
+
+
 def test_the_newest_log_is_counted_first():
     with tempfile.TemporaryDirectory() as tmp:
         root = use_root(tmp)
@@ -1058,7 +1073,7 @@ def test_the_newest_log_is_counted_first():
             assert agents.tokens(now)["total"] >= 1001, "the newest log is read first, so a short budget reaches it"
 
 
-def test_tokens_time_does_not_grow_with_the_square_of_the_logs():
+def test_tokens_open_each_log_once_per_call_over_many_logs():
     with tempfile.TemporaryDirectory() as tmp:
         root = use_root(tmp)
         now, stamp = time.time(), time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime())
@@ -1066,10 +1081,16 @@ def test_tokens_time_does_not_grow_with_the_square_of_the_logs():
             transcript(root, "-x-app", f"s{i}", [{"type": "assistant", "sessionId": f"s{i}", "timestamp": stamp,
                                                    "message": {"id": f"m{i}", "model": "claude-opus-5-5", "usage": {"input_tokens": 1}, "content": []}}])
         agents._usage.clear()
-        assert agents.tokens(now)["total"] == 3000
-        started = time.time()
-        assert agents.tokens(now)["total"] == 3000
-        assert time.time() - started < 0.5, "a second call over 3000 logs"
+        real_open, opened = open, []
+
+        def counting(path, *a, **k):
+            opened.append(str(path))
+            return real_open(path, *a, **k)
+        with mock.patch.object(agents, "open", counting, create=True):
+            assert agents.tokens(now)["total"] == 3000
+            opened.clear()
+            assert agents.tokens(now)["total"] == 3000
+        assert len([p for p in opened if p.endswith(".jsonl")]) == 3000, "each log is opened once per call, no rescan"
 
 
 def test_plan_comes_from_the_status_line():
