@@ -899,6 +899,49 @@ def test_tokens_today_count_each_reply_once():
         assert agents.tokens(now)["total"] == 1000, "only the new lines are read, and a half-written one waits"
 
 
+def test_tokens_survive_odd_records():
+    with tempfile.TemporaryDirectory() as tmp:
+        root = use_root(tmp)
+        now, stamp = time.time(), time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime())
+        reply = lambda id, sid="s1": {"type": "assistant", "sessionId": sid, "cwd": str(root), "timestamp": stamp,
+                                      "message": {"id": id, "model": "claude-opus-5-5", "usage": {"input_tokens": 40, "output_tokens": 2}, "content": []}}
+        transcript(root, "-x-app", "s1", [reply("m0", sid=["s1"]), ["usage", "assistant"], reply("m1")])
+        agents._usage.clear()
+        assert agents.tokens(now)["total"] == 84, "a list id is no session, a list line is no reply, the good replies count"
+        assert agents.tokens(now)["total"] == 84
+
+
+def test_tokens_catch_up_on_large_logs():
+    with tempfile.TemporaryDirectory() as tmp:
+        root = use_root(tmp)
+        now, stamp = time.time(), time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime())
+        reply = lambda id: {"type": "assistant", "sessionId": "s1", "cwd": str(root), "timestamp": stamp,
+                            "message": {"id": id, "model": "claude-opus-5-5", "usage": {"input_tokens": 10, "output_tokens": 1}, "content": []}}
+        transcript(root, "-x-app", "a", [reply(f"a{i}") for i in range(30)])
+        transcript(root, "-x-app", "b", [reply(f"b{i}") for i in range(30)])
+        agents._usage.clear()
+        totals = []
+        with mock.patch.object(agents, "USAGE_LIMIT", 2000), mock.patch.object(agents, "PIECE", 512):
+            for _ in range(30):
+                totals.append(agents.tokens(now)["total"])
+        assert totals == sorted(totals) and totals[0] < 660 and max(totals) <= 660, totals
+        assert totals[-1] == 660, "the following calls count the rest, each reply once"
+
+
+def test_tokens_time_does_not_grow_with_the_square_of_the_logs():
+    with tempfile.TemporaryDirectory() as tmp:
+        root = use_root(tmp)
+        now, stamp = time.time(), time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime())
+        for i in range(3000):
+            transcript(root, "-x-app", f"s{i}", [{"type": "assistant", "sessionId": f"s{i}", "timestamp": stamp,
+                                                   "message": {"id": f"m{i}", "model": "claude-opus-5-5", "usage": {"input_tokens": 1}, "content": []}}])
+        agents._usage.clear()
+        assert agents.tokens(now)["total"] == 3000
+        started = time.time()
+        assert agents.tokens(now)["total"] == 3000
+        assert time.time() - started < 0.5, "a second call over 3000 logs"
+
+
 def test_plan_comes_from_the_status_line():
     with tempfile.TemporaryDirectory() as tmp:
         agents.PLAN, kept = Path(tmp) / "plan.json", agents.PLAN

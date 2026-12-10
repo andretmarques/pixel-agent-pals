@@ -18,6 +18,7 @@ VERBS = {"Edit": "Editing", "MultiEdit": "Editing", "Write": "Writing", "Read": 
 FIXED = {"AskUserQuestion": "Asking you a question"}
 CAP = 8 << 20  # bytes read from the end of a transcript; a page never waits on more
 PIECE = 4 << 20  # bytes of a log read at once when it is followed from its start
+USAGE_LIMIT = 64 << 20  # bytes of logs the token count reads in one refresh; after a start it catches up over the next ones
 TURNS = 60  # records of conversation kept for the activity and the details panel
 HOME_SECONDS = 1800  # an idle agent with no helper goes home after this long
 CALLS = 20  # the newest tool calls that name a project decide the room
@@ -356,7 +357,7 @@ def _when(rec):
 
 
 _tasks = {}  # log -> [bytes read, {task id: launch time}, {finished task ids}]: read again only from where it stopped
-TASK_NEEDLES = [b"backgroundTaskId", b"<task-id>", *(f'"{n}"'.encode() for n in STOPS)]
+TASK_NEEDLES = re.compile(b"|".join(re.escape(n) for n in (b"backgroundTaskId", b"<task-id>", *(f'"{n}"'.encode() for n in STOPS))))  # one pass per piece
 
 
 def tasks(path):
@@ -371,10 +372,10 @@ def tasks(path):
             return []
         launched, done = entry[1], entry[2]
         for piece in _pieces(path, entry):
-            if not any(n in piece for n in TASK_NEEDLES):
+            if not TASK_NEEDLES.search(piece):
                 continue
             for line in piece.split(b"\n"):
-                if not any(n in line for n in TASK_NEEDLES):
+                if not TASK_NEEDLES.search(line):
                     continue
                 try:
                     rec = json.loads(line)
@@ -969,45 +970,46 @@ _usage = {}  # transcript path -> [bytes read, {message id: (day, session, cwd, 
 USAGE_KEYS = ("input_tokens", "output_tokens", "cache_creation_input_tokens")  # not what was reread from the cache: that counts the same text again and again
 
 
-def _read_usage(path, kept):
-    """Adds the token counts of the replies written since the last read. Only whole lines are read."""
-    try:
-        with open(path, "rb") as f:
-            f.seek(kept[0])
-            chunk = f.read()
-    except OSError:
-        return
-    end = chunk.rfind(b"\n") + 1
-    kept[0] += end
-    for line in chunk[:end].split(b"\n"):
-        if b'"usage"' not in line or b'"assistant"' not in line:
-            continue
-        try:
-            rec = json.loads(line)
-        except ValueError:
-            continue
-        m = _message(rec) if isinstance(rec, dict) else {}
-        usage, at = m.get("usage"), _when(rec) if isinstance(rec, dict) else None
-        if rec.get("type") != "assistant" or not isinstance(usage, dict) or at is None or m.get("model") == SYNTHETIC:
-            continue
-        tokens = sum(v for k, v in usage.items() if k in USAGE_KEYS and _number(v))
-        key = m.get("id") or rec.get("uuid")  # one reply is written as a record per part, each with the same counts
-        if tokens and isinstance(key, str):
-            kept[1][key] = (time.localtime(at)[:3], rec.get("sessionId"), rec.get("cwd") if isinstance(rec.get("cwd"), str) else "", int(tokens))
+def _read_usage(path, kept, limit, day):
+    """Adds the token counts of the replies of `day` written since the last read, at most `limit` bytes. Returns the bytes read."""
+    start = kept[0]
+    for piece in _pieces(path, kept, limit):
+        for line in piece.split(b"\n"):
+            if b'"usage"' not in line or b'"assistant"' not in line:
+                continue
+            try:
+                rec = json.loads(line)
+            except ValueError:
+                continue
+            if not isinstance(rec, dict):
+                continue
+            m = _message(rec)
+            usage, at = m.get("usage"), _when(rec)
+            if rec.get("type") != "assistant" or not isinstance(usage, dict) or at is None or m.get("model") == SYNTHETIC:
+                continue
+            if time.localtime(at)[:3] != day:
+                continue
+            tokens = sum(v for k, v in usage.items() if k in USAGE_KEYS and _number(v))
+            key = m.get("id") or rec.get("uuid")  # one reply is written as a record per part, each with the same counts
+            if tokens and isinstance(key, str):
+                sid = rec.get("sessionId")
+                kept[1][key] = (day, sid if isinstance(sid, str) else None, rec.get("cwd") if isinstance(rec.get("cwd"), str) else "", int(tokens))
+    return kept[0] - start
 
 
 def tokens(now):
     """Tokens Claude Code sent and received since midnight, helpers included: the total and by project, most first.
-    A session counts in the room it sits in, else the project of its folder."""
+    A session counts in the room it sits in, else the project of its folder. Each refresh reads at most USAGE_LIMIT bytes of logs."""
     midnight, day = time.mktime(time.localtime(now)[:3] + (0, 0, 0, 0, 0, -1)), time.localtime(now)[:3]
     logs = [*PROJECTS.glob("*/*.jsonl"), *PROJECTS.glob("*/*/subagents/**/agent-*.jsonl")]
+    names, left = set(logs), USAGE_LIMIT
     for log in logs:
-        if modified(log) >= midnight:
+        if modified(log) >= midnight and left > 0:
             kept = _usage.setdefault(log, [0, {}])
             if kept[0] > log.stat().st_size:  # rewritten
                 kept[:] = [0, {}]
-            _read_usage(log, kept)
-    for log in [p for p in _usage if p not in set(logs)]:
+            left -= _read_usage(log, kept, left, day)
+    for log in [p for p in _usage if p not in names]:
         del _usage[log]
     by, places = {}, {}
     for _, seen in _usage.values():
