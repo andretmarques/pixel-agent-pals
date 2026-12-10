@@ -2,8 +2,7 @@
 
 Claude Code's files under ~/.claude are undocumented, so every read tolerates missing or half-written data.
 """
-import json, mmap, os, re, shutil, subprocess, time
-from collections import Counter
+import json, math, mmap, os, re, shutil, subprocess, time
 from pathlib import Path
 
 HOME = Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude")
@@ -262,76 +261,93 @@ def session_info():
     return info
 
 
-_resumed = {}  # shortcut: a restart forgets this, so a question answered just before one counts as work
+SLEEP_SECONDS = 120  # two snapshots further apart than this mean the computer slept, or nothing could be read
+KEEP_SECONDS = 86400
+HISTORY_BYTES = 1_000_000  # shortcut: about 6,000 stretches, far more than a day; read by date if that is ever too few
+# agent id -> nothing before this moment counts again: that time is saved already, or the agent was not working.
+# shortcut: a restart forgets it, so a question answered just before one counts as work.
+_counted = {}
 
 
 def began(a):
-    """When the current stretch of work started: the later of the status change and the last answer."""
-    return max(filter(None, (a.get("since"), _resumed.get(a["id"]))), default=None)
+    """When the current stretch of work started: the later of the status change and the last time already counted."""
+    return max(filter(None, (a.get("since"), _counted.get(a["id"]))), default=None)
 
 
 def record(history, before, after, now):
     """Appends one line per main agent whose stretch of work ended since the previous snapshot."""
-    if before is None:
-        return
     def index(s):
         return {a["id"]: (a, room["project"]) for room in s["rooms"] for a in room["agents"]}
-    old, new = index(before), index(after)
-    lines = []
-    for sid, (a, where) in old.items():
+    new, lines = index(after), []
+    for sid, (a, where) in (index(before).items() if before else ()):
         start = began(a)
         if a["state"] != "Working" or not start:
             continue
-        cur = new.get(sid, (None,))[0]
-        # Still working with the same status change is the same stretch; a later one means a new stretch began in between.
-        if cur and cur["state"] == "Working" and not (cur["since"] or 0) > (a["since"] or 0):
+        slept, cur = now - before["now"] > SLEEP_SECONDS, new.get(sid, (None,))[0]
+        moved = cur and (cur["since"] or 0) > (a["since"] or 0)
+        if not slept and cur and cur["state"] == "Working" and not moved:
             continue
-        end = min(cur["since"] if cur and (cur["since"] or 0) >= start else now, now)
-        if end > start:
+        end = before["now"] if slept else min(max(cur["since"], before["now"]), now) if moved and cur["since"] > start else now
+        if end - start >= 1:
             lines.append({"at": end, "id": sid, "name": a["name"], "project": where, "family": a["family"], "seconds": int(end - start)})
+        _counted[sid] = now if slept else end
     for sid, (a, _) in new.items():
-        if a["state"] == "Working" and sid in old and old[sid][0]["state"] == "Needs you":
-            _resumed[sid] = now
-    for sid in list(_resumed):
-        if sid not in new:
-            del _resumed[sid]
+        if a["state"] != "Working" or not (a["since"] or sid in _counted):
+            _counted[sid] = now
+    for sid in [k for k, v in _counted.items() if k not in new and v < now - KEEP_SECONDS]:
+        del _counted[sid]
     if lines:
         with history.open("a") as f:
             for line in lines:
                 f.write(json.dumps(line) + "\n")
 
 
+def _number(x):
+    return isinstance(x, (int, float)) and not isinstance(x, bool) and math.isfinite(x)
+
+
+def _history_lines(history):
+    try:
+        with history.open("rb") as f:
+            size = f.seek(0, 2)
+            f.seek(max(0, size - HISTORY_BYTES))
+            lines = f.read().decode(errors="replace").splitlines()
+    except OSError:
+        return []
+    return lines[1:] if size > HISTORY_BYTES else lines  # the first line of a cut read is probably broken
+
+
 def recap(history, now, rooms=()):
-    """Seconds worked since midnight: the total, by project and by agent, most first. Work still running counts."""
+    """Seconds worked since midnight: the total, then by project and by agent, most first. Work still running counts."""
     midnight = time.mktime(time.localtime(now)[:3] + (0, 0, 0, 0, 0, -1))
-    by_agent = {}  # id, or the project for old lines without one -> [name, project, family, seconds]
-    def add(key, name, where, kind, start, end):
+    rows = {}  # (project, id) -> [name, family, seconds]; old lines without an id group per project
+
+    def add(where, sid, name, kind, start, end):
         secs = int(end - max(start, midnight))
         if secs > 0:
-            row = by_agent.setdefault(key, [name, where, kind, 0])
-            row[:3] = name, where, kind  # the latest name wins
-            row[3] += secs
-    try:
-        for line in history.read_text().splitlines():
-            try:
-                e = json.loads(line)
-                seconds, where = e["seconds"], e.get("project") or "No project"
-                sid = e.get("id") if isinstance(e.get("id"), str) and e.get("name") else None
-                add(sid or ("", where), e["name"] if sid else "Earlier work", where, e.get("family") or "unknown", e["at"] - seconds, e["at"])
-            except (ValueError, KeyError, TypeError):
+            row = rows.setdefault((where, sid), [name, kind, 0])
+            row[:2] = name, kind  # the latest name wins
+            row[2] += secs
+    for line in _history_lines(history):
+        try:
+            e = json.loads(line)
+            where, kind, sid, name = e.get("project", "No project"), e.get("family", "unknown"), e.get("id"), e.get("name")
+            if not (all(isinstance(x, str) for x in (where, kind)) and all(x is None or isinstance(x, str) for x in (sid, name))
+                    and _number(e["at"]) and _number(e["seconds"])):
                 continue
-    except OSError:
-        pass
+            add(where, sid if sid and name else None, name if sid and name else "Earlier work", kind, e["at"] - e["seconds"], e["at"])
+        except (ValueError, KeyError, TypeError, AttributeError):
+            continue
     for room in rooms:
         for a in room["agents"]:
             if a["state"] == "Working" and began(a):
-                add(a["id"], a["name"], room["project"], a["family"], began(a), now)
-    agents_by = sorted(by_agent.values(), key=lambda r: -r[3])
-    projects = Counter()
-    for _, where, _, secs in agents_by:
-        projects[where] += secs
-    return {"seconds": sum(projects.values()), "projects": [{"project": p, "seconds": s} for p, s in projects.most_common()],
-            "agents": [{"name": n, "project": p, "family": f, "seconds": s} for n, p, f, s in agents_by]}
+                add(room["project"], a["id"], a["name"], a["family"], began(a), now)
+    projects = {}
+    for (where, _), (name, kind, secs) in rows.items():
+        projects.setdefault(where, []).append({"name": name, "family": kind, "seconds": secs})
+    out = [{"project": where, "seconds": sum(r["seconds"] for r in people), "agents": sorted(people, key=lambda r: -r["seconds"])} for where, people in projects.items()]
+    out.sort(key=lambda p: -p["seconds"])
+    return {"seconds": sum(p["seconds"] for p in out), "projects": out}
 
 
 def snapshot():

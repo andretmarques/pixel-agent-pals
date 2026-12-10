@@ -55,19 +55,20 @@ def refresh():
     """Reads the agents once. A failure keeps the last good rooms and adds an error string."""
     try:
         current = source.snapshot()
+        if source is agents:
+            try:
+                agents.record(agents.HISTORY, shared["previous"], current, current["now"])
+            except OSError as e:  # a full disk costs the recap a line, not the whole page
+                print(f"history: {e}", file=sys.stderr)
+            shared["previous"] = current  # before the recap, so a failure there never records the same stretch twice
+            # After record, so the total does not dip for one refresh when an agent stops.
+            current["today"] = agents.recap(agents.HISTORY, current["now"], current["rooms"])
     except Exception as e:
         message = NOT_FOUND if isinstance(e, FileNotFoundError) else BLOCKED if isinstance(e, PermissionError) else UNREADABLE
         if shared["state"].get("error") != message:  # once per outage, not every 10 seconds
             print(f"{type(e).__name__}: {e} (running {sys.executable})", file=sys.stderr, flush=True)
         shared["state"] = {**shared["state"], "error": message}
         return
-    if source is agents:
-        try:
-            agents.record(agents.HISTORY, shared["previous"], current, current["now"])
-        except OSError as e:  # a full disk costs the recap a line, not the whole page
-            print(f"history: {e}", file=sys.stderr)
-        # After record, so the total does not dip for one refresh when an agent stops.
-        current["today"] = agents.recap(agents.HISTORY, current["now"], current["rooms"])
     shared["previous"] = current
     shared["state"] = current
 

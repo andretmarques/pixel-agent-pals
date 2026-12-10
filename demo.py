@@ -18,16 +18,13 @@ CAST = [
     ("recipe-box", "Import grandma's recipes", "sonnet", "high", 5, 8, 38,
      [(0, "Working", "Turn 214 scanned cards into text"), (45, "Working", "Check the odd measurements")]),
 ]
-# Hours worked so far today, by agent; the projects and the total are summed from these.
-DAY = [("Build the launch countdown", "moonbase-app", "opus", 2.4), ("Fix the landing page on phones", "moonbase-app", "sonnet", 0.9),
-       ("Design the new sound engine", "pocket-synth", "fable", 1.6), ("Rename the presets", "pocket-synth", "haiku", 0.2),
-       ("Import grandma's recipes", "recipe-box", "sonnet", 0.9)]
-AGENTS = [{"name": n, "project": p, "family": f, "seconds": int(h * 3600)} for n, p, f, h in sorted(DAY, key=lambda r: -r[3])]
-PROJECTS = {}
-for _row in AGENTS:
-    PROJECTS[_row["project"]] = PROJECTS.get(_row["project"], 0) + _row["seconds"]
-TODAY = {"seconds": sum(PROJECTS.values()), "agents": AGENTS,
-         "projects": [{"project": p, "seconds": s} for p, s in sorted(PROJECTS.items(), key=lambda r: -r[1])]}
+# Seconds worked so far today by project and agent; the totals are summed from these rows.
+DAY = {"moonbase-app": [("Build the launch countdown", "opus", 8640), ("Fix the landing page on phones", "sonnet", 3240)],
+       "pocket-synth": [("Design the new sound engine", "fable", 5760), ("Rename the presets", "haiku", 720)],
+       "recipe-box": [("Import grandma's recipes", "sonnet", 3240)]}
+TODAY = {"projects": sorted(({"project": p, "seconds": sum(s for *_, s in rows), "agents": [{"name": n, "family": f, "seconds": s} for n, f, s in rows]}
+                             for p, rows in DAY.items()), key=lambda p: -p["seconds"])}
+TODAY["seconds"] = sum(p["seconds"] for p in TODAY["projects"])
 
 
 def _agent(index, now):
