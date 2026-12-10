@@ -47,10 +47,12 @@ function modelMark({ model }) {
   const [name, ...version] = model.split(' ');
   return el('span', '', name, el('span', 'version', ` ${version.join(' ')}`));
 }
+const minutes = (m) => m < 60 ? `${m} min` : m < 1440 ? `${Math.floor(m / 60)}h ${m % 60}m` : `${Math.floor(m / 1440)}d ${Math.floor((m % 1440) / 60)}h`;
+const worked = (seconds) => seconds < 60 ? '<1 min' : minutes(Math.floor(seconds / 60));
 function ago(since) {
   if (!since) return '';
   const m = Math.max(0, Math.floor((Date.now() / 1000 + clockSkew - since) / 60));
-  return m < 1 ? 'just now' : m < 60 ? `${m} min` : m < 1440 ? `${Math.floor(m / 60)}h ${m % 60}m` : `${Math.floor(m / 1440)}d ${Math.floor((m % 1440) / 60)}h`;
+  return m < 1 ? 'just now' : minutes(m);
 }
 const stateLine = (a) => el('span', 'state', `${a.state} ${ago(a.since)}`.trim());
 function stepsMark(progress) {
@@ -293,10 +295,16 @@ function labels() {
 }
 
 function whiteboard() {
-  const t = data.today, names = TIERS.filter((f) => t?.models?.[f]).map((f) => `${f[0].toUpperCase()}${f.slice(1)} ${t.models[f]}`);
-  $('.board').replaceChildren(el('h2', '', 'Today'), ...(t?.finished
-    ? [el('p', '', `${plural(t.finished, 'task')} finished`), el('p', '', names.join(', ')), t.busiest ? el('p', '', `Busiest: ${t.busiest}`) : '']
-    : [el('p', '', 'Nothing finished yet')]).filter(Boolean));
+  const t = data.today, board = $('.board'), top = t?.projects?.[0]?.seconds;
+  board.setAttribute('aria-label', t?.seconds ? `Today, ${worked(t.seconds)} worked. Opens the list for the day.` : 'Today, no work yet. Opens the list for the day.');
+  board.replaceChildren(el('span', 'row head', el('b', '', 'Today'), t?.seconds ? el('b', '', worked(t.seconds)) : ''),
+    ...(t?.seconds ? t.projects.map((p) => {
+      const row = el('span', 'row bar', el('span', 'to', p.project), el('span', '', worked(p.seconds)));
+      row.style.setProperty('--fill', `${Math.max(4, Math.round((100 * p.seconds) / top))}%`);
+      return row;
+    }) : [el('span', 'row', 'No work yet')]));
+  // Only whole rows: the ones that do not fit are left out.
+  while (board.lastChild !== board.firstChild && board.scrollHeight > board.clientHeight) board.lastChild.remove();
 }
 
 /* ---------- Drawing ---------- */
@@ -425,9 +433,16 @@ addEventListener('pointerup', (e) => { if (!e.target.closest?.('.sound')) wakeSo
 
 /* ---------- Details panel ---------- */
 
+const TODAY = '#today';
 let openId = null, shown = null;
 
 async function showPanel(id) {
+  if (id === TODAY) {
+    openId = id;
+    fillToday();
+    if (!panel.open) panel.showModal();
+    return;
+  }
   const again = panel.open && openId === id, known = everyone().find((a) => a.id === id);
   openId = id;
   if (!again) { shown = known; fillPanel(known); }
@@ -446,7 +461,6 @@ async function showPanel(id) {
 }
 
 function fillPanel(a, note) {
-  const scroll = panel.scrollTop, hadFocus = panel.open && panel.contains(document.activeElement) ? document.activeElement.className : '';
   const close = el('button', 'close', 'Close');
   close.type = 'button'; close.onclick = () => panel.close();
   const title = el('h2', '', a.name); title.id = 'panel-name';
@@ -471,9 +485,31 @@ function fillPanel(a, note) {
     }
     if (a.steps?.length) inside.append(el('section', '', el('h3', '', 'Recent steps'), el('ol', '', ...a.steps.map((step) => el('li', '', step)))));
   }
+  swap(inside, close);
+}
+
+/** Puts new content in the dialog, keeping the scroll place and the focused control. */
+function swap(inside, close) {
+  const scroll = panel.scrollTop, hadFocus = panel.open && panel.contains(document.activeElement) ? document.activeElement.className : '';
   panel.replaceChildren(inside);
   panel.scrollTop = scroll;
   if (hadFocus) (panel.querySelector(`.${hadFocus.split(' ')[0]}`) ?? close).focus({ preventScroll: true });
+}
+
+function fillToday() {
+  const t = data.today, close = el('button', 'close', 'Close'), title = el('h2', '', 'Today');
+  close.type = 'button'; close.onclick = () => panel.close();
+  title.id = 'panel-name';
+  const inside = el('div', 'inside', close, title);
+  if (!t?.seconds) inside.append(el('p', 'note', 'No work yet.'));
+  else {
+    inside.append(el('p', 'total', worked(t.seconds)), el('p', 'note', 'All agents added together'));
+    for (const p of t.projects) {
+      inside.append(el('section', '', el('h3', 'line', el('span', '', p.project), el('span', '', worked(p.seconds))),
+        el('ul', '', ...t.agents.filter((a) => a.project === p.project).map((a) => el('li', 'line', el('span', '', `${a.name} · ${a.family[0].toUpperCase()}${a.family.slice(1)}`), el('span', '', worked(a.seconds)))))));
+    }
+  }
+  swap(inside, close);
 }
 
 stage.addEventListener('click', (e) => { const target = e.target.closest('[data-open]'); if (target) showPanel(target.dataset.open); });

@@ -48,7 +48,7 @@ The same link works on a phone. Agents that need you come first.
 
 ### Leave it on all day
 
-Put a tablet on a stand, or use a spare monitor, and set it to never sleep. The lamps come on at 19:00 and the rooms dim further at 21:00, so it isn't a bright screen in a dark room. The whiteboard counts what your agents finished today.
+Put a tablet on a stand, or use a spare monitor, and set it to never sleep. The lamps come on at 19:00 and the rooms dim further at 21:00, so it isn't a bright screen in a dark room. The whiteboard shows how long your agents worked today and on which projects. Tap it for the full list.
 
 ![The same studio by day, in the evening and at night](docs/light.png)
 
