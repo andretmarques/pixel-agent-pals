@@ -357,6 +357,7 @@ def first_request(path):
         if not said:
             continue
         said = re.split(r"(?<=[.!?])\s|\n", said, maxsplit=1)[0]
+        said = re.sub(r"(?<![\w.~/:-])~?(?:/[^/\s]+)+/([^/\s]+)/?", r"\1", said)  # a long path would push the rest out
         if len(said) > NAME:
             said = said[:NAME - 1].rsplit(" ", 1)[0] + "…"
         _requests[path] = said

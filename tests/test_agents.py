@@ -955,29 +955,29 @@ def first_name(tmp, records, source="derived", sid="n1"):
 
 def test_a_made_up_name_becomes_the_first_request():
     relay = "<relay from=\"coordinator\" session=\"session_x\">\n  The note below was written by the coordinator.\n  <note>\n      Fix the login page. Then rest.\n  </note>\n</relay>"
-    long = "Please tidy every single one of the long and winding configuration files in the repository, then stop."
     tool_only = {"type": "user", "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "t", "content": "ok"}]}}
     with tempfile.TemporaryDirectory() as tmp:
         assert first_name(tmp, [user("Add a dark mode. It should follow the system."), user("later")], sid="n1") == "Add a dark mode."
         assert first_name(tmp, [tool_only, {**user("hello?"), "isSidechain": True}, user(relay)], sid="n2") == "Fix the login page."
-        cut = first_name(tmp, [user(long)], sid="n3")
-        assert cut == "Please tidy every single one of the long and winding…" and len(cut) <= 60, cut
+        assert first_name(tmp, [user("Please tidy every single one of the long and winding configuration files in the repository, then stop.")], sid="n3") == "Please tidy every single one of the long and winding…", "at most 60 characters"
         for i, (want, raw) in enumerate([("/init", "<command-message>init is analyzing</command-message>\n<command-name>/init</command-name>\n<command-args></command-args>"),
                                          ("/review the login page", "<command-message>review</command-message><command-name>/review</command-name><command-args>the login page</command-args>"),
+                                         ("Work in beta.", "Work in /x/projects/with/a/very/long/way/to/the/one/folder/that/matters/beta. Read the docs."), ("Copy a.py to b", "Copy ~/x/a.py to /y/b/"), ("Say and/or 24/7 on https://a.example/b/c", "Say and/or 24/7 on https://a.example/b/c"), ("/review beta", "<command-name>/review</command-name><command-args>/x/beta</command-args>"),
                                          ("Fix the page.", "<ide_opened_file>a file</ide_opened_file>\nFix the page. Now.")]):
             assert first_name(tmp, [user(raw)], sid=f"t{i}") == want, raw
         for i, raw in enumerate(("<bash-input>echo hunter2</bash-input>", "<local-command-caveat>Caveat: ignore.</local-command-caveat>",
                                  "<local-command-stdout>output</local-command-stdout>", "<system-reminder>\nremember\n</system-reminder>")):
             assert first_name(tmp, [user(raw), user("Real words.")], sid=f"s{i}") == "Real words.", "Claude Code's own text and shell lines are skipped"
-        assert first_name(tmp, [user("<bash-input>echo hunter2</bash-input>")], sid="b1") == "Unnamed agent", "a shell line is never a name"
-        assert first_name(tmp, [text("only the assistant")], sid="n4") == "Unnamed agent"
-        assert first_name(tmp, None, sid="n5") == "Unnamed agent", "no transcript"
+        for i, records in enumerate(([user("<bash-input>echo hunter2</bash-input>")], [text("only the assistant")], None)):
+            assert first_name(tmp, records, sid=f"u{i}") == "Unnamed agent", "a shell line is never a name, and neither is nothing"
         assert first_name(tmp, [user("Keep my name")], source="user", sid="n6") == agents.detail("n6")["name"] == "app-0b"
-        first_name(tmp, [user("Same in the details")], sid="n7")
-        assert agents.detail("n7")["name"] == "Same in the details"
+        assert first_name(tmp, [user("Same in the details")], sid="n7") == agents.detail("n7")["name"] == "Same in the details"
         for bomb in ("<note>" + "x" * 1_000_000, "<command-name>" + "x" * 1_000_000, "<a>x</a>" * 80_000, "<a>" * 300_000):
             t = time.time()
             assert agents._asked(bomb) == "" and time.time() - t < 0.5, (bomb[:20], time.time() - t)
+        for i, bomb in enumerate(("/" * 900_000, "/a" * 450_000, "~/a " * 220_000, "/a/ " * 220_000)):
+            t, name = time.time(), first_name(tmp, [user(bomb)], sid=f"p{i}")
+            assert len(name) <= 60 and time.time() - t < 1, (bomb[:8], time.time() - t)
 
 
 def test_service_file():
