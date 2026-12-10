@@ -42,7 +42,7 @@ def check_sources(root):
     if not record.exists():
         return [f"docs/pictures.json is missing. Run: {stamp.COMMAND}"]
     if json.loads(record.read_text())["inputs"] != stamp.inputs(root):
-        return [f"The pictures are older than the files that shape them ({', '.join(stamp.SOURCES)}). Run: {stamp.COMMAND}, then commit docs/."]
+        return [f"The pictures are older than the files that shape them ({', '.join(stamp.SOURCES)}). Run: {stamp.COMMAND}, then commit docs/. If people will notice the change, describe it in README.md too."]
     return []
 
 
@@ -112,12 +112,12 @@ def check_commands(readme, source):
 
 # ---------- the numbers ----------
 
-def check_numbers(readme, want, optional=()):
+def check_numbers(readme, want):
     """want: name -> (pattern with one group for the README's number, what the code decides)."""
     problems = []
     for name, (pattern, value) in want.items():
         found = re.findall(pattern, readme)
-        if not found and name not in optional:
+        if not found:
             problems.append(f"README.md doesn't state the {name} (looked for /{pattern}/). Write it as {value}, or fix the pattern in tests/test_readme.py.")
         problems += [f"README.md says the {name} is {n}, the code says {value}. Change the README to {value}." for n in found if str(WORDS.get(n.lower(), n)) != str(value)]
     return problems
@@ -144,7 +144,7 @@ def code_numbers():
             "rooms on one screen": (r"(\w+) projects with \w+ agents", rooms),
             "agents on one screen": (r"\w+ projects with (\w+) agents", agents),
             "oldest Python": (r"Python (\d+\.\d+) or newer", f"{python[1]}.{python[2]}" if python else "?"),
-            "port": (r"\b(\d{4,5})\b", port)}
+            "port": (r"port instead of (\d+)", port)}
 
 
 # ---------- what the page receives ----------
@@ -178,7 +178,7 @@ def check_keys(readme, keys, covered):
 def check_everything(root=ROOT):
     readme = (root / "README.md").read_text()
     return [*check_sources(root), *check_pictures(readme, root), *check_sections(readme), *check_commands(readme, (root / "pals.py").read_text()),
-            *check_numbers(readme, code_numbers(), optional=("port",)), *check_keys(readme, state_keys(), COVERED)]
+            *check_numbers(readme, code_numbers()), *check_keys(readme, state_keys(), COVERED)]
 
 
 # ---------- tests of the checks ----------
@@ -193,7 +193,7 @@ def fake_root(tmp):
     for name in ("web/studio.css", "demo.py", "qr.py", "server.py", "_tools/pictures.py", "docs/a.png", "docs/social.png"):
         (root / name).parent.mkdir(parents=True, exist_ok=True)
         (root / name).write_bytes(f"{name}\n".encode())
-    stamp.write(root)
+    stamp.write(root, root / "docs")
     return root
 
 
@@ -271,14 +271,13 @@ def test_the_command_table_and_pals_py_match_both_ways():
 
 
 def test_numbers_in_the_readme_are_the_codes():
-    want = {"minutes": (r"idle for (\d+) minutes", 30), "rooms": (r"(\w+) projects", 6), "port": (r"\b(\d{4,5})\b", 7257)}
-    assert check_numbers("idle for 30 minutes. Six projects.", want, optional=("port",)) == []
-    fails(check_numbers("idle for 20 minutes. Six projects.", want, optional=("port",)), "minutes is 20", "30")
-    fails(check_numbers("idle for 30 minutes. Seven projects.", want, optional=("port",)), "rooms is Seven")
-    fails(check_numbers("idle for 30 minutes. Six projects. Port 8000.", want), "port is 8000")
-    fails(check_numbers("Nothing about it.", want, optional=("port",)), "doesn't state the minutes", "doesn't state the rooms")
-    assert check_numbers("idle for 30 minutes. Six projects.", want) and not check_numbers("idle for 30 minutes. Six projects.", want, optional=("port",))
-    assert code_numbers()["oldest Python"][1] == "3.9" and code_numbers()["rooms on one screen"][1] == 6 and code_numbers()["agents on one screen"][1] == 12
+    want = {"minutes": (r"idle for (\d+) minutes", 30), "rooms": (r"(\w+) projects", 6)}
+    assert check_numbers("idle for 30 minutes. Six projects.", want) == []
+    fails(check_numbers("idle for 20 minutes. Six projects.", want), "minutes is 20", "30")
+    fails(check_numbers("idle for 30 minutes. Seven projects.", want), "rooms is Seven")
+    fails(check_numbers("Nothing about it.", want), "doesn't state the minutes", "doesn't state the rooms")
+    found = code_numbers()
+    assert found["oldest Python"][1] == "3.9" and found["rooms on one screen"][1] == 6 and found["agents on one screen"][1] == 12 and found["port"][1] == 7257
 
 
 def test_a_new_key_of_the_page_fails_until_it_is_listed():

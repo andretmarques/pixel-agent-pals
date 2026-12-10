@@ -154,7 +154,7 @@ def main():
             shutil.copy(made, DOCS / made.name)
             print("changed", made.name)
     if not only:
-        stamp.write(ROOT)
+        stamp.write(ROOT, OUT)
     shutil.rmtree(work, ignore_errors=True)
 
 

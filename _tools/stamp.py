@@ -22,5 +22,6 @@ def pictures(docs):
     return {f.name: hashlib.sha256(f.read_bytes()).hexdigest() for f in sorted(Path(docs).iterdir()) if f.suffix in (".png", ".gif")}
 
 
-def write(root):
-    (Path(root) / "docs/pictures.json").write_text(json.dumps({"inputs": inputs(root), "pictures": pictures(Path(root) / "docs")}, indent=1) + "\n")
+def write(root, made):
+    """made: the folder the script drew in, so a picture added to docs/ by hand is never recorded."""
+    (Path(root) / "docs/pictures.json").write_text(json.dumps({"inputs": inputs(root), "pictures": pictures(made)}, indent=1) + "\n")
