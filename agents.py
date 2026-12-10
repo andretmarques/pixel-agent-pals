@@ -24,7 +24,9 @@ LOOK_BACK = 400  # tool calls looked at to find them
 MOVE = 5  # calls in another project before an agent leaves the project it started in
 NAME = 60  # longest made-up name
 WAIT_SECONDS = 12 * 3600  # a background command older than this no longer counts: its notice that it finished may have been lost
-LEAD = "Project coordinator"  # a Claude project's coordinator runs in the cloud: only the threads it started run here
+LEAD = "Project coordinator"
+LEAD_SECONDS = 2 * 3600  # a coordinator's desk stays this long after its last thread on this computer changed
+UNPLACED = ("No project", "Home folder")  # a Claude project's coordinator runs in the cloud: only the threads it started run here
 ACTIVE_SECONDS = 120  # shortcut: a subagent counts as running if it wrote in the last 2 minutes, because many never record that they finished
 PLAN = DATA / "plan.json"  # written by `pixel-agent-pals statusline`, which Claude Code runs only if the person set it up
 WINDOWS = {"five_hour": "hours", "seven_day": "week"}  # Claude Code's names for the plan's limits -> the page's
@@ -100,27 +102,49 @@ def _load():
                 _known[_identity(where)] = name
 
 
-def label(folder):
+def label(folder, remote=None):
     """A project folder's name, with as many parents as it takes to differ from the name of another project. A folder is told apart
-    by device and inode, so a link, a worktree or different capitals make no second room. A missing folder keeps the name stored for its
-    path; one never seen gets the first free name, which is not kept."""
+    by device and inode, so a link, a worktree or different capitals make no second room, and clones of one repository (`remote`, its
+    normalized origin) share one. A missing folder keeps the name stored for its path; one never seen gets the first free name, which is not kept."""
     path = str(Path(folder))
     with _lock:
         if not _loaded[0]:
             _load()
         name = _known.get(path)
         if name:
+            if remote:
+                _known.setdefault(("remote", remote), name)
             return name
         key = _identity(path)
         name = _known.get(key) if key else None
         if name and _identity(_labels[name]) == key:  # an inode can be given to a new folder after the old one is deleted
             _known[path] = name
             return name
+        name = _known.get(("remote", remote)) if remote else None
+        if name:  # another clone, such as a temporary one, of a repository that already has a room
+            _known[path] = name
+            return name
         parts = Path(path).parts[1:] or (Path(path).name,)
         name = next((n for n in map("/".join, (parts[-d:] for d in range(1, len(parts) + 1))) if n not in _labels), "/".join(parts))
         if key:
             _labels[name], _known[path], _known[key] = path, name, name
+            if remote:
+                _known[("remote", remote)] = name
         return name
+
+
+def origin(git_dir):
+    """The origin remote of a repository, without scheme, user, port separator or .git, so ssh and https clones agree; else None."""
+    try:
+        found = re.search(r'^\[remote "origin"\][^\[]*?^\s*url\s*=\s*(\S+)', (Path(git_dir) / "config").read_text(errors="replace")[:65536], re.M | re.S)
+    except (OSError, ValueError):
+        return None
+    if not found:
+        return None
+    url = re.sub(r"^[\w+.-]+://", "", found[1]).rsplit("@", 1)[-1] if "://" in found[1] or "@" in found[1] else found[1]
+    url = re.sub(r"^([^/:]+):(?!\d+/)", r"\1/", url)  # git@host:owner/repo
+    url = re.sub(r":\d+/", "/", url)
+    return re.sub(r"(?:\.git)?/*$", "", url).lower() or None
 
 
 def repository(folder):
@@ -134,7 +158,8 @@ def repository(folder):
             if git.is_dir() or git.is_file():
                 tree = git.is_file() and re.search(r"^gitdir: (.*?)(?:/\.git|\.git)/worktrees/", git.read_text(), re.M)
                 name = Path(tree[1]).name if tree else d.name
-                return None if not name or name.startswith(".") else label(tree[1] if tree else d)
+                main = Path(tree[1]) if tree else d
+                return None if not name or name.startswith(".") else label(main, origin(main / ".git"))
     except (OSError, ValueError):
         pass
     return None
@@ -622,22 +647,57 @@ def coordinator(path):
     return found
 
 
-def with_leads(rooms):
+def thread_room(path):
+    """The room a thread had, running or ended: the one it was given, else the project most of its newest calls named; else None."""
+    sid = path.stem
+    if sid in _rooms:
+        return _rooms[sid][0]
+    count = collections.Counter(p for names in _cached(path)["projects"] for p in names)
+    return count.most_common(1)[0][0] if count else None
+
+
+def recent_leads(now):
+    """Coordinators of threads whose logs changed in the last LEAD_SECONDS, running or ended: id -> the newest change, and the room
+    of its newest thread that worked in a project. A thread often runs for a minute or two, so its coordinator outlives it here."""
+    found = {}
+    try:
+        logs = sorted((modified(p), p) for p in PROJECTS.glob("*/*.jsonl"))
+    except OSError:
+        return found
+    for mtime, path in logs:
+        if now - mtime > LEAD_SECONDS:
+            continue
+        lead = coordinator(path)
+        if not lead:
+            continue
+        seen = found.setdefault(lead, {"since": mtime, "room": None})
+        seen["since"] = max(seen["since"], mtime)
+        where = thread_room(path)
+        if where and where not in UNPLACED:
+            seen["room"] = where  # newest last
+    return found
+
+
+def with_leads(rooms, known=None):
     """Adds a desk for each Claude project coordinator, in the room where most of the threads it started sit, and seats its
-    threads there right after it. `rooms` maps a project to its agents, each with a `lead`. Changes `rooms` in place."""
+    threads there right after it. `rooms` maps a project to its agents, each with a `lead`. `known` (from recent_leads) adds a desk,
+    with no team, for a coordinator none of whose threads runs now. Changes `rooms` in place."""
+    known = known or {}
     teams = {}
     for where, people in sorted(rooms.items(), key=lambda r: r[0].lower()):
         for a in people:
             if a.get("lead"):
                 teams.setdefault(a["lead"], {}).setdefault(where, []).append(a)
+    for lead in known.keys() - teams.keys():
+        teams[lead] = {known[lead]["room"] or UNPLACED[0]: []}
     for lead, by_room in teams.items():
         where = max(by_room, key=lambda r: len(by_room[r]))  # the first by name of those with the most
         team = sorted((a for people in by_room.values() for a in people), key=lambda a: a["name"].lower())
         busy = [a for a in team if a["state"] != "Idle"]  # it waits while any of its threads works or asks
-        rooms[where].append({"id": lead, "name": LEAD, "family": "unknown", "model": "In the cloud", "effort": None,
+        rooms.setdefault(where, []).append({"id": lead, "name": LEAD, "family": "unknown", "model": "In the cloud", "effort": None,
                              "state": "Waiting" if busy else "Idle", "activity": f"Waiting on {plural(len(busy), 'thread')}" if busy else "",
                              "done": False, "context": None, "trouble": False, "pulls": [],
-                             "progress": None, "since": None, "link": f"https://claude.ai/code/{lead}", "subagents": [],
+                             "progress": None, "since": known.get(lead, {}).get("since"), "link": f"https://claude.ai/code/{lead}", "subagents": [],
                              "lead": None, "team": [a["id"] for a in team]})
     for where, people in rooms.items():
         here = {a["id"] for a in people if a["team"]}
@@ -904,11 +964,13 @@ def snapshot():
     if PROJECTS.exists():
         os.listdir(PROJECTS)  # raises when the system blocks this folder; a search would only find nothing
     sessions = session_info()
-    rooms, home = {}, []
+    rooms, home, leads = {}, [], recent_leads(now)
     for agent in listing():
         log = transcript(agent["sessionId"])  # one search of the projects folder serves both
         a = describe(agent, now, sessions, log)
         where = room(a["id"], agent["cwd"], _cached(log)["projects"])
+        if where in UNPLACED and leads.get(a["lead"], {}).get("room"):  # a thread that names no project works for its coordinator's
+            where = _rooms[a["id"]][0] = leads[a["lead"]]["room"]
         word = agent.get("status") or agent.get("state")
         sign = last_sign(a["id"], a["since"]) if a["state"] == "Idle" and not a["subagents"] and (word == "idle" or not agent.get("pid")) else None
         if sign and now - sign > HOME_SECONDS:  # an unknown word with a live process may be work, so it stays
@@ -917,7 +979,7 @@ def snapshot():
             rooms.setdefault(where, []).append(a)
     for sid in [k for k, v in _rooms.items() if v[1] < now - KEEP_SECONDS]:  # not on one missed listing: the agent may be back
         del _rooms[sid]
-    with_leads(rooms)
+    with_leads(rooms, leads)
     return {"now": now, "today": None, "tokens": None, "plan": plan(now), "home": sorted(home, key=lambda a: a["name"].lower()),
             "rooms": [{"project": name, "agents": rows} for name, rows in sorted(rooms.items(), key=lambda r: r[0].lower())]}
 
