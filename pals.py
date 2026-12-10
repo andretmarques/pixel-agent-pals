@@ -138,10 +138,11 @@ def statusline(rest):
         seen = {}
     limits = seen.get("rate_limits") if isinstance(seen, dict) else None
     windows = {k: v for k, v in limits.items() if k in agents.WINDOWS and isinstance(v, dict) and agents._number(v.get("used_percentage"))} if isinstance(limits, dict) else {}
-    if windows:
+    saved = {k: v for k, v in windows.items() if agents._number(v.get("resets_at"))}  # the studio needs the reset time too
+    if saved:
         new = agents.PLAN.with_suffix(f".{os.getpid()}.new")  # one per session, so two at once never share a file
         try:
-            new.write_text(json.dumps({"at": time.time(), **windows}))
+            new.write_text(json.dumps({"at": time.time(), **saved}))
             new.replace(agents.PLAN)  # in one step, so the studio never reads half a file
         except OSError:  # a failed save must not stop the status line
             try:

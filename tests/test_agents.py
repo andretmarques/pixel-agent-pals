@@ -899,6 +899,20 @@ def test_a_reading_with_no_usable_limit_keeps_the_last_good_plan():
         assert r.returncode == 0 and json.loads((home / "plan.json").read_text())["five_hour"]["used_percentage"] == 23.5, r.stderr
 
 
+def test_a_reading_with_no_usable_reset_time_is_printed_and_keeps_the_last_good_plan():
+    with tempfile.TemporaryDirectory() as tmp:
+        assert run_statusline(tmp, limits(23.5)).returncode == 0
+        good = (Path(tmp) / "plan.json").read_bytes()
+        for bad in (None, float("nan")):
+            r = run_statusline(tmp, json.dumps({"rate_limits": {"five_hour": {"used_percentage": 30, "resets_at": bad}}}).encode())
+            assert r.returncode == 0 and r.stdout == b"5-hour 30%\n", (bad, r.returncode, r.stdout, r.stderr)
+            assert (Path(tmp) / "plan.json").read_bytes() == good, bad
+        mixed = {"five_hour": {"used_percentage": 30, "resets_at": float("nan")}, "seven_day": {"used_percentage": 50, "resets_at": 900}}
+        r = run_statusline(tmp, json.dumps({"rate_limits": mixed}).encode())
+        saved = json.loads((Path(tmp) / "plan.json").read_text())
+        assert r.stdout == b"5-hour 30% \xc2\xb7 week 50%\n" and "five_hour" not in saved and saved["seven_day"] == mixed["seven_day"], (r.stdout, saved)
+
+
 def test_statusline_prints_the_limits_when_its_own_command_cannot_start():
     with tempfile.TemporaryDirectory() as tmp:
         plain = Path(tmp) / "plain"
