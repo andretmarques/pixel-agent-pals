@@ -689,7 +689,8 @@ def with_leads(rooms, known=None):
             if a.get("lead"):
                 teams.setdefault(a["lead"], {}).setdefault(where, []).append(a)
     for lead in known.keys() - teams.keys():
-        teams[lead] = {known[lead]["room"] or UNPLACED[0]: []}
+        if known[lead]["room"]:  # with no thread here and no project known, a desk would only join unrelated sessions in "No project"
+            teams[lead] = {known[lead]["room"]: []}
     for lead, by_room in teams.items():
         where = max(by_room, key=lambda r: len(by_room[r]))  # the first by name of those with the most
         team = sorted((a for people in by_room.values() for a in people), key=lambda a: a["name"].lower())
