@@ -1,9 +1,10 @@
 """Checks for the names of agents and rooms. Run with the others: python3 tests/test_agents.py"""
 import json, tempfile, time
 from pathlib import Path
+from unittest import mock
 
 import agents
-from test_agents import text, use_root, transcript, user
+from test_agents import NOON, compact, row, snap, text, use_root, transcript, user
 
 
 def first_name(tmp, records, source="derived", sid="n1"):
@@ -40,3 +41,131 @@ def test_a_made_up_name_becomes_the_first_request():
         for bomb in ("<note>" + "x" * 1_000_000, "<command-name>" + "x" * 1_000_000, "<a>x</a>" * 80_000, "<a>" * 300_000):
             t = time.time()
             assert agents._asked(bomb) == "" and time.time() - t < 0.5, (bomb[:20], time.time() - t)
+
+
+HEADLINES = [
+    ("1. Fix the login page", "Fix the login page"),
+    ("Dr. Silva's site needs a map. Then rest.", "Dr. Silva's site needs a map."),
+    ("修复登录页面的布局。然后停止", "修复登录页面的布局。"),
+    ("Fix it. Now go", "Fix it. Now go"),
+    ("Fix it now. Go on", "Fix it now."),
+    ("Wait... what", "Wait... what"),
+    ("v1.2 is out, 3.5 times faster", "v1.2 is out, 3.5 times faster"),
+    ("> **Fix** the thing\nlater", "Fix the thing"),
+    ("## Heading\nBody", "Heading"),
+    ("- [Image #1] [Pasted text #2 +20 lines]\n\n* The real ask", "The real ask"),
+    ("---\n***\n2.", ""),
+    ("[Image #1]", ""),
+    ("Work in /x/projects/beta. Read the docs.", "Work in beta."),
+    ("Copy ~/x/a.py to /y/b/", "Copy a.py to b"),
+    ("Open '/x/My Projects/beta' now", "Open 'beta' now"),
+    ('Open "~/My Projects/beta/" now', 'Open "beta" now'),
+    ("/init", "/init"),
+    ("'/init'", "'/init'"),
+    ('"/review the page"', '"/review the page"'),
+    ("Say and/or 24/7 on https://a.example/b/c", "Say and/or 24/7 on https://a.example/b/c"),
+    ("See https://a.example/b?next=/c/d and /x/y/z", "See https://a.example/b?next=/c/d and z"),
+    ("a" * 5 + " " + "b" * 100, "a" * 5 + " " + "b" * 53 + "…"),
+    ("word " * 30, ("word " * 11).rstrip() + "…"),
+    ("字" * 100, "字" * 59 + "…"),
+    ("A  \t B\u00a0C", "A B C"),
+]
+
+
+def test_a_request_becomes_a_short_headline():
+    for said, want in HEADLINES:
+        got = agents._headline(said)
+        assert got == want and len(got) <= 60, (said, got)
+
+
+def test_a_title_in_the_log_names_a_derived_agent():
+    def title(kind, text, sid="n1"):
+        return {"type": kind, ("aiTitle" if kind == "ai-title" else "customTitle"): text, "sessionId": sid}
+    with tempfile.TemporaryDirectory() as tmp:
+        root = use_root(tmp)
+        ask = user("Please add a dark mode to the page.")
+        for i, (records, want) in enumerate([
+                ([ask, title("ai-title", "Dark mode")], "Dark mode"),
+                ([ask, title("ai-title", "First"), title("ai-title", "Second")], "Second"),
+                ([ask, title("custom-title", "Mine"), title("ai-title", "Theirs")], "Mine"),
+                ([ask, title("ai-title", "Theirs"), title("custom-title", "Mine")], "Mine"),
+                ([ask, title("ai-title", "  A   spaced\n title ")], "A spaced title"),
+                ([ask, title("ai-title", "x " * 50)], ("x " * 29).rstrip() + "…"),
+                ([ask, title("ai-title", 5), title("ai-title", "   ")], "Please add a dark mode to the page."),
+                ([user(json.dumps(title("ai-title", "Fake"))), user("Real words.")], '{"type": "ai-title", "aiTitle": "Fake", "sessionId": "n1"}'),
+                ([{"type": "assistant", "aiTitle": "Not a title", "message": {"content": []}}, ask], "Please add a dark mode to the page."),
+                ([{**user("Meta words."), "isMeta": True}, {**user("Summary words."), "isCompactSummary": True},
+                  {**user("Display words."), "isVisibleInTranscriptOnly": True}, user("Person words.")], "Person words.")]):
+            assert first_name(tmp, records, sid=f"a{i}") == want, (i, records)
+        assert first_name(tmp, [ask, title("ai-title", "Theirs")], source="user", sid="g1") == "app-0b", "a given name stays"
+        log = root / "projects" / "-x-app" / "a0.jsonl"
+        assert first_name(tmp, [ask], sid="late") == "Please add a dark mode to the page."
+        late = root / "projects" / "-x-app" / "late.jsonl"
+        with late.open("a") as f:
+            f.write(json.dumps(title("ai-title", "Now titled")) + "\n")
+        assert agents.snapshot()["rooms"][0]["agents"][0]["name"] == "Now titled", "a title that arrives later replaces the request"
+        with late.open("a") as f:
+            f.write(json.dumps(title("custom-title", "Renamed")) + "\n")
+        assert agents.snapshot()["rooms"][0]["agents"][0]["name"] == "Renamed"
+        beyond = [ask, {"type": "progress", "pad": "x" * 1_100_000}, title("ai-title", "Too late")]
+        assert first_name(tmp, beyond, sid="far") == "Please add a dark mode to the page.", "only the first 1,000,000 bytes are read"
+
+
+def test_a_log_is_read_once_unless_a_title_may_still_come():
+    reads = []
+
+    def spy(path, *a, **k):
+        reads.append(path)
+        return open(path, *a, **k)
+    ask = compact(user("Please add a dark mode to the page.")) + "\n"
+    with tempfile.TemporaryDirectory() as tmp:
+        log = Path(tmp) / "a.jsonl"
+        with mock.patch.object(agents, "open", spy, create=True):
+            log.write_text(ask)
+            assert [agents.made_up_name(log) for _ in range(3)] == ["Please add a dark mode to the page."] * 3 and len(reads) == 1, "unchanged: one read"
+            log.write_text(ask + json.dumps({"type": "ai-title", "aiTitle": "Titled"}) + "\n")
+            assert agents.made_up_name(log) == "Titled" and len(reads) == 2, "a bigger file is read again"
+            log.write_text(ask + json.dumps({"type": "custom-title", "customTitle": "Mine"}) + "\n")
+            assert [agents.made_up_name(log) for _ in range(2)] == ["Mine", "Mine"] and len(reads) == 3
+            with log.open("a") as f:
+                f.write("x" * 5000)
+            assert agents.made_up_name(log) == "Mine" and len(reads) == 3, "a custom title is final"
+            big = Path(tmp) / "big.jsonl"
+            big.write_text(ask + "x" * 1_100_000 + "\n")
+            reads.clear()
+            assert [agents.made_up_name(big) for _ in range(3)] == ["Please add a dark mode to the page."] * 3 and len(reads) == 1, "past 1,000,000 bytes: never again"
+            with big.open("a") as f:
+                f.write(json.dumps({"type": "ai-title", "aiTitle": "Late"}) + "\n")
+            assert agents.made_up_name(big) == "Please add a dark mode to the page." and len(reads) == 1
+            assert agents.made_up_name(Path(tmp) / "missing.jsonl") is None
+
+
+def test_hostile_text_names_an_agent_quickly():
+    pieces = ("/", "/a", "~/a ", "/a/ ", '"/a ', "'/", "[Image #", "[Image #1", "[Pasted text #1 +", ".", ". ", "!? ", "字", "x:/", "http://a/", "**", "- ", "1. ", "> ", "# ", "\n- ", "&a", "&amp;")
+    with tempfile.TemporaryDirectory() as tmp:
+        for i, piece in enumerate(pieces):
+            bomb = piece * (900_000 // len(piece))
+            wall, cpu = time.time(), time.process_time()
+            name = first_name(tmp, [user(bomb)], sid=f"p{i}")
+            wall, cpu = time.time() - wall, time.process_time() - cpu
+            assert len(name) <= 60 and name and wall < 1 and cpu < 1, (piece, name[:20], wall, cpu)
+        for i, bomb in enumerate(("<note>" + "x" * 1_000_000, "<command-name>" + "x" * 1_000_000, "<a>x</a>" * 80_000, "<a>" * 300_000)):
+            t = time.time()
+            assert agents._asked(bomb) == "" and time.time() - t < 0.5, (bomb[:20], time.time() - t)
+        lines = "".join(json.dumps({"type": "custom-title" if i % 2 else "ai-title", "customTitle": "x", "aiTitle": "y" * 40}) + "\n" for i in range(12_000))
+        (Path(tmp) / "t.jsonl").write_text(lines)
+        wall = time.time()
+        assert agents.made_up_name(Path(tmp) / "t.jsonl") and time.time() - wall < 1
+
+
+def test_today_lists_a_renamed_agent_once_under_its_newest_name():
+    agents._counted.clear()
+    with tempfile.TemporaryDirectory() as tmp:
+        h = Path(tmp) / "history.jsonl"
+        h.write_text("".join(json.dumps({"at": NOON - 100 * i, "id": "a", "name": name, "project": "app", "family": "opus", "seconds": 60})
+                             + "\n" for i, name in ((3, "App 1a"), (2, "Fix the page"), (1, "Fix the login page"))))
+        today = agents.recap(h, NOON)
+        assert today["projects"][0]["agents"] == [{"name": "Fix the login page", "family": "opus", "seconds": 180}], today
+        live = snap(row("app", "a", "Working", since=NOON - 30))["rooms"]
+        live[0]["agents"][0]["name"] = "Fix the login page for good"
+        assert agents.recap(h, NOON, live)["projects"][0]["agents"] == [{"name": "Fix the login page for good", "family": "opus", "seconds": 210}]

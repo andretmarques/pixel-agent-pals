@@ -332,18 +332,76 @@ def _asked(said):
 
 
 TAG = re.compile(r"<([\w-]+)[^>]*>")
-_requests = {}  # path -> first request: it never changes once written
+MARKERS = re.compile(r"\[(?:Image #\d+|Pasted text #\d+(?: \+\d+ lines)?)\]|\*\*")  # what Claude Code puts in for a picture or a paste, and bold
+MARKS = re.compile(r"^(?:\s|>|#+(?=\s)|[-*+•](?=\s)|\d{1,3}[.)](?=\s|$)|__)*")  # a quote, heading, bullet, number or bold at a line's start
+QUOTED_PATH = r"(?<!\w)([\"'])(~(?:/[^/\"'\n]+)+|(?:/[^/\"'\n]+){2,})/?\2"  # a quoted folder name may hold spaces
+LOCATIONS = re.compile(r"(?<![\w+.-])([a-zA-Z][\w+.-]*://\S+)|" + QUOTED_PATH + "|" + PATH.pattern + "/?")  # an address is matched first so it is kept. shortcut: an unquoted folder name with a space is cut at the space, since prose cannot tell where it ends
+SENTENCE = re.compile(r"[.!?]+(?=\s|$)|[。！？]+")
+PREFIX, SENTENCE_MIN = 4000, 8  # characters of a request read; shortest sentence
 
 
-def first_request(path):
-    """First sentence of the first thing the person (or a coordinator for them) asked, at most NAME characters."""
-    if path in _requests:
-        return _requests[path]
+def _location(m):
+    if m[1]:
+        return m[1]
+    if m[3]:
+        return m[2] + m[3].rstrip("/").rsplit("/", 1)[-1] + m[2]
+    body = m[0].rstrip(".!")
+    return (body.rstrip("/").rsplit("/", 1)[-1] or m[0]) + m[0][len(body):]  # the sentence's own dot stays
+
+
+def _fit(said):
+    """At most NAME characters: cut at a space only when more than half is kept."""
+    said = " ".join(said.split())
+    if len(said) <= NAME:
+        return said
+    head = said[:NAME - 1]
+    space = head.rfind(" ")
+    return (head[:space] if space * 2 > NAME else head) + "…"
+
+
+def _headline(said):
+    """The first line of a request with something to read, without marks, paths cut to their last part, up to the end of its first sentence."""
+    for line in MARKERS.sub("", said[:PREFIX]).splitlines():
+        line = MARKS.sub("", line, 1).strip()
+        if any(c.isalnum() for c in line):
+            line = LOCATIONS.sub(_location, line)
+            return _fit(next((line[:m.end()] for m in SENTENCE.finditer(line) if m.end() >= SENTENCE_MIN), line))
+    return ""
+
+
+_names = {}  # path -> (size when read, name, final)
+
+
+def made_up_name(path):
+    """The name of a session Claude Code named after its folder: the newest title in its log (a custom one first), else the
+    first request. Only the first 1,000,000 bytes are read, again only when the log grew and the name may still change."""
     try:
+        size = path.stat().st_size
+        kept = _names.get(path)
+        if kept and (kept[2] or kept[0] == size):
+            return kept[1]
         with open(path, "rb") as f:
             lines = f.read(1_000_000).split(b"\n")
     except OSError:
         return None
+    titles = {}
+    for line in reversed(lines):
+        for kind, key in (("ai-title", "aiTitle"), ("custom-title", "customTitle")):
+            if kind not in titles and f'"{kind}"'.encode() in line:
+                try:
+                    rec = json.loads(line)
+                except ValueError:
+                    continue
+                if isinstance(rec, dict) and rec.get("type") == kind and isinstance(rec.get(key), str) and " ".join(rec[key].split()):
+                    titles[kind] = _fit(rec[key])
+        if "custom-title" in titles:
+            break
+    name = titles.get("custom-title") or titles.get("ai-title") or _first_request(lines)
+    _names[path] = (size, name, "custom-title" in titles or size >= 1_000_000)
+    return name
+
+
+def _first_request(lines):
     for line in lines:
         if b'"type":"user"' not in line:
             continue
@@ -351,17 +409,11 @@ def first_request(path):
             rec = json.loads(line)
         except ValueError:
             continue
-        if not isinstance(rec, dict) or rec.get("type") != "user" or rec.get("isSidechain"):
+        if not isinstance(rec, dict) or rec.get("type") != "user" or any(rec.get(k) for k in ("isSidechain", "isMeta", "isCompactSummary", "isVisibleInTranscriptOnly")):
             continue
-        said = _asked("\n".join(i["text"] for i in _items(rec) if i.get("type") == "text" and isinstance(i.get("text"), str)))
-        if not said:
-            continue
-        said = re.split(r"(?<=[.!?])\s|\n", said, maxsplit=1)[0]
-        said = re.sub(r"(?<![\w.~/:-])~?(?:/[^/\s]+)+/([^/\s]+)/?", r"\1", said)  # a long path would push the rest out
-        if len(said) > NAME:
-            said = said[:NAME - 1].rsplit(" ", 1)[0] + "…"
-        _requests[path] = said
-        return said
+        said = _headline(_asked("\n".join(i["text"] for i in _items(rec) if i.get("type") == "text" and isinstance(i.get("text"), str))))
+        if said:
+            return said
     return None
 
 
@@ -379,7 +431,7 @@ def describe(agent, now, sessions, log=None):
     points = progress(seen["plan"])
     name = agent.get("name")
     if info.get("nameSource") == "derived":
-        name = log and first_request(log)
+        name = log and made_up_name(log)
     return {"id": sid, "name": name or "Unnamed agent", "family": family(seen["model"]),
             "model": model_name(seen["model"]), "effort": seen["effort"], "state": state,
             "activity": doing,
