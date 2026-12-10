@@ -21,7 +21,7 @@ CAST = [
      [(0, "Idle done", ""), (45, "Home", ""), (60, "Working", "Reading presets.json"), (80, "Idle done", "")]),
     ("moonbase-app", "Tidy the sound settings", "sonnet", "low", 3, 3, 52, [(0, "Home", "")]),
     ("recipe-box", "Import grandma's recipes", "sonnet", "high", 5, 8, 38,
-     [(0, "Working", "Turn 214 scanned cards into text"), (45, "Working trouble", "Run the import tests")]),
+     [(0, "Working", "Turn 214 scanned cards into text"), (40, "Waiting", "Waiting on 1 background command"), (70, "Working trouble", "Run the import tests")]),
 ]
 # Seconds worked so far today by project and agent; the totals are summed from these rows.
 DAY = {"moonbase-app": [("Build the launch countdown", "opus", 8640), ("Fix the landing page on phones", "sonnet", 3240)],
