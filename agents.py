@@ -612,12 +612,28 @@ def _first_request(lines):
 
 
 RELAY = re.compile(r'<relay\b(?=[^>]*\bfrom="coordinator")[^>]*\bsession="(session_[A-Za-z0-9]{1,64})"')
+# A thread's system prompt names its Claude project: Project: "Name" (id: `chan_...`). The id is shared by every thread of the project,
+# while the session that sent the note can be the coordinator, a coordinator that replaced it, or a cloud thread working on this computer.
+PROJECT = re.compile(r'Project: "([^"\n]{1,120})" \(id: `(chan_[A-Za-z0-9]{1,64})`\)')
 _leads = {}  # path -> (size when read, coordinator id, final)
+lead_names = {}  # Claude project id -> its name
+
+
+def _project_of(rec):
+    """(name, id) of the Claude project an attachment record's system prompt names, or None."""
+    prompt = rec.get("attachment", {}).get("systemPrompt") if isinstance(rec.get("attachment"), dict) else None
+    for part in prompt if isinstance(prompt, list) else [prompt]:
+        text = part.get("text") if isinstance(part, dict) else part
+        found = PROJECT.search(text) if isinstance(text, str) else None
+        if found:
+            return found[1].strip(), found[2]
+    return None
 
 
 def coordinator(path):
-    """The cloud session of the Claude project coordinator that started this session, from the note it opened with; else None.
-    Claude Code marks that note as its own text, so a person typing one is never taken for a coordinator."""
+    """The Claude project that started this session, from the note it opened with: the project's id when its system prompt names
+    one, else the cloud session that sent the note; else None. Claude Code marks that note as its own text, so a person typing one
+    is never taken for a coordinator. Every thread of a project shares one desk, however many sessions sent their notes."""
     try:
         size = path.stat().st_size
         kept = _leads.get(path)
@@ -627,22 +643,35 @@ def coordinator(path):
             lines = f.read(1_000_000).split(b"\n")
     except (OSError, AttributeError):
         return None
-    found, final, seen = None, size >= 1_000_000, 0
+    sender, project, decided, seen = None, None, False, 0
     for line in lines:
-        if b'"type":"user"' not in line:
-            continue
-        try:
-            rec = json.loads(line)
-        except ValueError:
-            continue
-        if not isinstance(rec, dict) or rec.get("type") != "user" or rec.get("isSidechain"):
-            continue
-        said = "\n".join(i["text"] for i in _items(rec) if i.get("type") == "text" and isinstance(i.get("text"), str)).lstrip()
-        relay = RELAY.match(said) if (rec.get("isMeta") or rec.get("projectsSession") is True) else None
-        seen += 1
-        if relay or not rec.get("isMeta") or seen == 20:  # the first request decides
-            found, final = relay and relay[1], True
+        if b'"type":"attachment"' in line and b"chan_" in line:
+            try:
+                rec = json.loads(line)
+            except ValueError:
+                continue
+            project = project or (_project_of(rec) if isinstance(rec, dict) and not rec.get("isSidechain") else None)
+        elif not decided and b'"type":"user"' in line:
+            try:
+                rec = json.loads(line)
+            except ValueError:
+                continue
+            if not isinstance(rec, dict) or rec.get("type") != "user" or rec.get("isSidechain"):
+                continue
+            said = "\n".join(i["text"] for i in _items(rec) if i.get("type") == "text" and isinstance(i.get("text"), str)).lstrip()
+            relay = RELAY.match(said) if (rec.get("isMeta") or rec.get("projectsSession") is True) else None
+            seen += 1
+            if relay or not rec.get("isMeta") or seen == 20:  # the first request decides
+                sender, decided = relay and relay[1], True
+                if not sender:
+                    break
+        if decided and project:
             break
+    found = sender and (project[1] if project else sender)
+    if found and project:
+        lead_names[project[1]] = project[0]
+    # A thread's project can be named after its note, so a log still growing is read again until it is, or until it is too long.
+    final = (decided and (not sender or project is not None)) or size >= 1_000_000
     _leads[path] = (size, found, final)
     return found
 
@@ -695,10 +724,10 @@ def with_leads(rooms, known=None):
         where = max(by_room, key=lambda r: len(by_room[r]))  # the first by name of those with the most
         team = sorted((a for people in by_room.values() for a in people), key=lambda a: a["name"].lower())
         busy = [a for a in team if a["state"] != "Idle"]  # it waits while any of its threads works or asks
-        rooms.setdefault(where, []).append({"id": lead, "name": LEAD, "family": "unknown", "model": "In the cloud", "effort": None,
+        rooms.setdefault(where, []).append({"id": lead, "name": LEAD, "family": "unknown", "model": lead_names.get(lead) or "In the cloud", "effort": None,
                              "state": "Waiting" if busy else "Idle", "activity": f"Waiting on {plural(len(busy), 'thread')}" if busy else "",
                              "done": False, "context": None, "trouble": False, "pulls": [],
-                             "progress": None, "since": known.get(lead, {}).get("since"), "link": f"https://claude.ai/code/{lead}", "subagents": [],
+                             "progress": None, "since": known.get(lead, {}).get("since"), "link": f"https://claude.ai/code/project/{lead}" if lead.startswith("chan_") else f"https://claude.ai/code/{lead}", "subagents": [],
                              "lead": None, "team": [a["id"] for a in team]})
     for where, people in rooms.items():
         here = {a["id"] for a in people if a["team"]}
