@@ -921,15 +921,50 @@ def test_odd_ids_of_checks_do_not_stop_a_read():
         assert agents.follow(root / "projects" / "-x-app" / "half.jsonl")[1] is True, "an id that is no text does not stop the read"
 
 
-def test_a_name_lookup_does_not_wait_for_a_first_read():
+def test_a_read_of_one_log_holds_up_nothing_else():
     with tempfile.TemporaryDirectory() as tmp:
-        use_root(tmp)
+        root = use_root(tmp)
         folder, done = make_repo(tmp, "alpha"), []
-        with agents._following:  # a first read of a log is in progress
-            worker = threading.Thread(target=lambda: done.append(agents.label(str(folder))))
-            worker.start()
-            worker.join(5)
-            assert not worker.is_alive() and done == ["alpha"], "a name lookup does not wait for a log read"
+        large, small = (root / "projects" / "-x-app" / f"{name}.jsonl" for name in ("large", "small"))
+        for log in (large, small):
+            transcript(root, "-x-app", log.stem, [launch("t1", time.time() - 60)])
+            agents.follow(log)
+        agents.listing = lambda: []
+        with agents._followed[large].lock:  # a first read of a log is in progress
+            for work in (lambda: agents.label(str(folder)), lambda: len(agents.follow(small)[0]), lambda: len(agents.snapshot()["rooms"])):
+                worker = threading.Thread(target=lambda: done.append(work()), daemon=True)
+                worker.start()
+                worker.join(5)
+        assert done == ["alpha", 1, 0], "a name lookup, a read of another log and the pruning do not wait for it"
+
+
+def test_a_read_that_waited_for_another_does_not_start_over():
+    class Late:  # another thread reads on between the call and its turn
+        def __enter__(self):
+            state.lock = threading.Lock()
+            with log.open("a") as f:
+                f.write(compact(launch("t2", now - 30)) + "\n")
+            agents.follow(log)
+
+        def __exit__(self, *_):
+            pass
+
+    with tempfile.TemporaryDirectory() as tmp:
+        root, now = use_root(tmp), time.time()
+        transcript(root, "-x-app", "s1", [launch("t1", now - 60)])
+        log = root / "projects" / "-x-app" / "s1.jsonl"
+        agents.follow(log)
+        state = agents._followed[log]
+        state.lock = Late()
+        with mock.patch.object(state, "reset") as reset:
+            assert len(agents.follow(log)[0]) == 2
+        assert not reset.called, "the log grew, so it was not rewritten"
+
+
+def test_a_missing_log_leaves_no_state():
+    with tempfile.TemporaryDirectory() as tmp:
+        gone = Path(tmp) / "gone.jsonl"
+        assert agents.follow(gone) == ([], False) and gone not in agents._followed
 
 
 def test_a_log_nobody_has_changed_for_a_day_is_forgotten():

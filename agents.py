@@ -364,15 +364,18 @@ def _when(rec):
 
 
 class _Followed:
-    """What `follow` keeps of one log between reads."""
+    """What `follow` keeps of one log between reads. `lock` is held during a read, so only another read of the same log waits."""
     def __init__(self):
+        self.lock = threading.Lock()
+        self.reset()
+
+    def reset(self):
         self.offset = self.calls = 0  # bytes read, and calls of a check
         self.launched, self.finished = {}, set()  # task id -> launch time, and task ids
         self.waiting, self.newest = {}, (0, False)  # check id -> number of its call, and (number, failed) of the newest check that has a result
 
 
 _followed = {}  # log -> _Followed
-_following = threading.Lock()  # guards _followed and the reads that fill it; never _lock, which name lookups hold during a first read
 FOLLOW = re.compile(b"|".join(re.escape(n) for n in (b"backgroundTaskId", b"<task-id>", b'"Bash"', *(f'"{n}"'.encode() for n in STOPS))))
 RESULT_ID = re.compile(rb'"tool_use_id"\s*:\s*"([^"\\]*)"')
 WAITING = 50  # checks without a result kept per log, the newest ones: some never get one
@@ -412,25 +415,25 @@ def _note(state, rec):
 def follow(path):
     """What a log says about its background commands and checks: the launch times of the commands still running, oldest first, and
     whether the newest check that has a result failed. Only what is new is read, and what was read stays until the log is rewritten."""
-    with _following:
-        try:
-            size = path.stat().st_size
-        except OSError:
-            return [], False
-        state = _followed.get(path)
-        if state is None or size < state.offset:  # new, or rewritten shorter
-            state = _followed[path] = _Followed()
-        for piece in _pieces(path, state):
-            for line in piece.split(b"\n"):
-                if not (FOLLOW.search(line) or state.waiting and any(i.decode(errors="replace") in state.waiting for i in RESULT_ID.findall(line))):
-                    continue
-                try:
-                    rec = json.loads(line)
-                except ValueError:
-                    continue  # a line cut by a piece, or text quoted inside another record
-                if isinstance(rec, dict) and not rec.get("isSidechain"):
-                    _note(state, rec)
-        return sorted(t for k, t in state.launched.items() if k not in state.finished and t), state.newest[1]
+    try:
+        path.stat()  # a log that is gone gets no state
+        state = _followed.setdefault(path, _Followed())
+        with state.lock:
+            if path.stat().st_size < state.offset:  # rewritten shorter. Asked under the lock: another thread may have just read on
+                state.reset()
+            for piece in _pieces(path, state):
+                for line in piece.split(b"\n"):
+                    if not (FOLLOW.search(line) or state.waiting and any(i.decode(errors="replace") in state.waiting for i in RESULT_ID.findall(line))):
+                        continue
+                    try:
+                        rec = json.loads(line)
+                    except ValueError:
+                        continue  # a line cut by a piece, or text quoted inside another record
+                    if isinstance(rec, dict) and not rec.get("isSidechain"):
+                        _note(state, rec)
+            return sorted(t for k, t in state.launched.items() if k not in state.finished and t), state.newest[1]
+    except OSError:
+        return [], False
 
 
 def digest(path, helper=False):
@@ -1096,9 +1099,8 @@ def snapshot():
             rooms.setdefault(where, []).append(a)
     for sid in [k for k, v in _rooms.items() if v[1] < now - KEEP_SECONDS]:  # not on one missed listing: the agent may be back
         del _rooms[sid]
-    with _following:
-        for log in [p for p in _followed if now - modified(p) > KEEP_SECONDS]:  # no change for a day: its state is read again if it comes back
-            del _followed[log]
+    for log in [p for p in list(_followed) if now - modified(p) > KEEP_SECONDS]:  # no change for a day: it is read again if it comes back
+        _followed.pop(log, None)
     with_leads(rooms, leads)
     return {"now": now, "today": None, "tokens": None, "plan": plan(now), "home": sorted(home, key=lambda a: a["name"].lower()),
             "rooms": [{"project": name, "agents": rows} for name, rows in sorted(rooms.items(), key=lambda r: r[0].lower())]}
