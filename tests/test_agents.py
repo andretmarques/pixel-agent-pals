@@ -860,6 +860,14 @@ def test_a_finish_is_read_where_claude_code_writes_it():
         assert len(agents.tasks(root / "projects" / "-x-app" / "quoted.jsonl")) == 1, "a tool result that only quotes the id is not a finish"
 
 
+def test_a_notice_the_agent_quotes_does_not_finish_a_command():
+    with tempfile.TemporaryDirectory() as tmp:
+        root = use_root(tmp)
+        now = time.time()
+        transcript(root, "-x-app", "quote", [launch("t1", now - 60), text("<task-notification>\n<task-id>t1</task-id>\n</task-notification>")])
+        assert len(agents.tasks(root / "projects" / "-x-app" / "quote.jsonl")) == 1, "a notice in the agent's own reply is a quote"
+
+
 def test_a_log_is_followed_line_by_line():
     with tempfile.TemporaryDirectory() as tmp:
         log = Path(tmp) / "f.jsonl"

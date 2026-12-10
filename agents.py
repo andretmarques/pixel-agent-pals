@@ -389,7 +389,7 @@ def tasks(path):
                 result = rec.get("toolUseResult")
                 if isinstance(result, dict) and isinstance(result.get("backgroundTaskId"), str):
                     launched.setdefault(result["backgroundTaskId"], _when(rec))
-                notices = [i.get("text") for i in _items(rec) if i.get("type") == "text"]
+                notices = [i.get("text") for i in _items(rec) if i.get("type") == "text" and rec.get("type") == "user"]  # the agent's own reply only quotes one
                 if rec.get("type") == "queue-operation":
                     notices.append(rec.get("content"))
                 if rec.get("type") == "attachment" and isinstance(rec.get("attachment"), dict) and rec["attachment"].get("type") == "queued_command":
