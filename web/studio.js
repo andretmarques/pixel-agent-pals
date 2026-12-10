@@ -732,7 +732,7 @@ function fillLead(a, note) {
   }
   const team = a.team.map((id) => everyone().find((x) => x.id === id && !x.leaving) ?? data.home.find((x) => x.id === id)).filter(Boolean);
   if (team.length) parts.push(el('section', '', el('h3', '', 'Its threads'), el('ul', '', ...team.map((t) => pick(t, `${data.home.includes(t) ? 'Gone home' : t.state} · ${projectOf(t.id) ?? ''}`)))));
-  else if (a.since) parts.push(el('p', 'note', `None of its threads runs on this computer now. The last one was here ${lastHere(a)}. Its desk stays for 2 hours after that.`));
+  else if (a.since) parts.push(el('p', 'note', `None of its threads runs on this computer now. The last one was here ${lastHere(a)}. Its board stays for 2 hours after that.`));
   frame(...parts);
 }
 

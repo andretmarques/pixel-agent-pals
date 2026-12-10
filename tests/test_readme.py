@@ -150,8 +150,8 @@ def code_numbers():
             "oldest Python": (r"Python (\d+\.\d+) or newer", f"{python[1]}.{python[2]}" if python else "?"),
             "port": (r"port instead of (\d+)", port),
             "hours a background command counts": (r"stops counting after (\d+) hours", WAIT_SECONDS // 3600),
-            "hours a coordinator's desk stays": (r"desk stays for (\d+) hours", LEAD_SECONDS // 3600),
-            "hours the coordinator's panel says its desk stays": (r"desk stays for (\d+) hours", (re.search(r"desk stays for (\d+) hours", pages) or [None, "?"])[1])}
+            "hours a coordinator's board stays": (r"board stays for (\d+) hours", LEAD_SECONDS // 3600),
+            "hours the coordinator's panel says its board stays": (r"board stays for (\d+) hours", (re.search(r"board stays for (\d+) hours", pages) or [None, "?"])[1])}
 
 
 # ---------- what the page receives ----------
