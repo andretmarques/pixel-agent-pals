@@ -703,6 +703,47 @@ def test_threads_sit_beside_the_coordinator_that_started_them():
         assert agents.detail("session_01A") is None, "nothing on this computer to show for it"
 
 
+def launch(task, at):
+    return {"type": "user", "timestamp": time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime(at)),
+            "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "b" + task, "content": "started"}]},
+            "toolUseResult": {"backgroundTaskId": task, "stdout": ""}}
+
+
+def finished(task, status="completed"):
+    return {"type": "user", "isMeta": True, "message": {"role": "user", "content": f"<task-notification>\n<task-id>{task}</task-id>\n<status>{status}</status>\n</task-notification>"}}
+
+
+def test_an_agent_whose_command_still_runs_is_waiting():
+    with tempfile.TemporaryDirectory() as tmp:
+        root = use_root(tmp)
+        now = time.time()
+        logs = {
+            "cmd": [user("serve it"), launch("t1", now - 3600), launch("t2", now - 60), finished("t2"), text("started")],
+            "done": [user("run it"), launch("t3", now - 60), finished("t3", "failed"), text("done")],
+            "stop": [user("run it"), launch("t4", now - 60), call("TaskStop", "s1", task_id="t4"), text("stopped")],
+            "old": [user("run it"), launch("t5", now - agents.WAIT_SECONDS - 60), text("left running")],
+            "gone": [user("run it"), launch("t6", now - 60), text("closed")],
+            "help": [user("look around")],
+            "rest": [user("hi"), text("hello")],
+        }
+        for sid, records in logs.items():
+            transcript(root, "-x-app", sid, records)
+        helper = root / "projects" / "-x-app" / "help" / "subagents" / "agent-1.jsonl"
+        helper.parent.mkdir(parents=True)
+        helper.write_text(json.dumps(text("busy")) + "\n")
+        agents.listing = lambda: [{"sessionId": sid, "cwd": "/x/app", "name": sid, "status": "idle", **({} if sid == "gone" else {"pid": 7})} for sid in logs]
+        s = agents.snapshot()
+        seen = {a["name"]: (a["state"], a["activity"]) for r in s["rooms"] for a in r["agents"]}
+        seen.update({a["name"]: (a["state"], "home") for a in s["home"]})
+        assert seen == {"cmd": ("Waiting", "Waiting on 1 background command"), "done": ("Idle", ""), "stop": ("Idle", ""), "old": ("Idle", ""),
+                        "gone": ("Idle", ""), "help": ("Waiting", "Waiting on 1 helper"), "rest": ("Idle", "")}, seen
+        cmd = next(a for a in s["rooms"][0]["agents"] if a["name"] == "cmd")
+        assert abs(cmd["since"] - (now - 3600)) < 2, "waiting since the oldest command still running"
+        agents._counted.clear()
+        agents.record(agents.HISTORY, s, s, s["now"] + 5)
+        assert not lines_of(agents.HISTORY), "waiting is not time worked"
+
+
 def test_demo_matches_the_real_shape():
     with tempfile.TemporaryDirectory() as tmp:
         root = use_root(tmp)
