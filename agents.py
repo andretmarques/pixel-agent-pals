@@ -2,7 +2,7 @@
 
 Claude Code's files under ~/.claude are undocumented, so every read tolerates missing or half-written data.
 """
-import collections, html, itertools, json, math, mmap, os, re, shutil, subprocess, time
+import collections, html, itertools, json, math, mmap, os, re, shutil, subprocess, threading, time
 from pathlib import Path
 
 HOME = Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude")
@@ -52,7 +52,7 @@ def project(cwd):
         return found
     cwd = re.split(r"/\.claude/worktrees/|/task-workspaces/", cwd)[0]
     worktree = re.search(r"/([^/]+)-wt(/|$)", cwd)
-    return worktree[1] if worktree else label(cwd)
+    return label(cwd[:worktree.end(1)] if worktree else cwd)
 
 
 def _identity(folder):
@@ -63,27 +63,54 @@ def _identity(folder):
         return None
 
 
-# label -> (identity, folder). shortcut: kept in memory, so after a restart the other project may get the plain name.
-_labels = {}
+_labels = {}  # room name -> folder path. A name is never given to another folder while the server runs.
+_known = {}  # folder path, or (device, inode), -> room name
+_loaded = [False]
+_lock = threading.RLock()  # request threads and the refresh thread both look names up
+
+
+def _load():
+    """Names from the history, newest line first wins. At a start a name is free again when its folder is gone and the folder above
+    is still there: a disk that is not connected frees nothing."""
+    _loaded[0] = True
+    latest = {}
+    for line in _history_lines(HISTORY):
+        try:
+            e = json.loads(line)
+            where, name = e.get("folder"), e.get("project")
+        except (ValueError, AttributeError):
+            continue
+        if where and name and isinstance(where, str) and isinstance(name, str):
+            latest.pop(where, None)
+            latest[where] = name
+    for where, name in latest.items():
+        if name not in _labels and (os.path.exists(where) or not os.path.exists(os.path.dirname(where))):
+            _labels[name], _known[where] = where, name
+            if _identity(where):
+                _known[_identity(where)] = name
 
 
 def label(folder):
-    """A project folder's name, with as many parents as it takes to differ from another existing project's. A folder is told
-    apart by device and inode, so a link, a worktree or different capitals make no second room. A missing folder keeps its plain name."""
-    folder, key = Path(folder), _identity(folder)
-    if key is None:
-        return folder.name
-    for name, (known, where) in _labels.items():
-        if known == key and _identity(where) == key:
+    """A project folder's name, with as many parents as it takes to differ from the name of another project. A folder is told apart
+    by device and inode, so a link, a worktree or different capitals make no second room. A missing folder keeps the name stored for its
+    path; one never seen gets the first free name, which is not kept."""
+    path = str(Path(folder))
+    with _lock:
+        if not _loaded[0]:
+            _load()
+        name = _known.get(path)
+        if name:
             return name
-    parts = folder.parts[1:] or (folder.name,)
-    for depth in range(1, len(parts) + 1):
-        name = "/".join(parts[-depth:])
-        held = _labels.get(name)
-        if not held or _identity(held[1]) != held[0]:
-            _labels[name] = (key, folder)
+        key = _identity(path)
+        name = _known.get(key) if key else None
+        if name and _identity(_labels[name]) == key:  # an inode can be given to a new folder after the old one is deleted
+            _known[path] = name
             return name
-    return "/".join(parts)
+        parts = Path(path).parts[1:] or (Path(path).name,)
+        name = next((n for n in map("/".join, (parts[-d:] for d in range(1, len(parts) + 1))) if n not in _labels), "/".join(parts))
+        if key:
+            _labels[name], _known[path], _known[key] = path, name, name
+        return name
 
 
 def repository(folder):
@@ -234,7 +261,7 @@ def _paths(inp):
 
 def recent_projects(path):
     """Projects named by the newest tool calls that name one, newest first: a list of projects per call, CALLS calls at most."""
-    found, seen, memo = [], 0, {}
+    found, seen, memo, starts = [], 0, {}, {}
     for rec in _scan(path, [b'"tool_use"']):
         if rec.get("type") != "assistant" or rec.get("isSidechain"):
             continue
@@ -245,7 +272,8 @@ def recent_projects(path):
             for p in itertools.islice(_paths(use.get("input")), PATHS):
                 p = os.path.expanduser(p)
                 if p not in memo and len(p) < LONGEST and len(memo) < LOOKUPS:
-                    own = project(start) if start and (p + "/").startswith(start.rstrip("/") + "/") else None  # in the start folder, no repository
+                    inside = start and (p + "/").startswith(start.rstrip("/") + "/")  # in the start folder, no repository
+                    own = (starts[start] if start in starts else starts.setdefault(start, project(start))) if inside else None
                     memo[p] = repository(p) or (own if own not in ("No project", "Home folder") else None)
                 names[memo.get(p)] = None
             names.pop(None, None)
@@ -363,36 +391,42 @@ def _asked(said):
 
 
 TAG = re.compile(r"<([\w-]+)[^>]*>")
-MARKERS = re.compile(r"\[(?:Image #\d+|Pasted text #\d+(?: \+\d+ lines)?)\]|\*\*")  # what Claude Code puts in for a picture or a paste, and bold
-MARKS = re.compile(r"^(?:\s|>|#+(?=\s)|[-*+•](?=\s)|\d{1,3}[.)](?=\s|$)|__)*")  # a quote, heading, bullet, number or bold at a line's start
-QUOTED_PATH = r"(?<!\w)([\"'])(~(?:/[^/\"'\n]+)+|(?:/[^/\"'\n]+){2,})/?\2"  # a quoted folder name may hold spaces
-LOCATIONS = re.compile(r"(?<![\w+.-])([a-zA-Z][\w+.-]*://\S+)|" + QUOTED_PATH + "|" + PATH.pattern + "/?")  # an address is matched first so it is kept. shortcut: an unquoted folder name with a space is cut at the space, since prose cannot tell where it ends
-SENTENCE = re.compile(r"[.!?]+(?=\s|$)|[。！？]+")
+MARKERS = re.compile(r"\[(?:Image #\d+|Pasted text #\d+(?: \+\d+ lines)?)\]|(?<![\w/*])\*\*(?=[^\s*/])|(?<=[^\s*/])\*\*(?![\w/*])")  # what Claude Code puts in for a picture or a paste, and bold (not the stars of a file pattern)
+LINKS = re.compile(r"!?\[([^\]]{0,200})\]\([^)\s]*\)")  # a Markdown link shows its text
+MARKS = re.compile(r"^(?:\s|>|#+(?=\s)|[-*+•](?=\s)|\d{1,3}[.)](?=\s|$)|\[[ xX]\](?=\s|$)|__)*")  # a quote, heading, bullet, checkbox, number or bold at a line's start
+INVISIBLE = re.compile("[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f​﻿‪-‮⁦-⁩]")  # control characters, and marks that hide or reverse text; the joiner stays for emoji and Indic scripts
+LOCATIONS = re.compile(  # shortcut: an unquoted folder name with a space is cut at the space, since prose cannot tell where it ends
+    r"(?<![\w+.-])(?P<scheme>[a-zA-Z][\w+.-]*://)(?:[^/\s@?#]*@)?(?P<host>[^\s/?#]*)(?P<path>[^\s?#]*)(?:[?#]\S+)?"  # an address loses what can hold a key
+    r"|(?<!\w)(?P<q>[\"'])(?P<quoted>~(?:/[^/\"'\n]+)+|(?:/[^/\"'\n]+){2,})/?(?P=q)"  # a quoted folder name may hold spaces
+    "|" + PATH.pattern + "/?")
+SENTENCE = re.compile(r"(?<!\.[^\W\d_])[.!?]+(?=\s|$)|[。！？।॥۔؟]+")  # not the dot of "e.g." or "U.S."
 PREFIX, SENTENCE_MIN = 4000, 8  # characters of a request read; shortest sentence
 
 
 def _location(m):
-    if m[1]:
-        return m[1]
-    if m[3]:
-        return m[2] + m[3].rstrip("/").rsplit("/", 1)[-1] + m[2]
+    if m["scheme"]:
+        return m["scheme"] + m["host"] + m["path"]
+    if m["quoted"]:
+        return m["q"] + m["quoted"].rstrip("/").rsplit("/", 1)[-1] + m["q"]
     body = m[0].rstrip(".!")
     return (body.rstrip("/").rsplit("/", 1)[-1] or m[0]) + m[0][len(body):]  # the sentence's own dot stays
 
 
 def _fit(said):
-    """At most NAME characters: cut at a space only when more than half is kept."""
+    """At most NAME characters: cut at a space only when more than half is kept, and never after a joiner."""
     said = " ".join(said.split())
     if len(said) <= NAME:
         return said
     head = said[:NAME - 1]
     space = head.rfind(" ")
-    return (head[:space] if space * 2 > NAME else head) + "…"
+    return (head[:space] if space * 2 > NAME else head).rstrip("‍") + "…"
 
 
 def _headline(said):
     """The first line of a request with something to read, without marks, paths cut to their last part, up to the end of its first sentence."""
-    for line in MARKERS.sub("", said[:PREFIX]).splitlines():
+    for line in INVISIBLE.sub("", MARKERS.sub("", LINKS.sub(r"\1", said[:PREFIX]))).splitlines():
+        if line.lstrip().startswith(("```", "~~~")):
+            continue
         line = MARKS.sub("", line, 1).strip()
         if any(c.isalnum() for c in line):
             line = LOCATIONS.sub(_location, line)
@@ -423,12 +457,14 @@ def made_up_name(path):
                     rec = json.loads(line)
                 except ValueError:
                     continue
-                if isinstance(rec, dict) and rec.get("type") == kind and isinstance(rec.get(key), str) and " ".join(rec[key].split()):
-                    titles[kind] = _fit(rec[key])
+                if isinstance(rec, dict) and rec.get("type") == kind and isinstance(rec.get(key), str):
+                    title = LOCATIONS.sub(_location, INVISIBLE.sub("", rec[key][:PREFIX]))
+                    if any(c.isalnum() for c in title):
+                        titles[kind] = _fit(title)
         if "custom-title" in titles:
             break
     name = titles.get("custom-title") or titles.get("ai-title") or _first_request(lines)
-    _names[path] = (size, name, "custom-title" in titles or size >= 1_000_000)
+    _names[path] = (size, name, size >= 1_000_000)
     return name
 
 
@@ -540,7 +576,8 @@ def record(history, before, after, now):
             continue
         end = before["now"] if slept else min(max(cur["since"], before["now"]), now) if moved and cur["since"] > start else now
         if end - start >= 1:
-            lines.append({"at": end, "id": sid, "name": a["name"], "project": where, "family": a["family"], "seconds": int(end - start)})
+            lines.append({"at": end, "id": sid, "name": a["name"], "project": where, "family": a["family"], "seconds": int(end - start),
+                          **({"folder": _labels[where]} if where in _labels else {})})  # so a restart finds the names again
         _counted[sid] = now if slept else end
     for sid, (a, _) in new.items():
         if a["state"] != "Working" or not (a["since"] or sid in _counted):

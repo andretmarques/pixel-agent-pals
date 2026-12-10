@@ -51,6 +51,9 @@ def snap(*rows, now=NOON):
 def use_root(tmp):
     """Point agents and server at a temporary ~/.claude and history file."""
     root = Path(tmp)
+    agents._labels.clear()
+    agents._known.clear()
+    agents._loaded[0] = False
     agents.PROJECTS = root / "projects"
     agents.SESSIONS = root / "sessions"
     agents.HISTORY = root / "history.jsonl"
@@ -962,5 +965,7 @@ if __name__ == "__main__":
     import test_names
     for name, fn in [*globals().items(), *vars(test_names).items()]:
         if name.startswith("test_") and callable(fn):
+            agents._labels.clear(), agents._known.clear()  # room names outlive a test's folders
+            agents._loaded[0] = False
             fn()
     print("ok")
