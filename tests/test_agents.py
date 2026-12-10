@@ -860,6 +860,27 @@ def test_a_finish_is_read_where_claude_code_writes_it():
         assert len(agents.tasks(root / "projects" / "-x-app" / "quoted.jsonl")) == 1, "a tool result that only quotes the id is not a finish"
 
 
+def test_a_plan_update_with_a_number_as_done_is_ignored():
+    items = [{"content": f"s{i}", "status": "pending"} for i in range(3)]
+    full = call("TodoWrite", "t", todos=items)
+    assert agents.progress([full, call("mcp__ccd_turn__update_plan", "d", done=5)]) == (0, 3)
+
+
+def test_odd_session_files_do_not_blank_the_page():
+    with tempfile.TemporaryDirectory() as tmp:
+        root = use_root(tmp)
+        for sid in ("a", "b", "c"):
+            transcript(root, "-x-app", sid, [text("hi")])
+        (root / "sessions" / "1.json").write_text(json.dumps({"sessionId": ["a"], "statusUpdatedAt": 1000000}))
+        (root / "sessions" / "2.json").write_text(json.dumps({"sessionId": "b", "statusUpdatedAt": "soon"}))
+        (root / "sessions" / "3.json").write_text(json.dumps({"sessionId": "c", "statusUpdatedAt": 2000000}))
+        agents.listing = lambda: [{"sessionId": s, "cwd": "/x/app", "name": s, "status": "busy"} for s in ("a", "b", "c")]
+        s = agents.snapshot()
+        by = {a["id"]: a for r in s["rooms"] for a in r["agents"]}
+        assert set(by) == {"a", "b", "c"}, by.keys()
+        assert by["a"]["since"] is None and by["b"]["since"] is None and by["c"]["since"] == 2000.0
+
+
 def test_a_notice_the_agent_quotes_does_not_finish_a_command():
     with tempfile.TemporaryDirectory() as tmp:
         root = use_root(tmp)

@@ -272,7 +272,7 @@ def progress(turns):
                         items[items.index("in_progress")] = "completed"
                     if "pending" in items:
                         items[items.index("pending")] = "in_progress"
-                for n in inp.get("done") or []:
+                for n in inp.get("done") if isinstance(inp.get("done"), list) else []:
                     if isinstance(n, int) and 1 <= n <= len(items):
                         items[n - 1] = "completed"
                 if isinstance(inp.get("start"), int) and 1 <= inp["start"] <= len(items):
@@ -819,7 +819,8 @@ def describe(agent, now, sessions, log=None):
     if asked and agent.get("pid"):  # a session that was closed mid-question waits for nobody
         state = "Needs you"
     doing = "" if state == "Idle" else asked or "Waiting for you" if state == "Needs you" else activity(seen["turns"])
-    since = info["statusUpdatedAt"] / 1000 if info.get("statusUpdatedAt") else None
+    stamp = info.get("statusUpdatedAt")
+    since = stamp / 1000 if _number(stamp) and stamp else None
     helpers = subagents(sid, now)
     running = [t for t in seen["tasks"] if now - t < WAIT_SECONDS] if agent.get("pid") else []  # a closed session runs nothing
     if state == "Idle" and (running or helpers):  # its turn is over, but something it started is still going
@@ -863,7 +864,7 @@ def session_info():
             data = json.loads(f.read_text())
         except (OSError, ValueError):
             continue
-        if isinstance(data, dict) and "sessionId" in data:
+        if isinstance(data, dict) and isinstance(data.get("sessionId"), str):
             info[data["sessionId"]] = data
     return info
 
