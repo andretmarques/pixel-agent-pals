@@ -695,12 +695,15 @@ def test_threads_sit_beside_the_coordinator_that_started_them():
         assert rooms == {"app": ["Alpha", agents.LEAD, "Beta", "Zeta"], "web": [agents.LEAD, "Delta", "Gamma"]}, rooms
         lead = s["rooms"][0]["agents"][1]
         assert set(lead) == set(s["rooms"][0]["agents"][0]) and lead["id"] == "session_01A" and lead["link"] == "https://claude.ai/code/session_01A"
-        assert lead["team"] == ["t2", "t3", "t1"] and lead["state"] == "Leading" and lead["lead"] is None, "the whole team, also in other rooms, by name"
+        assert lead["team"] == ["t2", "t3", "t1"] and lead["lead"] is None, "the whole team, also in other rooms, by name"
+        assert (lead["state"], lead["activity"]) == ("Waiting", "Waiting on 2 threads"), "it waits on the threads that work or ask"
         assert [a["lead"] for a in s["rooms"][1]["agents"]] == [None, "session_01B", "session_01A"]
         agents._counted.clear()
         agents.record(agents.HISTORY, s, s, s["now"] + 5)
         assert all(line["id"] != lead["id"] for line in lines_of(agents.HISTORY)), "a coordinator's desk records no time worked"
         assert agents.detail("session_01A") is None, "nothing on this computer to show for it"
+        idle = agents.with_leads({"app": [{"id": "t9", "name": "Nine", "state": "Idle", "lead": "session_01C", "team": None}]})
+        assert (idle["app"][0]["state"], idle["app"][0]["activity"]) == ("Idle", ""), "with every thread idle it has nothing to wait on"
 
 
 def test_demo_matches_the_real_shape():

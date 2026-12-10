@@ -32,11 +32,11 @@ An agent with a question stops working until you notice. Here it walks to the fr
 
 Every desk shows the agent's name, model, effort, status, time on the task and how far through its task list it is. The speech bubble says what it's doing right now. Six projects with twelve agents fit on one screen the size of an iPad. An agent sits in the room of the project its last tool calls touched, which may not be the folder it started in. An agent keeps the name you gave it. Without one it gets the title Claude Code wrote for the session, or its first request until a title arrives. Links in those show only the site's name. When two projects share a folder name, the second one to appear shows the folder above it too.
 
-A Claude project's coordinator runs in the cloud and starts threads, some of which run on your computer. Those threads sit together, right after a desk for the coordinator that started them, in the room where most of them work. Tap the coordinator to list its threads and open it in Claude. Its desk takes a place in the room, so a screen with many coordinators may need to scroll.
+A Claude project's coordinator runs in the cloud and starts threads, some of which run on your computer. Those threads sit together, right after a desk for the coordinator that started them, in the room where most of them work. The coordinator doesn't stay at its desk. It walks over with a ticket when a new thread starts, looks in with its clipboard when a thread's status changes, and stands next to a thread that's waiting for you, holding up a question mark, until you answer. While any of its threads work it shows as Waiting, and once they're all idle it naps. Tap the coordinator to list its threads, see who it's standing with, and open it in Claude. Its desk takes a place in the room, so a screen with many coordinators may need to scroll. Your computer only sees the threads, so the coordinator's own questions in the project chat don't show up here.
 
 ![Six rooms with twelve agents, two of them waiting at the front desk](docs/crowd.png)
 
-![The panel of a project coordinator, listing the two threads it started, beside the room where they sit next to its desk](docs/team.png)
+![The panel of a project coordinator standing with its thread that waits at the front desk, holding up a question mark, and listing the two threads it started](docs/team.png)
 
 ### See what an agent has been up to
 
