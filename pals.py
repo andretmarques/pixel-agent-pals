@@ -139,17 +139,24 @@ def statusline(rest):
     limits = seen.get("rate_limits") if isinstance(seen, dict) else None
     windows = {k: v for k, v in limits.items() if k in agents.WINDOWS and isinstance(v, dict)} if isinstance(limits, dict) else {}
     if windows:
+        new = agents.PLAN.with_suffix(f".{os.getpid()}.new")  # one per session, so two at once never share a file
         try:
-            new = agents.PLAN.with_suffix(".new")
             new.write_text(json.dumps({"at": time.time(), **windows}))
             new.replace(agents.PLAN)  # in one step, so the studio never reads half a file
-        except OSError:
-            pass  # the status line must still print
+        except OSError:  # a failed save must not stop the status line
+            try:
+                new.unlink(missing_ok=True)
+            except OSError:
+                pass
     if rest:
-        done = subprocess.run(rest[0] if len(rest) == 1 else rest, shell=len(rest) == 1, input=raw, capture_output=True)
-        sys.stdout.buffer.write(done.stdout)
-        return
-    words = [f"{agents.WINDOWS[k] if k != 'five_hour' else '5-hour'} {round(v['used_percentage'])}%" for k, v in windows.items() if isinstance(v.get("used_percentage"), (int, float))]
+        try:
+            done = subprocess.run(rest[0] if len(rest) == 1 else rest, shell=len(rest) == 1, input=raw, capture_output=True)
+        except OSError:
+            pass  # the person's command can't start: print the limits instead
+        else:
+            sys.stdout.buffer.write(done.stdout)
+            return
+    words = [f"{agents.WINDOWS[k] if k != 'five_hour' else '5-hour'} {round(v['used_percentage'])}%" for k, v in windows.items() if agents._number(v.get("used_percentage"))]
     print(" · ".join(words))
 
 
