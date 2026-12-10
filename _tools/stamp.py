@@ -5,12 +5,12 @@ from pathlib import Path
 from agents import HOME_SECONDS  # decides who went home in the pictures
 
 SOURCES = ("web/*", "demo.py", "qr.py", "server.py", "_tools/pictures.*")
+KINDS = (".css", ".js", ".html", ".py", ".json", ".png", ".gif", ".svg", ".woff2")  # any other file is a leftover, such as .DS_Store or an editor's backup
 COMMAND = "uv run --no-project --with playwright python _tools/pictures.py"
 
 
 def ours(f):
-    """Not a file the system or an editor left behind, such as .DS_Store."""
-    return f.is_file() and not f.name.startswith(".") and not f.name.endswith("~")
+    return f.is_file() and f.suffix in KINDS and not f.name.startswith(".")
 
 
 def sources(root):

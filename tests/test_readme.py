@@ -224,7 +224,7 @@ def test_line_endings_and_leftover_files_make_no_difference():
     with tempfile.TemporaryDirectory() as tmp:
         root = fake_root(tmp)
         (root / "demo.py").write_bytes(b"demo.py\r\n")
-        for name in ("web/.DS_Store", "web/.studio.css.swp", "web/studio.css~", "docs/._a.png"):
+        for name in ("web/.DS_Store", "web/._studio.css", "web/.studio.css.swp", "web/studio.css~", "web/#studio.css#", "web/4913", "web/studio.css.orig", "web/Thumbs.db", "docs/._a.png"):
             (root / name).write_text("left behind")
         assert check_sources(root) == [] and check_pictures("![A studio](docs/a.png)", root) == []
 
@@ -282,8 +282,8 @@ def test_numbers_in_the_readme_are_the_codes():
 def test_a_new_key_of_the_page_fails_until_it_is_listed():
     keys = state_keys()
     assert check_keys(README, keys, COVERED) == []
-    fails(check_keys(README, keys | {"mood"}, COVERED), "receives 'mood'", "COVERED")
-    fails(check_keys(README, keys, {**COVERED, "ghost": "gone"}), "no longer receives")
+    fails(check_keys(README, keys | {"a new key"}, COVERED), "receives 'a new key'", "COVERED")
+    fails(check_keys(README, keys, {**COVERED, "an old key": "gone"}), "no longer receives")
     fails(check_keys(README, keys, {**COVERED, "message": ("an unwritten phrase",)}), "says anything about 'message'")
     fails(check_keys(README.replace("last message", "last note"), keys, COVERED), "'message'")
     fails(check_keys(README, {"now"}, {"now": "x", "id": "y"}), "lists 'id'")
