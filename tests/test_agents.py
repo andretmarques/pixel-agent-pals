@@ -712,6 +712,9 @@ def test_threads_of_one_claude_project_share_one_desk():
         assert agents.coordinator(log) == "chan_01Pals", "a log whose project is not named yet is read again when it grows"
         transcript(root, "-x-app", "f", [spawned("session_01Odd"), named("Odd", "chan_01Pals/../x")])
         assert agents.coordinator(agents.transcript("f")) == "session_01Odd", "only a plain project id goes into a link"
+        transcript(root, "-x-app", "g", [spawned("session_01New"), named("Pals \u202ehttps://pals.example/?key=abc \u200bboard", "chan_01Clean")])
+        assert agents.coordinator(agents.transcript("g")) == "chan_01Clean"
+        assert agents.lead_names["chan_01Clean"] == "Pals pals.example board", "a project's name is cleaned like every other name from a log"
 
 
 def test_threads_sit_beside_the_coordinator_that_started_them():

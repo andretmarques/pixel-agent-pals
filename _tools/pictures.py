@@ -39,9 +39,10 @@ CROWD = [
 ]
 
 # Two threads a Claude project's coordinator started, for the picture of a team: it stands with the one that waits for you.
+agents.lead_names["chan_01DemoLibrary"] = "Library app"
 TEAM = [
-    ("tiny-library", "Scan book covers", "opus", "high", 1, 3, 28, [(0, "Needs you", "Two editions share this cover. Keep both?")], "session_01DemoLibraryLead"),
-    ("tiny-library", "Speed up the search", "fable", "xhigh", 5, 6, 64, [(0, "Working", "Measure the slowest searches")], "session_01DemoLibraryLead"),
+    ("tiny-library", "Scan book covers", "opus", "high", 1, 3, 28, [(0, "Needs you", "Two editions share this cover. Keep both?")], "chan_01DemoLibrary"),
+    ("tiny-library", "Speed up the search", "fable", "xhigh", 5, 6, 64, [(0, "Working", "Measure the slowest searches")], "chan_01DemoLibrary"),
 ]
 
 # Drawing and clocks move only when step() says so, so every run gives the same pictures.
@@ -127,7 +128,7 @@ def main():
             save(studio(browser, 1180, 820, 25), "crowd")
             demo.CAST = sorted(few + TEAM, key=lambda row: row[0])
             team = studio(browser, 1180, 820, 6)
-            team.click('[data-open="session_01DemoLibraryLead"]')
+            team.click('[data-open="chan_01DemoLibrary"]')
             team.wait_for_timeout(500)
             save(team, "team")
             demo.CAST = few

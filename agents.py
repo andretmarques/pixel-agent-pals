@@ -626,7 +626,7 @@ def _project_of(rec):
         text = part.get("text") if isinstance(part, dict) else part
         found = PROJECT.search(text) if isinstance(text, str) else None
         if found:
-            return found[1].strip(), found[2]
+            return _fit(LOCATIONS.sub(_location, INVISIBLE.sub("", found[1]))), found[2]
     return None
 
 
