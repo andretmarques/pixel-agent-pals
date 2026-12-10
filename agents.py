@@ -25,7 +25,7 @@ MOVE = 5  # calls in another project before an agent leaves the project it start
 NAME = 60  # longest made-up name
 WAIT_SECONDS = 12 * 3600  # a background command older than this no longer counts: its notice that it finished may have been lost
 LEAD = "Project coordinator"
-LEAD_SECONDS = 2 * 3600  # a coordinator's desk stays this long after its last thread on this computer changed
+LEAD_SECONDS = 2 * 3600  # a coordinator's board stays this long after its last thread on this computer changed
 UNPLACED = ("No project", "Home folder")  # a Claude project's coordinator runs in the cloud: only the threads it started run here
 ACTIVE_SECONDS = 120  # shortcut: a subagent counts as running if it wrote in the last 2 minutes, because many never record that they finished
 PLAN = DATA / "plan.json"  # written by `pixel-agent-pals statusline`, which Claude Code runs only if the person set it up
@@ -689,7 +689,8 @@ def with_leads(rooms, known=None):
             if a.get("lead"):
                 teams.setdefault(a["lead"], {}).setdefault(where, []).append(a)
     for lead in known.keys() - teams.keys():
-        teams[lead] = {known[lead]["room"] or UNPLACED[0]: []}
+        if known[lead]["room"]:  # with no thread here and no project known, a desk would only join unrelated sessions in "No project"
+            teams[lead] = {known[lead]["room"]: []}
     for lead, by_room in teams.items():
         where = max(by_room, key=lambda r: len(by_room[r]))  # the first by name of those with the most
         team = sorted((a for people in by_room.values() for a in people), key=lambda a: a["name"].lower())
