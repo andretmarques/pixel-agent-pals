@@ -2,7 +2,7 @@
 
 Claude Code's files under ~/.claude are undocumented, so every read tolerates missing or half-written data.
 """
-import calendar, collections, html, itertools, json, math, mmap, os, re, shutil, subprocess, threading, time
+import calendar, collections, html, itertools, json, mmap, os, re, shutil, subprocess, sys, threading, time
 from pathlib import Path
 
 HOME = Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude")
@@ -941,8 +941,8 @@ def record(history, before, after, now):
                 f.write(json.dumps(line) + "\n")
 
 
-def _number(x):
-    return isinstance(x, (int, float)) and not isinstance(x, bool) and math.isfinite(x)
+def _number(x):  # a float can hold it: NaN, infinities and ints too large for a float are not numbers here
+    return isinstance(x, (int, float)) and not isinstance(x, bool) and abs(x) <= sys.float_info.max
 
 
 def _history_lines(history):

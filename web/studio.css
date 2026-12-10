@@ -55,6 +55,8 @@ canvas { display: block; image-rendering: pixelated; }
 .helper { padding: 2px var(--s2); background: var(--paper); box-shadow: inset 0 0 0 2px var(--paper-edge); color: var(--ink-soft); font-size: var(--text-tight); overflow: hidden; }
 .helper b { display: block; color: var(--ink); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .helper .line { justify-content: flex-start; font-size: var(--text-tight); }
+.helper.slim .effort svg { display: none; }
+.helper.stack .line { flex-wrap: wrap; row-gap: 0; }
 .more { transform: translate(-100%, -100%); padding: 2px 6px; background: var(--wood); color: var(--sign-text); font-size: var(--text-tight); font-weight: 700; white-space: nowrap; }
 
 .call { display: flex; flex-direction: column; justify-content: center; padding: var(--s1) var(--s3) var(--s1) var(--s4); background: var(--alert); color: var(--alert-ink); font-size: var(--text-name); line-height: 1.2;
