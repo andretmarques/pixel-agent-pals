@@ -635,7 +635,7 @@ def with_leads(rooms):
         team = sorted((a for people in by_room.values() for a in people), key=lambda a: a["name"].lower())
         busy = [a for a in team if a["state"] != "Idle"]  # it waits while any of its threads works or asks
         rooms[where].append({"id": lead, "name": LEAD, "family": "unknown", "model": "In the cloud", "effort": None,
-                             "state": "Waiting" if busy else "Idle", "activity": f"Waiting on {len(busy)} thread{'' if len(busy) == 1 else 's'}" if busy else "",
+                             "state": "Waiting" if busy else "Idle", "activity": f"Waiting on {plural(len(busy), 'thread')}" if busy else "",
                              "done": False, "context": None, "trouble": False, "pulls": [],
                              "progress": None, "since": None, "link": f"https://claude.ai/code/{lead}", "subagents": [],
                              "lead": None, "team": [a["id"] for a in team]})
