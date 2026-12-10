@@ -904,6 +904,19 @@ def test_a_name_lookup_does_not_wait_for_a_first_read():
             assert not worker.is_alive() and done == ["alpha"], "a name lookup does not wait for a log read"
 
 
+def test_a_log_nobody_has_changed_for_a_day_is_forgotten():
+    with tempfile.TemporaryDirectory() as tmp:
+        root = use_root(tmp)
+        transcript(root, "-x-app", "old", [call("Bash", "b1", command="x")])
+        log = root / "projects" / "-x-app" / "old.jsonl"
+        agents.follow(log)
+        assert log in agents._followed
+        os.utime(log, (time.time() - agents.KEEP_SECONDS - 60,) * 2)
+        agents.listing = lambda: []
+        agents.snapshot()
+        assert log not in agents._followed
+
+
 def test_a_notice_the_agent_quotes_does_not_finish_a_command():
     with tempfile.TemporaryDirectory() as tmp:
         root = use_root(tmp)
