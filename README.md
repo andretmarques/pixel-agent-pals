@@ -30,7 +30,7 @@ An agent with a question stops working until you notice. Here it walks to the fr
 
 ### Keep track of several projects at once
 
-Every desk shows the agent's name, model, effort, status, time on the task and how far through its task list it is. The speech bubble says what it's doing right now. Six projects with twelve agents fit on one screen the size of an iPad.
+Every desk shows the agent's name, model, effort, status, time on the task and how far through its task list it is. The speech bubble says what it's doing right now. Six projects with twelve agents fit on one screen the size of an iPad. An agent sits in the room of the project its last tool calls touched, which may not be the folder it started in. An agent that Claude Code named after a folder is named after its first request.
 
 ![Six rooms with twelve agents, two of them waiting at the front desk](docs/crowd.png)
 
