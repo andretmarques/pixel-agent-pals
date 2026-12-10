@@ -1,12 +1,12 @@
 import * as art from './art.js';
 
-const REFRESH = 10000, FPS = 12, WALK = 46, WAVE = 1.6, DARK = 0.8, VISIT = 6;   // seconds: the goodbye wave, the lights going out, a coordinator's stop at a desk
+const REFRESH = 10000, FPS = 12, WALK = 46, WAVE = 1.6, DARK = 0.8, VISIT = 6, STROLL = 4;   // seconds: the goodbye wave, the lights going out, a coordinator's stop at a desk, and its pause between steps at its board
 const LOBBY = 52, HIGH_WALL = 100;      // art pixels
 const PLATE = 6.5, BOARD = 19.5, SOUND = 5.5, CALL = 8;   // rem: name plate height, whiteboard with its button, button alone, narrowest question
 // Roomy first. When a screen such as a tablet can't hold every room, desks narrow and walls drop until it does,
 // so the rooms never scroll away from the front desk: [narrowest desk in rem, lowest wall in art pixels, pixel sizes, air under each row].
 const FITS = [[11.75, 66, [5, 4, 3], 20], [10.5, 56, [4, 3], 8], [10.5, 46, [3, 2], 6]];
-const HELPER = { big: 34, mini: 17 }, BESIDE = 24;   // floor each helper needs, and room for a coordinator beside a thread in line, in art pixels
+const HELPER = { big: 34, mini: 17 }, BESIDE = 24, PACE = 12;   // floor each helper needs, room for a coordinator beside a thread in line, and how far it paces at its board, in art pixels
 const EFFORTS = { low: 'Low', medium: 'Medium', high: 'High', xhigh: 'Extra high', max: 'Max' };
 
 const $ = (selector) => document.querySelector(selector);
@@ -288,10 +288,11 @@ function cast() {
     if (a.leaving && before) return leave(before, z, seat);
     if (before?.leaving) { Object.assign(before, { leaving: false, wave: 0, key: null }); fades.delete(z.project); }   // it started again: walk back to the seat
     const away = a.team && visitSpot(a, line, spots);
-    const spot = away ? { x: away.x, y: away.y } : k >= 0 ? { x: spots[k].x, y: spots[k].y } : { x: seat.x, y: seat.y + 4 };
+    const spot = away ? { x: away.x, y: away.y } : k >= 0 ? { x: spots[k].x, y: spots[k].y } : { x: seat.x + (a.team ? before?.stroll ?? 0 : 0), y: seat.y + 4 };
     const kind = away ? `visit:${visits.get(a.id).id}` : k >= 0 ? 'call' : 'seat';
     const actor = place(a.id, away ? away.zone : k >= 0 ? 'lobby' : z.project, spot, kind);
     actor.visit = away ? visits.get(a.id).kind : null;
+    if (a.team) actor.pace ??= STROLL;
     if (!before) arrive(actor, actor.zone, spot);
     a.subagents.slice(0, z.places[i]).forEach((h, n) => {
       const id = `${a.id}/${h.id}`, spot = helperSpot(z, i, n), fresh = !actors.has(id) && seen && !still.matches;
@@ -333,6 +334,7 @@ function advance(dt) {
       else { actor.x += (dx / d) * left; actor.y += (dy / d) * left; left = 0; }
     }
     if (actor.leaving && !actor.path.length) { if (actor.helper) actors.delete(id); else changed = goneNow(id, dt) || changed; }
+    if (actor.pace !== undefined && !actor.visit && !actor.leaving && !actor.path.length && (actor.pace -= dt) <= 0) stroll(id, actor);
     const visit = actor.visit && !actor.path.length && visits.get(id);
     if (visit?.left !== undefined && (visit.left -= dt) <= 0) { visits.delete(id); back = true; }   // its stay is over: back to its desk
   }
@@ -406,7 +408,7 @@ function labels() {
     return call;
   }), more ? put(el('span', 'more', `+${more} waiting at their desks`), lobby, lobby.w - board - 8, 9) : '');
   else {
-    const staying = everyone().filter((a) => !a.leaving && !a.team);   // someone on the way out is already gone from the front desk, and a coordinator's desk is no agent
+    const staying = everyone().filter((a) => !a.leaving && !a.team);   // someone on the way out is already gone from the front desk, and a coordinator is no agent
     const tally = (state) => staying.filter((a) => a.state === state).length, helpers = staying.reduce((n, a) => n + a.subagents.length, 0);
     const done = staying.filter((a) => a.done).length;
     const words = [`${tally('Working')} working`, tally('Waiting') ? `${tally('Waiting')} waiting` : '', done ? `${done} done` : '', tally('Idle') - done || !done ? `${tally('Idle') - done} idle` : '', helpers ? plural(helpers, 'helper') : ''].filter(Boolean).join(', ');
@@ -477,6 +479,12 @@ function drawRoom(z, t, flip, evening, lights) {
   }
   z.agents.forEach((a, i) => {
     const s = z.seats[i], actor = actors.get(a.id), seated = !a.leaving && !actor.visit && actor.zone === z.project && !actor.path.length, busy = seated && a.state === 'Working';
+    if (a.team) {   // a coordinator has no desk: it stands behind its board, which carries the name plate
+      if (seated) { art.drawMascot(ctx, actor.x, s.y + 3, a.family, 'stand', 0, (t + i * 1.7) % 4.3 < 0.15); art.clipboard(ctx, actor.x - 17, s.y - 14); }
+      else if (atDesk(actor)) art.drawMascot(ctx, s.x, s.y + 3, a.family, 'wave', flip(3));
+      art.board(ctx, s.x - z.deskW / 2, s.y + 4, z.deskW, plan.front);
+      return;
+    }
     const laptop = !(a.leaving && actor.wave <= 0);   // it takes the laptop when it starts walking
     art.chair(ctx, s.x, s.y + 2);
     const asleep = a.state === 'Idle' && !a.done;
@@ -515,6 +523,16 @@ function drawRoom(z, t, flip, evening, lights) {
 }
 
 const atDesk = (actor) => actor.leaving && actor.stay && actor.wave > 0;
+
+/** Between visits a coordinator paces from one side of its board to the other while its threads work. */
+function stroll(id, actor) {
+  actor.pace = STROLL;
+  const z = plan.zones.find((r) => r.project === actor.zone), i = z?.agents.findIndex((a) => a.id === id) ?? -1;
+  if (i < 0 || z.agents[i].state !== 'Waiting' || still.matches) return;
+  const reach = Math.max(0, Math.min(PACE, z.deskW / 2 - 8));
+  actor.stroll = actor.stroll > 0 ? -reach : reach;
+  actor.path = [{ zone: z.project, x: z.seats[i].x + actor.stroll, y: actor.y }];
+}
 
 /** A coordinator on a visit: it holds up a ticket for a new thread, and its clipboard otherwise. */
 function visitor(actor, family) {
@@ -732,7 +750,7 @@ function fillLead(a, note) {
   }
   const team = a.team.map((id) => everyone().find((x) => x.id === id && !x.leaving) ?? data.home.find((x) => x.id === id)).filter(Boolean);
   if (team.length) parts.push(el('section', '', el('h3', '', 'Its threads'), el('ul', '', ...team.map((t) => pick(t, `${data.home.includes(t) ? 'Gone home' : t.state} · ${projectOf(t.id) ?? ''}`)))));
-  else if (a.since) parts.push(el('p', 'note', `None of its threads runs on this computer now. The last one was here ${lastHere(a)}. Its desk stays for 2 hours after that.`));
+  else if (a.since) parts.push(el('p', 'note', `None of its threads runs on this computer now. The last one was here ${lastHere(a)}. Its board stays for 2 hours after that.`));
   frame(...parts);
 }
 
