@@ -1010,6 +1010,48 @@ def test_repository_and_project_see_through_worktrees():
             assert agents.project("/Volumes/Disk") == "No project" and agents.project("/Volumes/Disk/app") == "app"
 
 
+def test_clones_of_one_repository_share_a_room():
+    with tempfile.TemporaryDirectory() as tmp:
+        use_root(tmp)
+        def clone(where, url):
+            d = make_repo(Path(tmp) / where, "pals")
+            (d / ".git" / "config").write_text(f'[core]\n\tbare = false\n[remote "origin"]\n\turl = {url}\n\tfetch = +refs/heads/*\n')
+            return d
+        first = clone("work", "https://github.com/Acme/pals.git")
+        assert agents.repository(first) == "pals"
+        temp = [clone("tmp.a", "git@github.com:acme/pals.git"), clone("tmp.b", "ssh://git@github.com:22/acme/pals"), clone("tmp.c", "https://u:p@github.com/acme/pals/")]
+        assert [agents.repository(d) for d in temp] == ["pals"] * 3, "https, ssh and a password make no second room"
+        other = clone("fork", "https://github.com/someone/pals.git")
+        plain = make_repo(Path(tmp) / "loose", "pals")
+        assert (agents.repository(other), agents.repository(plain)) == ("fork/pals", "loose/pals"), "another repository keeps its own room"
+        assert [agents.origin(d / ".git") for d in (first, plain)] == ["github.com/acme/pals", None]
+
+
+def test_a_coordinator_outlives_its_short_threads():
+    with tempfile.TemporaryDirectory() as tmp:
+        root = use_root(tmp)
+        agents._rooms.clear()
+        app = make_repo(Path(tmp) / "code", "pals")
+        old_thread = [spawned("session_01Proj"), call("Edit", "e1", file_path=str(app / "board.py")), *(call("Read", f"r{i}", file_path=str(app / f"f{i}.py")) for i in range(6))]
+        transcript(root, "-disk", "ended", old_thread)
+        transcript(root, "-disk", "live", [spawned("session_01Proj"), text("checking")])
+        transcript(root, "-disk", "gone", [spawned("session_01Gone")])
+        transcript(root, "-disk", "mine", [user("hi")])
+        os.utime(root / "projects" / "-disk" / "gone.jsonl", (time.time() - agents.LEAD_SECONDS - 60,) * 2)
+        with mock.patch("os.path.ismount", lambda p: p == "/Volumes/Disk"):
+            agents.listing = lambda: [{"sessionId": "mine", "cwd": "/Volumes/Disk", "name": "Mine", "status": "busy", "pid": 1}]
+            s = agents.snapshot()
+            rooms = {r["project"]: [(a["name"], a["team"]) for a in r["agents"]] for r in s["rooms"]}
+            assert rooms == {"No project": [("Mine", None)], "pals": [(agents.LEAD, [])]}, rooms
+            lead = s["rooms"][1]["agents"][0]
+            assert lead["id"] == "session_01Proj" and abs(lead["since"] - time.time()) < 5, "its desk says when its last thread was here"
+            agents.listing = lambda: [{"sessionId": "live", "cwd": "/Volumes/Disk", "name": "Live", "status": "busy", "pid": 2}]
+            s = agents.snapshot()
+            rooms = {r["project"]: [(a["name"], a["team"]) for a in r["agents"]] for r in s["rooms"]}
+            assert rooms == {"pals": [(agents.LEAD, ["live"]), ("Live", None)]}, ("a thread that names no project sits in its coordinator's room", rooms)
+        assert "desk stays for 2 hours" in (Path(__file__).resolve().parents[1] / "web/studio.js").read_text() and agents.LEAD_SECONDS == 7200
+
+
 def seen(tmp, cwd, picks):
     """recent_projects of a session started in `cwd`; each pick is a folder, or a tuple of folders one call names. Oldest first."""
     log = Path(tmp) / "t.jsonl"

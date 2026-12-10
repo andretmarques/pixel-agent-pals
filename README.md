@@ -30,7 +30,7 @@ An agent with a question stops working until you notice. Here it walks to the fr
 
 ### Keep track of several projects at once
 
-Every desk shows the agent's name, model, effort, status, time on the task and how far through its task list it is. The speech bubble says what it's doing right now. Six projects with twelve agents fit on one screen the size of an iPad. An agent sits in the room of the project its last tool calls touched, which may not be the folder it started in. An agent keeps the name you gave it. Without one it gets the title Claude Code wrote for the session, or its first request until a title arrives. Links in those show only the site's name. When two projects share a folder name, the second one to appear shows the folder above it too. Each room picks its wall color, curtains, posters and shelf from the project's name, so you can tell rooms apart at a glance.
+Every desk shows the agent's name, model, effort, status, time on the task and how far through its task list it is. The speech bubble says what it's doing right now. Six projects with twelve agents fit on one screen the size of an iPad. An agent sits in the room of the project its last tool calls touched, which may not be the folder it started in. An agent keeps the name you gave it. Without one it gets the title Claude Code wrote for the session, or its first request until a title arrives. Links in those show only the site's name. When two projects share a folder name, the second one to appear shows the folder above it too. Clones of the same repository, such as a temporary one, share a room. Each room picks its wall color, curtains, posters and shelf from the project's name, so you can tell rooms apart at a glance.
 
 The desks tell you how it's going without reading a word:
 
@@ -39,7 +39,7 @@ The desks tell you how it's going without reading a word:
 - A trophy stands on the desk of an agent that opened a pull request, and a second cup joins it for more. Tap the agent to open them.
 - Smoke rises from the laptop when the last test or build command it ran failed, and stops once one passes.
 
-A Claude project's coordinator runs in the cloud and starts threads, some of which run on your computer. Those threads sit together, right after a desk for the coordinator that started them, in the room where most of them work. Tap the coordinator to list its threads and open it in Claude. Its desk takes a place in the room, so a screen with many coordinators may need to scroll.
+A Claude project's coordinator runs in the cloud and starts threads, some of which run on your computer. Those threads sit together, right after a desk for the coordinator that started them, in the room where most of them work. A thread often runs for only a minute or two, so the coordinator's desk stays for 2 hours after its last thread on your computer, and says when that was. A thread that works in no project, such as one started at the top of a disk, sits in the room of the coordinator's last thread that did. Work the coordinator does in the cloud leaves nothing on your computer, so the board can't show it. Tap the coordinator to list its threads and open it in Claude. Its desk takes a place in the room, so a screen with many coordinators may need to scroll.
 
 ![Six rooms with twelve agents, two of them waiting at the front desk](docs/crowd.png)
 

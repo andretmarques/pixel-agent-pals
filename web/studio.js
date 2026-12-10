@@ -292,7 +292,7 @@ function plateFor(a) {
   if (!nodes.has(a.id)) { const b = el('button', 'plate'); b.type = 'button'; b.dataset.open = a.id; nodes.set(a.id, b); }
   const node = nodes.get(a.id);
   node.className = `plate ${stateClass(a)}`;
-  if (a.team) node.replaceChildren(el('span', 'name', a.name), el('span', 'line', el('span', '', a.model)), el('span', 'line', stateLine(a), el('span', '', plural(a.team.length, 'thread'))));
+  if (a.team) node.replaceChildren(el('span', 'name', a.name), el('span', 'line', el('span', '', a.model)), el('span', 'line', el('span', 'state', a.team.length ? a.state : 'Last here'), el('span', '', a.team.length ? plural(a.team.length, 'thread') : lastHere(a))));
   else node.replaceChildren(el('span', 'name', a.name), el('span', 'line', modelMark(a), effortMark(a.effort)), el('span', 'line', stateLine(a), stepsMark(a.progress)));
   return node;
 }
@@ -627,6 +627,9 @@ function pick(a, sub) {
   return el('li', '', row);
 }
 
+/** How many threads a coordinator has here, or when its last one was. */
+const lastHere = (a) => ago(a.since) === 'just now' ? 'just now' : `${ago(a.since)} ago`;
+
 /** A Claude project's coordinator: where it runs, and the threads it started on this computer. */
 function fillLead(a, note) {
   const portrait = art.mascot(a.family, 'stand'), face = document.createElement('canvas');
@@ -641,6 +644,7 @@ function fillLead(a, note) {
   }
   const team = a.team.map((id) => everyone().find((x) => x.id === id && !x.leaving) ?? data.home.find((x) => x.id === id)).filter(Boolean);
   if (team.length) parts.push(el('section', '', el('h3', '', 'Its threads'), el('ul', '', ...team.map((t) => pick(t, `${data.home.includes(t) ? 'Gone home' : t.state} · ${projectOf(t.id) ?? ''}`)))));
+  else if (a.since) parts.push(el('p', 'note', `None of its threads runs on this computer now. The last one was here ${lastHere(a)}. Its desk stays for 2 hours after that.`));
   frame(...parts);
 }
 
