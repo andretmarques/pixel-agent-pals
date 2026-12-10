@@ -59,7 +59,7 @@ def repository(folder):
         for d in (folder, *folder.parents):
             git = d / ".git"
             if git.is_dir() or git.is_file():
-                tree = git.is_file() and re.search(r"^gitdir: (.*)/\.git/worktrees/", git.read_text(), re.M)
+                tree = git.is_file() and re.search(r"^gitdir: (.*?)(?:/\.git|\.git)/worktrees/", git.read_text(), re.M)
                 name = Path(tree[1]).name if tree else d.name
                 return None if not name or name.startswith(".") else name
     except (OSError, ValueError):
@@ -185,9 +185,11 @@ def recent_projects(path):
         for use in reversed(_uses(rec)):
             seen += 1
             paths = re.findall(PATH, json.dumps(use.get("input"), ensure_ascii=False))
+            start = rec.get("cwd") if isinstance(rec.get("cwd"), str) else ""
             for p in paths:
-                if p not in memo:
-                    memo[p] = repository(p)
+                if p not in memo:  # a folder inside the start folder that is no repository still belongs to the start folder
+                    own = project(start) if start and (p + "/").startswith(start.rstrip("/") + "/") else None
+                    memo[p] = repository(p) or (own if own not in ("No project", "Home folder") else None)
             names = list(dict.fromkeys(filter(None, (memo[p] for p in paths))))
             found += names
             named += bool(names)
@@ -268,11 +270,27 @@ _rooms = {}  # session id -> [room, last seen]: the room an agent had stays whil
 def room(sid, cwd, projects):
     """The project most of the newest calls touched; else the room it had, else the folder it started in."""
     top, n = collections.Counter(projects).most_common(1)[0] if projects else (None, 0)
-    if n * 2 > len(projects) and (n >= MOVE or repository(cwd) is None):
+    if n * 2 > len(projects) and (n >= MOVE or project(cwd) in ("No project", "Home folder")):
         _rooms[sid] = [top, 0]
     kept = _rooms.setdefault(sid, [project(cwd), 0])
     kept[1] = time.time()
     return kept[0]
+
+
+def _asked(said):
+    """What the person asked, from a user record's text: a command or shell line as typed, a relayed note, else the
+    text after Claude Code's own tagged blocks (reminders, command output, caveats). Empty when nothing is left."""
+    command = re.search(r"<command-name>(.*?)</command-name>(?:.*?<command-args>(.*?)</command-args>)?", said, re.S)
+    if command:
+        return " ".join(filter(None, (command[1].strip(), (command[2] or "").strip())))
+    found = re.search(r"<(bash-input|note)>(.*?)</\1>", said, re.S)
+    if found:
+        return html.unescape(found[2]).strip()
+    while True:
+        block = re.match(r"\s*<([\w-]+)[^>]*>.*?</\1>", said, re.S)
+        if not block:
+            return html.unescape(said).strip()
+        said = said[block.end():]
 
 
 _requests = {}  # path -> first request: it never changes once written
@@ -296,10 +314,8 @@ def first_request(path):
             continue
         if not isinstance(rec, dict) or rec.get("type") != "user" or rec.get("isSidechain") or _synthetic(rec):
             continue
-        said = "\n".join(i["text"] for i in _items(rec) if i.get("type") == "text" and isinstance(i.get("text"), str))
-        note = re.search(r"<note>(.*?)</note>", said, re.S)
-        said = html.unescape(note[1] if note else said).strip()
-        if not said or (said.startswith("<relay") and not note):
+        said = _asked("\n".join(i["text"] for i in _items(rec) if i.get("type") == "text" and isinstance(i.get("text"), str)))
+        if not said:
             continue
         said = re.split(r"(?<=[.!?])\s|\n", said, maxsplit=1)[0]
         if len(said) > NAME:

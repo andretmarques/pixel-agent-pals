@@ -835,6 +835,10 @@ def test_repository_seen_through_worktrees():
         (bad / ".git").rmdir()
         (bad / ".git").write_bytes(b"\xff\xfe\x00")
         (Path(tmp) / "plain").mkdir()
+        bare = Path(tmp) / "fix"
+        bare.mkdir()
+        (bare / ".git").write_text(f"gitdir: {tmp}/tool.git/worktrees/fix\n")
+        assert agents.repository(bare) == "tool", "a worktree of a bare repository"
         gone = Path(tmp) / "gone" / "deeper"
         assert [agents.repository(p) for p in (main, main / "src", main / "src" / "missing.py", tree, tree / "x" / "y", sub)] == \
             ["alpha", "alpha", "alpha", "alpha", "alpha", "outer-sub"]
@@ -864,22 +868,28 @@ def room_after(tmp, cwd, picks, sid="s"):
     """The room of a session started in `cwd` whose newest calls touched `picks` (folders, oldest first)."""
     agents._rooms.clear()
     log = Path(tmp) / "t.jsonl"
-    log.write_text("".join(json.dumps(call("Read", str(i), file_path=f"{p}/f")) + "\n" for i, p in enumerate(picks)))
+    log.write_text("".join(json.dumps({**call("Read", str(i), file_path=f"{p}/f"), "cwd": str(cwd)}) + "\n" for i, p in enumerate(picks)))
     return agents.room(sid, str(cwd), agents.recent_projects(log))
 
 
 def test_the_room_is_the_project_most_calls_touched():
     with tempfile.TemporaryDirectory() as tmp:
         a, b, c = make_repo(tmp, "alpha"), make_repo(tmp, "beta"), make_repo(tmp, "gamma")
-        outside = Path(tmp) / "plain"
-        outside.mkdir()
+        outside = Path(tmp) / "scratch-workspaces" / "9"
+        outside.mkdir(parents=True)
+        plain = Path(tmp) / "plain"
+        plain.mkdir()
         assert room_after(tmp, a, [a] * 9 + [b] * 11) == "beta", "11 of 20 moves it"
         assert room_after(tmp, a, [a] * 10 + [b] * 10) == "alpha", "10 of 20 is not more than half"
         assert room_after(tmp, a, [a] * 16 + [b] * 4) == "alpha", "four calls elsewhere do not move it"
         assert room_after(tmp, a, [a] * 5 + [b] * 5 + [c] * 2) == "alpha", "no project with more than half: the start folder"
         assert room_after(tmp, a, [b] * 5 + [a] * 2) == "beta", "five calls do"
         assert room_after(tmp, outside, [b]) == "beta", "one call is enough from outside any project"
-        assert room_after(tmp, outside, []) == "plain", "no calls: what it is today"
+        assert room_after(tmp, outside, []) == "No project", "no calls: what it is today"
+        assert room_after(tmp, plain, [plain] * 15 + [b] * 5) == "plain", "a project folder without git stays"
+        assert room_after(tmp, plain, [plain] * 6 + [b] * 14) == "beta", "and moves with enough calls elsewhere"
+        assert room_after(tmp, plain, [b]) == "plain", "one call elsewhere does not move it"
+        assert room_after(tmp, outside, [outside] * 3) == "No project", "its own folder counts for nothing"
         agents._rooms["s"] = ["gamma", time.time()]
         assert agents.room("s", str(a), [a.name] * 3 + [b.name] * 3) == "gamma", "no majority: the room it had"
         assert agents.room("s", str(a), [b.name] * 6) == "beta"
@@ -947,6 +957,16 @@ def test_a_made_up_name_becomes_the_first_request():
         assert first_name(tmp, [tool_only, {**user("hello?"), "isSidechain": True}, user(relay)], sid="n2") == "Fix the login page."
         cut = first_name(tmp, [user(long)], sid="n3")
         assert cut == "Please tidy every single one of the long and winding…" and len(cut) <= 60, cut
+        tagged = [("/init", "<command-message>init is analyzing</command-message>\n<command-name>/init</command-name>\n<command-args></command-args>"),
+                  ("/review the login page", "<command-message>review</command-message><command-name>/review</command-name><command-args>the login page</command-args>"),
+                  ("ls -la", "<bash-input>ls -la</bash-input>"),
+                  ("Real words.", "<local-command-caveat>Caveat: ignore.</local-command-caveat>"),
+                  ("Real words.", "<local-command-stdout>output</local-command-stdout>"),
+                  ("Real words.", "<system-reminder>\nremember\n</system-reminder>"),
+                  ("Fix the page.", "<ide_opened_file>a file</ide_opened_file>\nFix the page. Now.")]
+        for i, (want, raw) in enumerate(tagged):
+            first = [user(raw), user("Real words.")] if want == "Real words." else [user(raw)]
+            assert first_name(tmp, first, sid=f"t{i}") == want, (raw, want)
         assert first_name(tmp, [text("only the assistant")], sid="n4") == "Unnamed agent"
         assert first_name(tmp, None, sid="n5") == "Unnamed agent", "no transcript"
         assert first_name(tmp, [user("Keep my name")], source="user", sid="n6") == "app-0b"
