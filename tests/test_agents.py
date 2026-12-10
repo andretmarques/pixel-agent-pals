@@ -939,6 +939,38 @@ def test_a_log_is_followed_line_by_line():
             assert b"".join(agents._pieces(log, kept)) == b"half-end\n"
 
 
+def test_a_line_up_to_the_limit_is_read_whole_and_once():
+    import io
+
+    class Counting(io.BufferedReader):
+        def read(self, *a):
+            data = super().read(*a)
+            amounts.append(len(data))
+            return data
+
+        def readline(self, *a):
+            data = super().readline(*a)
+            amounts.append(len(data))
+            return data
+
+    with tempfile.TemporaryDirectory() as tmp, mock.patch.object(agents, "PIECE", 64), mock.patch.object(agents, "LINE_LIMIT", 200), \
+            mock.patch.object(agents, "open", lambda path, mode: Counting(io.FileIO(path)), create=True):
+        log, amounts = Path(tmp) / "f.jsonl", []
+
+        def pieces(data, *limit):
+            log.write_bytes(data)
+            amounts.clear()
+            return list(agents._pieces(log, [0], *limit))
+        longest = b"x" * 199 + b"\n"
+        assert pieces(longest) == [longest], "a line of exactly the limit is read"
+        assert sum(amounts) == 200, f"its bytes are read once, not {sum(amounts)}"
+        assert b"".join(pieces(b"x" * 200 + b"\nnext\n")).endswith(b"\nnext\n"), "the lines after a longer one are read"
+        assert longest not in pieces(b"x" + longest), "a line over the limit is not"
+        assert pieces(longest[:-1]) == [], "a line without its end waits"
+        assert pieces(longest, 10) == [longest], "a line that is begun is finished, even with little of the limit left"
+        assert pieces(longest + b"next\n", 10) == [longest], "and nothing is read after it"
+
+
 def test_demo_matches_the_real_shape():
     with tempfile.TemporaryDirectory() as tmp:
         root = use_root(tmp)

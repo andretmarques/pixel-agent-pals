@@ -212,52 +212,28 @@ def _scan(path, want):
         return
 
 
-def _line_end(f, start, longest):
-    """Offset just past the first newline from `start`: -1 when the file ends first, None when there is none within `longest` bytes."""
-    at = start
-    while at - start < longest:
-        f.seek(at)
-        block = f.read(min(PIECE, longest - (at - start)))
-        if not block:
-            return -1
-        found = block.find(b"\n")
-        if found >= 0:
-            return at + found + 1
-        at += len(block)
-    return None
-
-
-def _pieces(path, kept, limit=math.inf):
-    """Whole lines of a log from kept[0] on, in pieces of at most PIECE bytes, each ending at a newline. kept[0] moves past a piece
-    before it is yielded. A half-written last line waits for its end. At most `limit` bytes are read, but a line that is begun is finished."""
+def _pieces(path, kept, limit=float("inf")):
+    """Whole lines of a log from kept[0] on, in pieces of at most PIECE bytes or of one longer line, each ending at a newline.
+    kept[0] moves past a piece before it is yielded. A half-written last line waits for its end. At most `limit` bytes are read,
+    but a line that is begun is finished."""
     done = 0
     try:
         with open(path, "rb") as f:
             while done < limit:
-                want = int(min(PIECE, limit - done))
                 f.seek(kept[0])
+                want = min(PIECE, limit - done)
                 chunk = f.read(want)
-                done += len(chunk)
                 cut = chunk.rfind(b"\n") + 1
-                if cut:
-                    kept[0] += cut
+                if not cut and len(chunk) == want:
+                    chunk += f.readline(LINE_LIMIT - want)
+                    # shortcut: a line longer than LINE_LIMIT is not read, its rest is read as a broken line
+                    cut = len(chunk) if chunk.endswith(b"\n") or len(chunk) == LINE_LIMIT else 0
+                if not cut:
+                    return  # the end of the log, or a line still being written
+                done += len(chunk)
+                kept[0] += cut
+                if chunk.endswith(b"\n", 0, cut):
                     yield chunk[:cut]
-                elif len(chunk) < PIECE:
-                    return  # no newline yet: a line still being written, or the end of the log
-                else:
-                    end = _line_end(f, kept[0], LINE_LIMIT)
-                    if end == -1:
-                        return  # a half-written line longer than a piece waits for its end
-                    if end is None:
-                        # shortcut: a line longer than LINE_LIMIT is not read, its rest is read as a broken line
-                        kept[0] += LINE_LIMIT
-                        done += LINE_LIMIT
-                        continue
-                    f.seek(kept[0])
-                    whole = f.read(end - kept[0])
-                    done += len(whole)
-                    kept[0] = end
-                    yield whole
     except OSError:
         return
 
