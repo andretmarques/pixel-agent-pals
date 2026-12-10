@@ -965,6 +965,15 @@ def test_two_sessions_at_once_each_finish_cleanly():
         assert json.loads((Path(tmp) / "plan.json").read_text())["five_hour"]["used_percentage"] in (23.5, 30)
 
 
+def test_two_sessions_never_share_a_temporary_file():
+    with tempfile.TemporaryDirectory() as tmp, mock.patch.object(agents, "PLAN", Path(tmp) / "plan.json"), mock.patch("builtins.print"), \
+            mock.patch.object(sys, "stdin", mock.Mock(buffer=mock.Mock(read=lambda n: limits(23.5)))), mock.patch.object(Path, "replace"):  # both stop just before the replace
+        for session in (1111, 2222):
+            with mock.patch.object(os, "getpid", return_value=session):
+                pals.statusline([])
+        assert len(list(Path(tmp).iterdir())) == 2, list(Path(tmp).iterdir())
+
+
 def test_uninstall_removes_a_status_line_file_a_killed_run_left():
     with tempfile.TemporaryDirectory() as tmp, mock.patch.object(pals, "DATA", Path(tmp)), mock.patch.object(pals, "COMMAND", Path(tmp) / "no-command"), \
             mock.patch.object(pals, "stop") as stop, mock.patch("builtins.print"):
