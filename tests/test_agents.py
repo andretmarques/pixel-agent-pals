@@ -684,6 +684,43 @@ def test_a_coordinator_is_read_from_the_note_that_started_a_thread():
         assert agents.coordinator(log) == "session_01Later", "a log read before its first request is read again when it grows"
 
 
+def named(project, chan):
+    """The record that carries a thread's system prompt, naming its Claude project, as Claude Code saves it."""
+    prompt = f'## Where you are\n\nProject: "{project}" (id: `{chan}`)\nVisibility: private.'
+    return {"type": "attachment", "attachment": {"type": "system_prompt", "systemPrompt": ["You are Claude.", prompt]}}
+
+
+def test_threads_of_one_claude_project_share_one_desk():
+    """A project's threads can be started by several sessions: a coordinator, the one that replaced it, or a cloud thread working here."""
+    with tempfile.TemporaryDirectory() as tmp:
+        root = use_root(tmp)
+        transcript(root, "-x-app", "a", [spawned("session_01Old"), named("Pixel Pals", "chan_01Pals"), text("on it")])
+        transcript(root, "-x-app", "b", [spawned("session_01New"), text("hi"), named("Pixel Pals", "chan_01Pals")])  # named after the note
+        transcript(root, "-x-app", "c", [spawned("session_01Bare")])  # an older Claude Code: no project named, so its sender stands in
+        transcript(root, "-x-app", "d", [user("fix it"), named("Typed", "chan_01Typed")])  # a person's own session names no coordinator
+        transcript(root, "-x-app", "e", [{**spawned("session_01Side"), "isSidechain": True}, {**named("Side", "chan_01Side"), "isSidechain": True}, user("hi")])
+        found = {sid: agents.coordinator(agents.transcript(sid)) for sid in "abcde"}
+        assert found == {"a": "chan_01Pals", "b": "chan_01Pals", "c": "session_01Bare", "d": None, "e": None}, found
+        agents.listing = lambda: [{"sessionId": sid, "cwd": "/x/app", "name": name, "status": "busy"} for sid, name in (("a", "Alpha"), ("b", "Beta"), ("c", "Gamma"))]
+        s = agents.snapshot()
+        desks = [a for r in s["rooms"] for a in r["agents"] if a["team"] is not None]
+        assert [(d["id"], d["team"], d["model"]) for d in desks] == [("chan_01Pals", ["a", "b"], "Pixel Pals"), ("session_01Bare", ["c"], "In the cloud")], desks
+        assert desks[0]["link"] == "https://claude.ai/code/project/chan_01Pals" and desks[1]["link"] == "https://claude.ai/code/session_01Bare"
+        log = agents.transcript("c")
+        with log.open("a") as f:
+            f.write(compact(named("Pixel Pals", "chan_01Pals")) + "\n")
+        assert agents.coordinator(log) == "chan_01Pals", "a log whose project is not named yet is read again when it grows"
+        transcript(root, "-x-app", "f", [spawned("session_01Odd"), named("Odd", "chan_01Pals/../x")])
+        assert agents.coordinator(agents.transcript("f")) == "session_01Odd", "only a plain project id goes into a link"
+        transcript(root, "-x-app", "g", [spawned("session_01New"), named("Pals \u202ehttps://pals.example/?key=abc \u200bboard", "chan_01Clean")])
+        assert agents.coordinator(agents.transcript("g")) == "chan_01Clean"
+        assert agents.lead_names["chan_01Clean"] == "Pals pals.example board", "a project's name is cleaned like every other name from a log"
+        long = 'The "Best" app ' + "for every library in town " * 4
+        transcript(root, "-x-app", "h", [spawned("session_01New"), named(long, "chan_01Long")])
+        assert agents.coordinator(agents.transcript("h")) == "chan_01Long", "a name may hold quotes"
+        assert agents.lead_names["chan_01Long"] == long.strip(), "the name is kept whole for the coordinator's details"
+
+
 def test_threads_sit_beside_the_coordinator_that_started_them():
     with tempfile.TemporaryDirectory() as tmp:
         root = use_root(tmp)

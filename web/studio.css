@@ -76,6 +76,7 @@ canvas { display: block; image-rendering: pixelated; }
 .board .head { font-size: var(--text-name); line-height: 1.2; }
 .board .bar { padding: 0 var(--s1); background: linear-gradient(to right, var(--bar) var(--fill), transparent 0); }
 .board .to { overflow: hidden; text-overflow: ellipsis; }
+.cut { min-width: 0; overflow: hidden; text-overflow: ellipsis; }   /* a long project name on a coordinator's plate */
 .board .high { background: linear-gradient(to right, var(--bar-high) var(--fill), transparent 0); }
 .time { flex: none; white-space: nowrap; }
 .board:active { box-shadow: 0 0 0 4px var(--wood-light), 0 4px 0 4px var(--shade), inset 0 0 0 4px var(--wood-light); }
