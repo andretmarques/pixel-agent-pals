@@ -47,8 +47,9 @@ def project(cwd):
         return "Home folder"
     if os.path.ismount(cwd):  # a session a Claude project started at the top of a disk
         return "No project"
-    if repository(cwd):
-        return repository(cwd)
+    found = repository(cwd)
+    if found:
+        return found
     cwd = re.split(r"/\.claude/worktrees/|/task-workspaces/", cwd)[0]
     worktree = re.search(r"/([^/]+)-wt(/|$)", cwd)
     return worktree[1] if worktree else Path(cwd).name
