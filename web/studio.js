@@ -276,7 +276,8 @@ function plateFor(a) {
   if (!nodes.has(a.id)) { const b = el('button', 'plate'); b.type = 'button'; b.dataset.open = a.id; nodes.set(a.id, b); }
   const node = nodes.get(a.id);
   node.className = `plate ${stateClass(a)}`;
-  node.replaceChildren(el('span', 'name', a.name), el('span', 'line', modelMark(a), effortMark(a.effort)), el('span', 'line', stateLine(a), stepsMark(a.progress)));
+  if (a.team) node.replaceChildren(el('span', 'name', a.name), el('span', 'line', el('span', '', a.model)), el('span', 'line', stateLine(a), el('span', '', plural(a.team.length, 'thread'))));
+  else node.replaceChildren(el('span', 'name', a.name), el('span', 'line', modelMark(a), effortMark(a.effort)), el('span', 'line', stateLine(a), stepsMark(a.progress)));
   return node;
 }
 
@@ -506,6 +507,11 @@ async function showPanel(id) {
   }
   const again = panel.open && openId === id, known = everyone().find((a) => a.id === id) ?? data.home.find((a) => a.id === id);
   openId = id;
+  if (known?.team || (again && shown?.team)) {   // a coordinator runs in the cloud: the computer has no more to say about it
+    fillLead(known ?? shown, known ? '' : 'All the threads it started here have closed.');
+    if (!panel.open) panel.showModal();
+    return;
+  }
   if (!again) { shown = known; fillPanel(known); }
   if (!panel.open) panel.showModal();
   try {
@@ -542,6 +548,8 @@ function fillPanel(a, note) {
       open.href = a.link; open.target = '_blank'; open.rel = 'noopener';
       parts.push(open);
     } else if (!note) parts.push(el('p', 'note', 'Remote Control is off for this session, so it can only be opened on your computer.'));
+    const lead = a.lead && everyone().find((x) => x.id === a.lead);
+    if (lead) parts.push(el('section', '', el('h3', '', 'Started by'), el('ul', '', pick(lead, 'Runs in the cloud'))));
     if (a.subagents?.length) parts.push(el('section', '', el('h3', '', 'Helpers'), el('ul', '', ...a.subagents.map((h) => el('li', '', el('div', '', h.name), el('span', 'line', h.model, effortMark(h.effort)))))));
     if (a.message) {
       const said = a.message.replace(/\*\*|`|^#+ /gm, '');
@@ -549,6 +557,30 @@ function fillPanel(a, note) {
     }
     if (a.steps?.length) parts.push(el('section', '', el('h3', '', 'Recent steps'), el('ol', '', ...a.steps.map((step) => el('li', '', step)))));
   }
+  frame(...parts);
+}
+
+/** A row in the dialog that opens another agent's details. */
+function pick(a, sub) {
+  const row = el('button', 'pick', el('b', 'to', a.name), el('span', 'sub', sub));
+  row.type = 'button'; row.dataset.open = a.id;
+  return el('li', '', row);
+}
+
+/** A Claude project's coordinator: where it runs, and the threads it started on this computer. */
+function fillLead(a, note) {
+  const portrait = art.mascot(a.family, 'stand'), face = document.createElement('canvas');
+  face.width = portrait.width; face.height = portrait.height; face.getContext('2d').drawImage(portrait, 0, 0); face.setAttribute('aria-hidden', 'true');
+  const project = projectOf(a.id), parts = [el('div', 'who', face, el('div', '', heading(a.name), project ? el('p', '', project) : ''))];
+  if (note) parts.push(el('p', 'asking', note));
+  parts.push(el('p', 'note', 'It runs in the cloud, so this computer only sees the threads it started here.'));
+  if (a.link) {
+    const open = el('a', 'open', 'Open in Claude');
+    open.href = a.link; open.target = '_blank'; open.rel = 'noopener';
+    parts.push(open);
+  }
+  const team = a.team.map((id) => everyone().find((x) => x.id === id && !x.leaving) ?? data.home.find((x) => x.id === id)).filter(Boolean);
+  if (team.length) parts.push(el('section', '', el('h3', '', 'Its threads'), el('ul', '', ...team.map((t) => pick(t, `${data.home.includes(t) ? 'Gone home' : t.state} · ${projectOf(t.id) ?? ''}`)))));
   frame(...parts);
 }
 
@@ -620,8 +652,7 @@ function withLeavers(next) {
     let room = rooms.find((r) => r.project === old.project);
     if (!room) { rooms.push(room = { project: old.project, agents: [] }); rooms.sort((p, q) => (p.project.toLowerCase() < q.project.toLowerCase() ? -1 : 1)); }
     const ghost = a.leaving || !gone ? a : { ...a, leaving: true, state: home.has(a.id) ? 'Going home' : 'Leaving', activity: '', subagents: [], since: null, progress: null };
-    room.agents.push(ghost);
-    room.agents.sort((p, q) => (p.name.toLowerCase() < q.name.toLowerCase() ? -1 : 1));
+    room.agents.splice(Math.min(old.agents.indexOf(a), room.agents.length), 0, ghost);   // its old seat, so a team stays beside its coordinator
   }
   next.rooms = rooms;
   return next;
