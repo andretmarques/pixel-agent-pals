@@ -1,9 +1,9 @@
 import * as art from './art.js';
 
-const REFRESH = 10000, FPS = 12, WALK = 46, WAVE = 1.6, DARK = 0.8;   // seconds: the goodbye wave, the lights going out
+const REFRESH = 10000, FPS = 12, WALK = 46, WAVE = 1.6, DARK = 0.8, VISIT = 6;   // seconds: the goodbye wave, the lights going out, a coordinator's stop at a desk
 const LOBBY = 52, LOW_WALL = 66, HIGH_WALL = 100;      // art pixels
 const PLATE = 6.5, MIN_DESK = 11.75, BOARD = 19.5, SOUND = 5.5, CALL = 8;   // rem: name plate height, narrowest desk, whiteboard with its button, button alone, narrowest question
-const HELPER = { big: 34, mini: 17 };                  // floor each helper needs, in art pixels
+const HELPER = { big: 34, mini: 17 }, BESIDE = 24;   // floor each helper needs, and room for a coordinator beside a thread in line, in art pixels
 const EFFORTS = { low: 'Low', medium: 'Medium', high: 'High', xhigh: 'Extra high', max: 'Max' };
 
 const $ = (selector) => document.querySelector(selector);
@@ -17,6 +17,8 @@ const actors = new Map();   // agent or helper id -> { x, y, zone, path, spot, l
 const fades = new Map();    // project -> how dark the room has gone, 0 to 1, while its last agent leaves
 const missed = new Map();   // agent id -> refreshes in a row that did not list it
 const nodes = new Map();    // agent id -> its name plate, kept between refreshes so a tap or focus survives
+const visits = new Map();   // coordinator id -> { id: the thread it walks to, kind: ask | ticket | check, left: seconds still to stand there }
+let teamSeen = null;        // thread id -> its state at the last refresh, to see which thread just changed
 
 const hour = () => new Date().getHours();
 const isEvening = () => hour() >= 19 || hour() < 7;
@@ -189,10 +191,50 @@ function layout() {
 /* ---------- The line at the front desk ---------- */
 
 function callSpots() {
-  const { lobby, phone, board, from } = plan, line = queue().slice(0, plan.calls);
-  if (phone) return line.map((_, k) => ({ x: 20, y: 18 + plan.note + 36 * (k + 1), left: 38, width: lobby.w - 42 }));
+  const { lobby, phone, board, from } = plan, line = queue().slice(0, plan.calls), visited = new Set([...visits.values()].map((v) => v.id));
+  // A thread its coordinator stands with moves over, so the coordinator fits in front of it.
+  const room = (a, spot) => (visited.has(a.id) ? { ...spot, x: spot.x + BESIDE, left: spot.left + BESIDE, width: spot.width - BESIDE } : spot);
+  if (phone) return line.map((a, k) => room(a, { x: 20, y: 18 + plan.note + 36 * (k + 1), left: 38, width: lobby.w - 42 }));
   const slot = Math.min(150, (lobby.w - board - 8 - from) / Math.max(1, line.length));
-  return line.map((_, k) => ({ x: Math.round(from + slot * k + 17), y: lobby.h - 5, left: Math.round(from + slot * k + 36), width: Math.floor(slot - 40) }));
+  return line.map((a, k) => room(a, { x: Math.round(from + slot * k + 17), y: lobby.h - 5, left: Math.round(from + slot * k + 36), width: Math.floor(slot - 40) }));
+}
+
+/* ---------- Where a coordinator walks ---------- */
+
+/**
+ * A coordinator stands at the thread of its own that has waited longest for you, holding up a question mark.
+ * Otherwise it hands a ticket to a thread that just started, or looks in on one whose state just changed, and goes back to its desk.
+ */
+function direct() {
+  const here = new Map(everyone().filter((a) => !a.leaving).map((a) => [a.id, a]));
+  for (const lead of here.values()) {
+    if (!lead.team) continue;
+    const team = lead.team.map((id) => here.get(id)).filter(Boolean), asking = team.filter((t) => t.state === 'Needs you').sort((p, q) => (p.since ?? 0) - (q.since ?? 0))[0];
+    const fresh = teamSeen ? team.filter((t) => !teamSeen.has(t.id)) : [];
+    const changed = teamSeen ? team.filter((t) => teamSeen.has(t.id) && teamSeen.get(t.id) !== t.state) : [];
+    let visit = visits.get(lead.id);
+    if (visit && (!here.has(visit.id) || visit.kind === 'ask')) visit = null;   // an answered question ends the wait
+    if (asking) visit = { id: asking.id, kind: 'ask' };
+    else if (fresh.length) visit = { id: fresh.at(-1).id, kind: 'ticket', left: VISIT };
+    else if (changed.length) visit = { id: changed.at(-1).id, kind: 'check', left: VISIT };
+    if (visit) visits.set(lead.id, visit); else visits.delete(lead.id);
+  }
+  for (const id of visits.keys()) if (!here.get(id)?.team) visits.delete(id);
+  teamSeen = new Map([...here.values()].filter((a) => a.lead).map((a) => [a.id, a.state]));
+}
+
+/** Where a coordinator stands for its visit: beside the thread's chair, on the side toward the middle of the room, or just ahead of it in the line. */
+function visitSpot(lead, line, spots) {
+  const visit = visits.get(lead.id);
+  if (!visit) return null;
+  for (const z of plan.zones) {
+    const i = z.agents.findIndex((a) => a.id === visit.id), k = line.indexOf(z.agents[i]);
+    if (i < 0) continue;
+    if (k >= 0) return { zone: 'lobby', x: spots[k].x - BESIDE, y: spots[k].y };
+    const { x, y } = z.seats[i];
+    return { zone: z.project, x: x + (x < z.w / 2 ? BESIDE : -BESIDE), y: y + 1 };
+  }
+  return null;
 }
 
 /* ---------- Where everybody belongs, and how they get there ---------- */
@@ -238,8 +280,11 @@ function cast() {
     alive.add(a.id);
     if (a.leaving && before) return leave(before, z, seat);
     if (before?.leaving) { Object.assign(before, { leaving: false, wave: 0, key: null }); fades.delete(z.project); }   // it started again: walk back to the seat
-    const spot = k >= 0 ? { x: spots[k].x, y: spots[k].y } : { x: seat.x, y: seat.y + 4 }, kind = k >= 0 ? 'call' : 'seat';
-    const actor = place(a.id, k >= 0 ? 'lobby' : z.project, spot, kind);
+    const away = a.team && visitSpot(a, line, spots);
+    const spot = away ? { x: away.x, y: away.y } : k >= 0 ? { x: spots[k].x, y: spots[k].y } : { x: seat.x, y: seat.y + 4 };
+    const kind = away ? `visit:${visits.get(a.id).id}` : k >= 0 ? 'call' : 'seat';
+    const actor = place(a.id, away ? away.zone : k >= 0 ? 'lobby' : z.project, spot, kind);
+    actor.visit = away ? visits.get(a.id).kind : null;
     if (!before) arrive(actor, actor.zone, spot);
     a.subagents.slice(0, z.places[i]).forEach((h, n) => {
       const id = `${a.id}/${h.id}`, spot = helperSpot(z, i, n), fresh = !actors.has(id) && seen && !still.matches;
@@ -270,7 +315,7 @@ function goneNow(id, dt) {
 }
 
 function advance(dt) {
-  let changed = false;
+  let changed = false, back = false;
   for (const [id, actor] of actors) {
     if (still.matches && actor.leaving && !actor.helper) Object.assign(actor, { wave: 0, path: [] });   // Reduce Motion: no wave, no walk, no dark
     if (actor.wave > 0) { actor.wave -= dt; continue; }
@@ -281,8 +326,11 @@ function advance(dt) {
       else { actor.x += (dx / d) * left; actor.y += (dy / d) * left; left = 0; }
     }
     if (actor.leaving && !actor.path.length) { if (actor.helper) actors.delete(id); else changed = goneNow(id, dt) || changed; }
+    const visit = actor.visit && !actor.path.length && visits.get(id);
+    if (visit?.left !== undefined && (visit.left -= dt) <= 0) { visits.delete(id); back = true; }   // its stay is over: back to its desk
   }
   if (changed) render();
+  else if (back) { cast(); labels(); }
   for (const node of stage.querySelectorAll('[data-for]')) node.classList.toggle('walking', !!actors.get(node.dataset.for)?.path.length);
 }
 
@@ -306,7 +354,13 @@ function labels() {
     const list = el('ul');
     z.agents.forEach((a, i) => {
       const seat = z.seats[i], edge = seat.x - z.deskW / 2, item = el('li', '', put(plateFor(a), z, edge + 2, seat.y + 5, z.deskW - 4, plan.front));
-      if ((a.state === 'Working' || a.state === 'Waiting') && a.activity) {
+      const visit = visits.get(a.id), thread = visit && everyone().find((t) => t.id === visit.id), stand = thread && actors.get(a.id);
+      if (visit?.kind === 'ask' && stand?.visit) {   // the coordinator holds up a question mark beside the thread that waits for you
+        const where = stand.path.at(-1) ?? stand, zone = where.zone === 'lobby' ? plan.lobby : plan.zones.find((r) => r.project === where.zone);
+        const ask = put(el('p', stand.path.length ? 'bubble ask walking' : 'bubble ask', '?', el('span', 'hidden', ` ${thread.name} needs you`)), zone, where.x, where.y - art.height(a.family) - (low ? 8 : 10));
+        ask.dataset.for = a.id;
+        item.append(ask);
+      } else if ((a.state === 'Working' || a.state === 'Waiting') && a.activity && !stand?.visit) {
         const bubble = put(el('p', 'bubble', el('span', 'clip', a.activity)), z, seat.x, seat.y - art.height(a.family) - (low ? 2 : 4));
         bubble.style.maxWidth = `${z.slot * s - 12}px`;
         bubble.dataset.for = a.id;
@@ -334,7 +388,7 @@ function labels() {
     return call;
   }), more ? put(el('span', 'more', `+${more} waiting at their desks`), lobby, lobby.w - board - 8, 9) : '');
   else {
-    const staying = everyone().filter((a) => !a.leaving);   // someone on the way out is already gone from the front desk
+    const staying = everyone().filter((a) => !a.leaving && !a.team);   // someone on the way out is already gone from the front desk, and a coordinator's desk is no agent
     const tally = (state) => staying.filter((a) => a.state === state).length, helpers = staying.reduce((n, a) => n + a.subagents.length, 0);
     const done = staying.filter((a) => a.done).length;
     const words = [`${tally('Working')} working`, tally('Waiting') ? `${tally('Waiting')} waiting` : '', done ? `${done} done` : '', tally('Idle') - done || !done ? `${tally('Idle') - done} idle` : '', helpers ? plural(helpers, 'helper') : ''].filter(Boolean).join(', ');
@@ -399,9 +453,12 @@ function drawRoom(z, t, flip, evening, lights) {
   furnish(z, t, evening);
   const inside = [...actors].filter(([, actor]) => actor.zone === z.project);
   // Anyone walking at desk height passes behind the desks.
-  for (const [id, actor] of inside) if (actor.path.length && !actor.helper && !atDesk(actor)) walker(actor, everyone().find((a) => a.id === id)?.family, flip);
+  for (const [id, actor] of inside) {
+    if (actor.path.length && !actor.helper && !atDesk(actor)) walker(actor, everyone().find((a) => a.id === id)?.family, flip);
+    else if (actor.visit && !actor.path.length) visitor(actor, everyone().find((a) => a.id === id)?.family);
+  }
   z.agents.forEach((a, i) => {
-    const s = z.seats[i], actor = actors.get(a.id), seated = !a.leaving && actor.zone === z.project && !actor.path.length, busy = seated && a.state === 'Working';
+    const s = z.seats[i], actor = actors.get(a.id), seated = !a.leaving && !actor.visit && actor.zone === z.project && !actor.path.length, busy = seated && a.state === 'Working';
     const laptop = !(a.leaving && actor.wave <= 0);   // it takes the laptop when it starts walking
     art.chair(ctx, s.x, s.y + 2);
     const asleep = a.state === 'Idle' && !a.done;
@@ -441,6 +498,13 @@ function drawRoom(z, t, flip, evening, lights) {
 
 const atDesk = (actor) => actor.leaving && actor.stay && actor.wave > 0;
 
+/** A coordinator on a visit: it holds up a ticket for a new thread, and its clipboard otherwise. */
+function visitor(actor, family) {
+  const { x, y } = actor;
+  if (actor.visit === 'ticket') { art.drawMascot(ctx, x, y, family, 'wave', 0); art.ticket(ctx, x + 10, y - 27); }
+  else { art.drawMascot(ctx, x, y, family, 'stand', 0); art.clipboard(ctx, x - 17, y - 17); }
+}
+
 /** Someone who waves goodbye stands still; everyone else on the move walks. */
 function walker(actor, family, flip) {
   const waving = actor.wave > 0;
@@ -448,13 +512,17 @@ function walker(actor, family, flip) {
 }
 
 function drawLobby(t, flip, evening, lights) {
-  const z = plan.lobby, waiting = [...actors].filter(([, a]) => a.zone === 'lobby'), ringing = waiting.some(([, a]) => !a.path.length && !a.leaving);
+  const z = plan.lobby, visiting = [...actors].filter(([, a]) => a.zone === 'lobby' && a.visit), waiting = [...actors].filter(([, a]) => a.zone === 'lobby' && !a.visit), ringing = waiting.some(([, a]) => !a.path.length && !a.leaving);
   const bell = plan.from - 36;
   if (!plan.phone) {
     if (!plan.zones.length) furnish(z, t, evening);
     art.rug(ctx, plan.from - 4, z.h - 15, Math.max(60, z.w - plan.board - plan.from - 8), 14);
     if (bell > 30) art.plant(ctx, 13, z.h - 5, t);
     art.frontDesk(ctx, Math.max(19, bell), z.h - 6, ringing && t % 2 < 0.5 && flip(8));
+  }
+  for (const [id, actor] of visiting) {
+    const family = everyone().find((a) => a.id === id)?.family;
+    if (actor.path.length) walker(actor, family, flip); else visitor(actor, family);
   }
   for (const [id, actor] of waiting) {
     const family = everyone().find((a) => a.id === id)?.family;
@@ -633,7 +701,9 @@ function fillLead(a, note) {
   face.width = portrait.width; face.height = portrait.height; face.getContext('2d').drawImage(portrait, 0, 0); face.setAttribute('aria-hidden', 'true');
   const project = projectOf(a.id), parts = [el('div', 'who', face, el('div', '', heading(a.name), project ? el('p', '', project) : ''))];
   if (note) parts.push(el('p', 'asking', note));
-  parts.push(el('p', 'note', 'It runs in the cloud, so this computer only sees the threads it started here.'));
+  const visit = visits.get(a.id), thread = visit && everyone().find((t) => t.id === visit.id);
+  if (thread && !note) parts.push(el('p', 'asking', `${visit.kind === 'ask' ? 'Standing with' : visit.kind === 'ticket' ? 'Handing a ticket to' : 'Looking in on'} ${thread.name}${visit.kind === 'ask' ? ', which needs you' : ''}`));
+  parts.push(el('p', 'note', 'It runs in the cloud, so this computer only sees the threads it started here. It walks over to them, and waits beside one that needs you.'));
   if (a.link) {
     const open = el('a', 'open', 'Open in Claude');
     open.href = a.link; open.target = '_blank'; open.rel = 'noopener';
@@ -747,6 +817,7 @@ async function refresh() {
     if (next.now) {
       clockSkew = next.now - Date.now() / 1000;
       data = withLeavers(next);
+      direct();
       const waiting = new Set(queue().map((a) => a.id)), done = new Set(everyone().filter((a) => a.done).map((a) => a.id));
       const asked = waitingBefore ? [...waiting].filter((id) => !waitingBefore.has(id)) : [], ended = doneBefore ? [...done].filter((id) => !doneBefore.has(id)) : [];
       if (asked.length) chime(); else if (ended.length) chime(FINISHED);

@@ -39,11 +39,11 @@ The desks tell you how it's going without reading a word:
 - A trophy stands on the desk of an agent that opened a pull request, and a second cup joins it for more. Tap the agent to open them.
 - Smoke rises from the laptop when the last test or build command it ran failed, and stops once one passes.
 
-A Claude project's coordinator runs in the cloud and starts threads, some of which run on your computer. Those threads sit together, right after a desk for the coordinator that started them, in the room where most of them work. Tap the coordinator to list its threads and open it in Claude. Its desk takes a place in the room, so a screen with many coordinators may need to scroll.
+A Claude project's coordinator runs in the cloud and starts threads, some of which run on your computer. Those threads sit together, right after a desk for the coordinator that started them, in the room where most of them work. The coordinator doesn't stay at its desk. It walks over with a ticket when a new thread starts, looks in with its clipboard when a thread's status changes, and stands next to a thread that's waiting for you, holding up a question mark, until you answer. While any of its threads work it shows as Waiting, and once they're all idle it naps. Tap the coordinator to list its threads, see who it's standing with, and open it in Claude. Its desk takes a place in the room, so a screen with many coordinators may need to scroll. Your computer only sees the threads, so the coordinator's own questions in the project chat don't show up here.
 
 ![Six rooms with twelve agents, two of them waiting at the front desk](docs/crowd.png)
 
-![The panel of a project coordinator, listing the two threads it started, beside the room where they sit next to its desk](docs/team.png)
+![The panel of a project coordinator standing with its thread that waits at the front desk, holding up a question mark, and listing the two threads it started](docs/team.png)
 
 ### Watch your plan and your tokens
 
