@@ -944,42 +944,6 @@ def test_time_worked_follows_the_agent_between_projects():
         assert [(x["project"], x["seconds"]) for x in lines_of(h)] == [("one", 30)], "a move in the same refresh as the stop: the old project gets the time"
 
 
-def first_name(tmp, records, source="derived", sid="n1"):
-    root = use_root(tmp)
-    if records is not None:
-        transcript(root, "-x-app", sid, records)
-    (root / "sessions" / f"{sid}.json").write_text(json.dumps({"sessionId": sid, "nameSource": source}))
-    agents.listing = lambda: [{"sessionId": sid, "cwd": "/x/app", "name": "app-0b", "status": "busy"}]
-    return agents.snapshot()["rooms"][0]["agents"][0]["name"]
-
-
-def test_a_made_up_name_becomes_the_first_request():
-    relay = "<relay from=\"coordinator\" session=\"session_x\">\n  The note below was written by the coordinator.\n  <note>\n      Fix the login page. Then rest.\n  </note>\n</relay>"
-    tool_only = {"type": "user", "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "t", "content": "ok"}]}}
-    with tempfile.TemporaryDirectory() as tmp:
-        assert first_name(tmp, [user("Add a dark mode. It should follow the system."), user("later")], sid="n1") == "Add a dark mode."
-        assert first_name(tmp, [tool_only, {**user("hello?"), "isSidechain": True}, user(relay)], sid="n2") == "Fix the login page."
-        assert first_name(tmp, [user("Please tidy every single one of the long and winding configuration files in the repository, then stop.")], sid="n3") == "Please tidy every single one of the long and winding…", "at most 60 characters"
-        for i, (want, raw) in enumerate([("/init", "<command-message>init is analyzing</command-message>\n<command-name>/init</command-name>\n<command-args></command-args>"),
-                                         ("/review the login page", "<command-message>review</command-message><command-name>/review</command-name><command-args>the login page</command-args>"),
-                                         ("Work in beta.", "Work in /x/projects/with/a/very/long/way/to/the/one/folder/that/matters/beta. Read the docs."), ("Copy a.py to b", "Copy ~/x/a.py to /y/b/"), ("Say and/or 24/7 on https://a.example/b/c", "Say and/or 24/7 on https://a.example/b/c"), ("/review beta", "<command-name>/review</command-name><command-args>/x/beta</command-args>"),
-                                         ("Fix the page.", "<ide_opened_file>a file</ide_opened_file>\nFix the page. Now.")]):
-            assert first_name(tmp, [user(raw)], sid=f"t{i}") == want, raw
-        for i, raw in enumerate(("<bash-input>echo hunter2</bash-input>", "<local-command-caveat>Caveat: ignore.</local-command-caveat>",
-                                 "<local-command-stdout>output</local-command-stdout>", "<system-reminder>\nremember\n</system-reminder>")):
-            assert first_name(tmp, [user(raw), user("Real words.")], sid=f"s{i}") == "Real words.", "Claude Code's own text and shell lines are skipped"
-        for i, records in enumerate(([user("<bash-input>echo hunter2</bash-input>")], [text("only the assistant")], None)):
-            assert first_name(tmp, records, sid=f"u{i}") == "Unnamed agent", "a shell line is never a name, and neither is nothing"
-        assert first_name(tmp, [user("Keep my name")], source="user", sid="n6") == agents.detail("n6")["name"] == "app-0b"
-        assert first_name(tmp, [user("Same in the details")], sid="n7") == agents.detail("n7")["name"] == "Same in the details"
-        for bomb in ("<note>" + "x" * 1_000_000, "<command-name>" + "x" * 1_000_000, "<a>x</a>" * 80_000, "<a>" * 300_000):
-            t = time.time()
-            assert agents._asked(bomb) == "" and time.time() - t < 0.5, (bomb[:20], time.time() - t)
-        for i, bomb in enumerate(("/" * 900_000, "/a" * 450_000, "~/a " * 220_000, "/a/ " * 220_000)):
-            t, name = time.time(), first_name(tmp, [user(bomb)], sid=f"p{i}")
-            assert len(name) <= 60 and time.time() - t < 1, (bomb[:8], time.time() - t)
-
-
 def test_service_file():
     kept = pals.MAC
     try:
@@ -994,7 +958,9 @@ def test_service_file():
 
 
 if __name__ == "__main__":
-    for name, fn in list(globals().items()):
+    sys.modules["test_agents"] = sys.modules["__main__"]  # test_names imports its helpers from here
+    import test_names
+    for name, fn in [*globals().items(), *vars(test_names).items()]:
         if name.startswith("test_") and callable(fn):
             fn()
     print("ok")
