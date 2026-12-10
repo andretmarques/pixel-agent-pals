@@ -414,7 +414,8 @@ def _note(state, rec):
 
 def follow(path):
     """What a log says about its background commands and checks: the launch times of the commands still running, oldest first, and
-    whether the newest check that has a result failed. Only what is new is read, and what was read stays until the log is rewritten."""
+    whether the newest check that has a result failed. Only what is new is read. What was read
+    is kept until the log is rewritten or has not changed for a day."""
     try:
         path.stat()  # a log that is gone gets no state
         state = _followed.setdefault(path, _Followed())
@@ -1039,7 +1040,8 @@ def _read_usage(path, state, limit, day):
 
 def tokens(now):
     """Tokens Claude Code sent and received since midnight, helpers included: the total and by project, most first.
-    A session counts in the room it sits in, else the project of its folder. Each refresh reads at most USAGE_LIMIT bytes of logs."""
+    A session counts in the room it sits in, else the project of its folder. Each refresh reads at most USAGE_LIMIT bytes of logs,
+    but it finishes a line that is begun, so it can pass the limit by one line."""
     midnight, day = time.mktime(time.localtime(now)[:3] + (0, 0, 0, 0, 0, -1)), time.localtime(now)[:3]
     logs = [*PROJECTS.glob("*/*.jsonl"), *PROJECTS.glob("*/*/subagents/**/agent-*.jsonl")]
     names, left = set(logs), USAGE_LIMIT
