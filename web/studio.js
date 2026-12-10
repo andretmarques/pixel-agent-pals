@@ -290,7 +290,7 @@ function labels() {
     const list = el('ul');
     z.agents.forEach((a, i) => {
       const seat = z.seats[i], edge = seat.x - z.deskW / 2, item = el('li', '', put(plateFor(a), z, edge + 2, seat.y + 5, z.deskW - 4, plan.front));
-      if (a.state === 'Working' && a.activity) {
+      if ((a.state === 'Working' || a.state === 'Waiting') && a.activity) {
         const bubble = put(el('p', 'bubble', el('span', 'clip', a.activity)), z, seat.x, seat.y - art.height(a.family) - (low ? 2 : 4));
         bubble.style.maxWidth = `${z.slot * s - 12}px`;
         bubble.dataset.for = a.id;
@@ -320,7 +320,7 @@ function labels() {
   else {
     const staying = everyone().filter((a) => !a.leaving);   // someone on the way out is already gone from the front desk
     const count = (state) => staying.filter((a) => a.state === state).length, helpers = staying.reduce((n, a) => n + a.subagents.length, 0);
-    const words = [`${count('Working')} working`, `${count('Idle')} idle`, helpers ? plural(helpers, 'helper') : ''].filter(Boolean).join(', ');
+    const words = [`${count('Working')} working`, count('Waiting') ? `${count('Waiting')} waiting` : '', `${count('Idle')} idle`, helpers ? plural(helpers, 'helper') : ''].filter(Boolean).join(', ');
     const [title, body] = staying.length ? ['Nobody needs you', words]
       : data.home.length ? ['Everyone went home', 'They walk back in when they start working.']
       : [seen ? 'The studio is empty' : 'Opening the studio…', seen ? 'Start Claude Code on your computer and its room opens here.' : ''];
