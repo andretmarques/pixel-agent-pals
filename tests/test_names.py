@@ -95,7 +95,9 @@ def test_a_title_in_the_log_names_a_derived_agent():
                 ([user(json.dumps(title("ai-title", "Fake"))), user("Real words.")], '{"type": "ai-title", "aiTitle": "Fake", "sessionId": "n1"}'),
                 ([{"type": "assistant", "aiTitle": "Not a title", "message": {"content": []}}, ask], "Please add a dark mode to the page."),
                 ([{**user("Meta words."), "isMeta": True}, {**user("Summary words."), "isCompactSummary": True},
-                  {**user("Display words."), "isVisibleInTranscriptOnly": True}, user("Person words.")], "Person words.")]):
+                  {**user("Display words."), "isVisibleInTranscriptOnly": True}, user("Person words.")], "Person words."),
+                ([{**user('<relay from="coordinator">\n<note>\nFix the login page. Then rest.\n</note>\n</relay>'), "isMeta": True}, user("Later words.")], "Fix the login page."),
+                ([{**user("<relay>no note</relay> Meta words."), "isMeta": True}, user("Person words.")], "Person words.")]):
             assert first_name(tmp, records, sid=f"a{i}") == want, (i, records)
         assert first_name(tmp, [ask, title("ai-title", "Theirs")], source="user", sid="g1") == "app-0b", "a given name stays"
         log = root / "projects" / "-x-app" / "a0.jsonl"

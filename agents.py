@@ -440,9 +440,12 @@ def _first_request(lines):
             rec = json.loads(line)
         except ValueError:
             continue
-        if not isinstance(rec, dict) or rec.get("type") != "user" or any(rec.get(k) for k in ("isSidechain", "isMeta", "isCompactSummary", "isVisibleInTranscriptOnly")):
+        if not isinstance(rec, dict) or rec.get("type") != "user" or any(rec.get(k) for k in ("isSidechain", "isCompactSummary", "isVisibleInTranscriptOnly")):
             continue
-        said = _headline(_asked("\n".join(i["text"] for i in _items(rec) if i.get("type") == "text" and isinstance(i.get("text"), str))))
+        said = "\n".join(i["text"] for i in _items(rec) if i.get("type") == "text" and isinstance(i.get("text"), str))
+        if rec.get("isMeta") and not (said.lstrip().startswith("<relay") and "<note>" in said):  # a request from another session is flagged like Claude Code's own text
+            continue
+        said = _headline(_asked(said))
         if said:
             return said
     return None
