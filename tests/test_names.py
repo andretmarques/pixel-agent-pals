@@ -247,7 +247,7 @@ def test_capitals_make_no_second_room_where_the_disk_ignores_them():
             assert agents.project(str(low)) == agents.project(str(up)) == "web"
         else:
             up = make_repo(Path(tmp) / "client-e", "WEB")
-            assert agents.project(str(low)) == "web" and agents.project(str(up)) == "client-e/WEB", "folders that differ only in capitals are two projects"
+            assert agents.project(str(low)) == "web" and agents.project(str(up)) == "WEB", "folders that differ only in capitals are two projects"
 
 
 def test_a_wt_folder_is_named_after_its_main_folder():
