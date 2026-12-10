@@ -6,7 +6,7 @@ const PLATE = 6.5, BOARD = 19.5, SOUND = 5.5, CALL = 8;   // rem: name plate hei
 // Roomy first. When a screen such as a tablet can't hold every room, desks narrow and walls drop until it does,
 // so the rooms never scroll away from the front desk: [narrowest desk in rem, lowest wall in art pixels, pixel sizes, air under each row].
 const FITS = [[11.75, 66, [5, 4, 3], 20], [10.5, 56, [4, 3], 8], [10.5, 46, [3, 2], 6]];
-const HELPER = { big: 34, mini: 17 }, BESIDE = 24, PACE = 12;   // floor each helper needs, room for a coordinator beside a thread in line, and how far it paces at its board, in art pixels
+const HELPER = { big: 34, mini: 17 }, BESIDE = 24, PACE = 12, HALF = 21;   // floor each helper needs, room for a coordinator beside a thread in line, how far it paces at its board, and half the width of a mascot, in art pixels
 const EFFORTS = { low: 'Low', medium: 'Medium', high: 'High', xhigh: 'Extra high', max: 'Max' };
 
 const $ = (selector) => document.querySelector(selector);
@@ -126,7 +126,8 @@ function pack(scale, [desk, wall] = FITS[0]) {
   // Questions come before decoration: with a line at the desk, the plant and then the whiteboard make room.
   // Whoever still doesn't fit waits at their own desk.
   let board = Math.ceil((BOARD * rem) / scale);
-  const from = waiting > 1 || w * scale < 900 ? 44 : 84, call = 40 + Math.ceil((CALL * rem) / scale), free = () => w - board - 8 - from;
+  const stood = new Set([...visits.values()].map((v) => v.id)), beside = BESIDE * queue().filter((a) => stood.has(a.id)).length;   // a thread a coordinator stands with needs room for it
+  const from = waiting > 1 || w * scale < 900 ? 44 : 84, call = 40 + Math.ceil((CALL * rem) / scale), free = () => w - board - 8 - from - beside;
   const hideBoard = !phone && waiting > 0 && free() / waiting < call;
   if (hideBoard) board = Math.ceil((SOUND * rem) / scale);
   const calls = phone ? waiting : Math.min(waiting, Math.max(1, Math.floor(free() / call)));
@@ -202,8 +203,14 @@ function callSpots() {
   // A thread its coordinator stands with moves over, so the coordinator fits in front of it.
   const room = (a, spot) => (visited.has(a.id) ? { ...spot, x: spot.x + BESIDE, left: spot.left + BESIDE, width: spot.width - BESIDE } : spot);
   if (phone) return line.map((a, k) => room(a, { x: 20, y: 18 + plan.note + 36 * (k + 1), left: 38, width: lobby.w - 42 }));
-  const slot = Math.min(150, (lobby.w - board - 8 - from) / Math.max(1, line.length));
-  return line.map((a, k) => room(a, { x: Math.round(from + slot * k + 17), y: lobby.h - 5, left: Math.round(from + slot * k + 36), width: Math.floor(slot - 40) }));
+  // The space left after each coordinator's place is shared equally, so a visited thread's call is as wide as the others.
+  const slot = Math.min(150, (lobby.w - board - 8 - from - BESIDE * line.filter((a) => visited.has(a.id)).length) / Math.max(1, line.length));
+  let at = from;
+  return line.map((a) => {
+    const start = at + (visited.has(a.id) ? BESIDE : 0);
+    at = start + slot;
+    return { x: Math.round(start + 17), y: lobby.h - 5, left: Math.round(start + 36), width: Math.floor(slot - 40) };
+  });
 }
 
 /* ---------- Where a coordinator walks ---------- */
@@ -288,7 +295,7 @@ function cast() {
     if (a.leaving && before) return leave(before, z, seat);
     if (before?.leaving) { Object.assign(before, { leaving: false, wave: 0, key: null }); fades.delete(z.project); }   // it started again: walk back to the seat
     const away = a.team && visitSpot(a, line, spots);
-    const spot = away ? { x: away.x, y: away.y } : k >= 0 ? { x: spots[k].x, y: spots[k].y } : { x: seat.x + (a.team ? before?.stroll ?? 0 : 0), y: seat.y + 4 };
+    const spot = away ? { x: away.x, y: away.y } : k >= 0 ? { x: spots[k].x, y: spots[k].y } : { x: keep(z, seat.x + (a.team ? before?.stroll ?? 0 : 0)), y: seat.y + 4 };
     const kind = away ? `visit:${visits.get(a.id).id}` : k >= 0 ? 'call' : 'seat';
     const actor = place(a.id, away ? away.zone : k >= 0 ? 'lobby' : z.project, spot, kind);
     actor.visit = away ? visits.get(a.id).kind : null;
@@ -389,6 +396,12 @@ function labels() {
     });
     return el('section', '', sign, list);
   }));
+  // A helper's card too narrow for its model and effort drops the small bars, and then puts the effort under the model.
+  for (const card of document.querySelectorAll('.rooms .helper')) {
+    const line = card.querySelector('.line'), cut = () => line.scrollWidth > line.clientWidth;
+    if (cut()) card.classList.add('slim');
+    if (cut()) card.classList.add('stack');
+  }
   // A bubble that would reach up to the room's name keeps to one line, and if that's not enough, comes down over the head.
   // Offsets leave out the transforms: a bubble hangs above its point, a sign is centered on it.
   for (const sign of document.querySelectorAll('.rooms .sign')) {
@@ -529,10 +542,16 @@ function stroll(id, actor) {
   actor.pace = STROLL;
   const z = plan.zones.find((r) => r.project === actor.zone), i = z?.agents.findIndex((a) => a.id === id) ?? -1;
   if (i < 0 || z.agents[i].state !== 'Waiting' || still.matches) return;
-  const reach = Math.max(0, Math.min(PACE, z.deskW / 2 - 8));
-  actor.stroll = actor.stroll > 0 ? -reach : reach;
-  actor.path = [{ zone: z.project, x: z.seats[i].x + actor.stroll, y: actor.y }];
+  const reach = Math.max(0, Math.min(PACE, z.deskW / 2 - 8)), seat = z.seats[i].x;
+  actor.side = actor.side === 1 ? -1 : 1;   // the side it walks to next; the offset from the seat can be 0 at an end of the room
+  const x = keep(z, seat + actor.side * reach);
+  if (Math.round(x) === Math.round(actor.x)) return;
+  actor.stroll = x - seat;
+  actor.path = [{ zone: z.project, x, y: actor.y }];
 }
+
+/** Keeps a mascot, with its clipboard, inside its room. */
+const keep = (z, x) => Math.max(HALF, Math.min(z.w - HALF, x));
 
 /** A coordinator on a visit: it holds up a ticket for a new thread, and its clipboard otherwise. */
 function visitor(actor, family) {
