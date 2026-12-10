@@ -5,7 +5,6 @@ const LOBBY = 52, LOW_WALL = 66, HIGH_WALL = 100;      // art pixels
 const PLATE = 6.5, MIN_DESK = 11.75, BOARD = 19.5, SOUND = 5.5, CALL = 8;   // rem: name plate height, narrowest desk, whiteboard with its button, button alone, narrowest question
 const HELPER = { big: 34, mini: 17 };                  // floor each helper needs, in art pixels
 const EFFORTS = { low: 'Low', medium: 'Medium', high: 'High', xhigh: 'Extra high', max: 'Max' };
-const TIERS = ['fable', 'opus', 'sonnet', 'haiku', 'unknown'];
 
 const $ = (selector) => document.querySelector(selector);
 const still = matchMedia('(prefers-reduced-motion: reduce)');
@@ -48,7 +47,7 @@ function modelMark({ model }) {
   return el('span', '', name, el('span', 'version', ` ${version.join(' ')}`));
 }
 const minutes = (m) => m < 60 ? `${m} min` : m < 1440 ? `${Math.floor(m / 60)}h ${m % 60}m` : `${Math.floor(m / 1440)}d ${Math.floor((m % 1440) / 60)}h`;
-const worked = (seconds) => seconds < 60 ? '<1 min' : minutes(Math.floor(seconds / 60));
+const worked = (seconds) => seconds < 60 ? '<1 min' : seconds < 3600 ? minutes(Math.floor(seconds / 60)) : `${Math.floor(seconds / 3600)}h ${Math.floor(seconds / 60) % 60}m`;  // never days: a day's work is hours
 function ago(since) {
   if (!since) return '';
   const m = Math.max(0, Math.floor((Date.now() / 1000 + clockSkew - since) / 60));
@@ -297,9 +296,9 @@ function labels() {
 function whiteboard() {
   const t = data.today, board = $('.board'), top = t?.projects?.[0]?.seconds;
   board.setAttribute('aria-label', t?.seconds ? `Today, ${worked(t.seconds)} worked. Opens the list for the day.` : 'Today, no work yet. Opens the list for the day.');
-  board.replaceChildren(el('span', 'row head', el('b', '', 'Today'), t?.seconds ? el('b', '', worked(t.seconds)) : ''),
+  board.replaceChildren(el('span', 'row head', el('b', '', 'Today'), t?.seconds ? el('b', 'time', worked(t.seconds)) : ''),
     ...(t?.seconds ? t.projects.map((p) => {
-      const row = el('span', 'row bar', el('span', 'to', p.project), el('span', '', worked(p.seconds)));
+      const row = el('span', 'row bar', el('span', 'to', p.project), el('span', 'time', worked(p.seconds)));
       row.style.setProperty('--fill', `${Math.max(4, Math.round((100 * p.seconds) / top))}%`);
       return row;
     }) : [el('span', 'row', 'No work yet')]));
@@ -505,8 +504,8 @@ function fillToday() {
   else {
     inside.append(el('p', 'total', worked(t.seconds)), el('p', 'note', 'All agents added together'));
     for (const p of t.projects) {
-      inside.append(el('section', '', el('h3', 'line', el('span', '', p.project), el('span', '', worked(p.seconds))),
-        el('ul', '', ...t.agents.filter((a) => a.project === p.project).map((a) => el('li', 'line', el('span', '', `${a.name} · ${a.family[0].toUpperCase()}${a.family.slice(1)}`), el('span', '', worked(a.seconds)))))));
+      inside.append(el('section', '', el('h3', 'line', el('span', 'to', p.project), el('span', 'time', worked(p.seconds))),
+        el('ul', '', ...p.agents.map((a) => el('li', 'line', el('span', 'to', `${a.name} · ${a.family[0].toUpperCase()}${a.family.slice(1)}`), el('span', 'time', worked(a.seconds)))))));
     }
   }
   swap(inside, close);
