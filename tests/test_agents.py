@@ -962,8 +962,8 @@ def test_service_file():
 
 if __name__ == "__main__":
     sys.modules["test_agents"] = sys.modules["__main__"]  # test_names imports its helpers from here
-    import test_names
-    for name, fn in [*globals().items(), *vars(test_names).items()]:
+    import test_names, test_readme
+    for name, fn in [*globals().items(), *vars(test_names).items(), *vars(test_readme).items()]:
         if name.startswith("test_") and callable(fn):
             agents._labels.clear(), agents._known.clear()  # room names outlive a test's folders
             agents._loaded[0] = False
