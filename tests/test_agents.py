@@ -896,7 +896,7 @@ def test_a_log_is_followed_line_by_line():
         kept = [0]
         with mock.patch.object(agents, "PIECE", 64):
             got = b"".join(agents._pieces(log, kept))
-            assert b"a\n" in got and b"b\n" in got and b"half" not in got, "a line over the piece is skipped, a half line waits"
+            assert b"a\n" in got and b"b\n" in got and b"half" not in got, "a line over the piece is read whole, a half line waits"
             assert kept[0] == len(b"a\n" + b"x" * 100 + b"\n" + b"b\n")
             with log.open("ab") as f:
                 f.write(b"-end\n")
@@ -1011,6 +1011,17 @@ def test_tokens_survive_odd_records():
         agents._usage.clear()
         assert agents.tokens(now)["total"] == 84, "a list id is no session, a list line is no reply, the good replies count"
         assert agents.tokens(now)["total"] == 84
+
+
+def test_a_reply_on_a_five_megabyte_line_counts():
+    with tempfile.TemporaryDirectory() as tmp:
+        root = use_root(tmp)
+        now, stamp = time.time(), time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime())
+        reply = lambda id, text="", n=10: {"type": "assistant", "sessionId": "s1", "cwd": str(root), "timestamp": stamp,
+                                           "message": {"id": id, "model": "claude-opus-5-5", "usage": {"input_tokens": n, "output_tokens": 1}, "content": [{"type": "text", "text": text}]}}
+        transcript(root, "-x-app", "s1", [reply("a"), reply("big", "x" * 5_000_000, 700), reply("c")])
+        agents._usage.clear()
+        assert agents.tokens(now)["total"] == 11 + 701 + 11, "a long reply is read whole, not skipped"
 
 
 def test_tokens_catch_up_on_large_logs():
