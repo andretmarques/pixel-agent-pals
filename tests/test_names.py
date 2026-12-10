@@ -4,7 +4,7 @@ from pathlib import Path
 from unittest import mock
 
 import agents
-from test_agents import NOON, call, compact, make_repo, row, snap, text, use_root, transcript, user
+from test_agents import NOON, call, compact, make_repo, row, snap, text, use_root, transcript, user, within
 
 
 def first_name(tmp, records, source="derived", sid="n1"):
@@ -38,9 +38,9 @@ def test_a_made_up_name_becomes_the_first_request():
         assert first_name(tmp, [user("Keep my name")], source="user", sid="n6") == agents.detail("n6")["name"] == "app-0b"
         first_name(tmp, [user("Same in the details")], sid="n7")
         assert agents.detail("n7")["name"] == "Same in the details"
-        for bomb in ("<note>" + "x" * 1_000_000, "<command-name>" + "x" * 1_000_000, "<a>x</a>" * 80_000, "<a>" * 300_000):
-            t = time.time()
-            assert agents._asked(bomb) == "" and time.time() - t < 0.5, (bomb[:20], time.time() - t)
+        for bomb in ("<note>" + "x" * 1_000_000, "<command-name>" + "x" * 1_000_000, "<a>x</a>" * 200_000, "<a>" * 300_000):
+            with within(0.5):
+                assert agents._asked(bomb) == "", bomb[:20]
 
 
 HEADLINES = [
@@ -189,17 +189,16 @@ def test_hostile_text_names_an_agent_quickly():
     with tempfile.TemporaryDirectory() as tmp:
         for i, piece in enumerate(pieces):
             bomb = piece * (900_000 // len(piece))
-            wall, cpu = time.time(), time.process_time()
-            name = first_name(tmp, [user(bomb)], sid=f"p{i}")
-            wall, cpu = time.time() - wall, time.process_time() - cpu
-            assert len(name) <= 60 and name and wall < 1 and cpu < 1, (piece, name[:20], wall, cpu)
-        for i, bomb in enumerate(("<note>" + "x" * 1_000_000, "<command-name>" + "x" * 1_000_000, "<a>x</a>" * 80_000, "<a>" * 300_000)):
-            t = time.time()
-            assert agents._asked(bomb) == "" and time.time() - t < 0.5, (bomb[:20], time.time() - t)
+            with within(1):
+                name = first_name(tmp, [user(bomb)], sid=f"p{i}")
+            assert len(name) <= 60 and name, (piece, name[:20])
+        for i, bomb in enumerate(("<note>" + "x" * 1_000_000, "<command-name>" + "x" * 1_000_000, "<a>x</a>" * 200_000, "<a>" * 300_000)):
+            with within(0.5):
+                assert agents._asked(bomb) == "", bomb[:20]
         lines = "".join(json.dumps({"type": "custom-title" if i % 2 else "ai-title", "customTitle": "x", "aiTitle": "y" * 40}) + "\n" for i in range(12_000))
         (Path(tmp) / "t.jsonl").write_text(lines)
-        wall = time.time()
-        assert agents.made_up_name(Path(tmp) / "t.jsonl") and time.time() - wall < 1
+        with mock.patch.object(agents.json, "loads", wraps=json.loads) as parsed:
+            assert agents.made_up_name(Path(tmp) / "t.jsonl") and parsed.call_count <= 2, parsed.call_count
 
 
 def test_today_lists_a_renamed_agent_once_under_its_newest_name():
@@ -357,11 +356,10 @@ def test_labels_hold_under_threads_and_many_folders():
         for d in many:
             d.mkdir(parents=True)
             agents.label(d)
-        cpu = time.process_time()
-        for d in many:
-            agents.label(d)
-        cpu = time.process_time() - cpu
-        assert cpu < 0.5, cpu
+        with within(0.5), mock.patch.object(agents, "_identity") as on_disk:
+            for d in many:
+                agents.label(d)
+        assert not on_disk.called, "a known folder is named without a look at the disk"
 
 
 def test_a_path_of_the_start_folder_is_looked_up_once_per_record():
