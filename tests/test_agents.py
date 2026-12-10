@@ -890,7 +890,7 @@ def test_a_failed_check_keeps_its_cue_after_large_replies():
         transcript(root, "-x-app", "big", [call("Bash", "b1", command="pytest"), failed, *[text("x" * 500_000) for _ in range(20)]])
         log = root / "projects" / "-x-app" / "big.jsonl"
         assert agents.follow(log)[1] is True, "20 replies of 500 KB after the failed check do not clear it"
-        assert agents._followed[log][0] == log.stat().st_size, "the next read starts where this one stopped"
+        assert agents._followed[log].offset == log.stat().st_size, "the next read starts where this one stopped"
 
 
 def test_a_name_lookup_does_not_wait_for_a_first_read():
@@ -929,14 +929,14 @@ def test_a_log_is_followed_line_by_line():
     with tempfile.TemporaryDirectory() as tmp:
         log = Path(tmp) / "f.jsonl"
         log.write_bytes(b"a\n" + b"x" * 100 + b"\n" + b"b\n" + b"half")
-        kept = [0]
+        state = agents._Followed()
         with mock.patch.object(agents, "PIECE", 64):
-            got = b"".join(agents._pieces(log, kept))
+            got = b"".join(agents._pieces(log, state))
             assert b"a\n" in got and b"b\n" in got and b"half" not in got, "a line over the piece is read whole, a half line waits"
-            assert kept[0] == len(b"a\n" + b"x" * 100 + b"\n" + b"b\n")
+            assert state.offset == len(b"a\n" + b"x" * 100 + b"\n" + b"b\n")
             with log.open("ab") as f:
                 f.write(b"-end\n")
-            assert b"".join(agents._pieces(log, kept)) == b"half-end\n"
+            assert b"".join(agents._pieces(log, state)) == b"half-end\n"
 
 
 def test_a_line_up_to_the_limit_is_read_whole_and_once():
@@ -960,7 +960,7 @@ def test_a_line_up_to_the_limit_is_read_whole_and_once():
         def pieces(data, *limit):
             log.write_bytes(data)
             amounts.clear()
-            return list(agents._pieces(log, [0], *limit))
+            return list(agents._pieces(log, agents._Followed(), *limit))
         longest = b"x" * 199 + b"\n"
         assert pieces(longest) == [longest], "a line of exactly the limit is read"
         assert sum(amounts) == 200, f"its bytes are read once, not {sum(amounts)}"

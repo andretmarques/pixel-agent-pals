@@ -212,15 +212,15 @@ def _scan(path, want):
         return
 
 
-def _pieces(path, kept, limit=float("inf")):
-    """Whole lines of a log from kept[0] on, in pieces of at most PIECE bytes or of one longer line, each ending at a newline.
-    kept[0] moves past a piece before it is yielded. A half-written last line waits for its end. At most `limit` bytes are read,
+def _pieces(path, state, limit=float("inf")):
+    """Whole lines of a log from state.offset on, in pieces of at most PIECE bytes or of one longer line, each ending at a newline.
+    state.offset moves past a piece before it is yielded. A half-written last line waits for its end. At most `limit` bytes are read,
     but a line that is begun is finished."""
     done = 0
     try:
         with open(path, "rb") as f:
             while done < limit:
-                f.seek(kept[0])
+                f.seek(state.offset)
                 want = min(PIECE, limit - done)
                 chunk = f.read(want)
                 cut = chunk.rfind(b"\n") + 1
@@ -231,7 +231,7 @@ def _pieces(path, kept, limit=float("inf")):
                 if not cut:
                     return  # the end of the log, or a line still being written
                 done += len(chunk)
-                kept[0] += cut
+                state.offset += cut
                 if chunk.endswith(b"\n", 0, cut):
                     yield chunk[:cut]
     except OSError:
@@ -363,9 +363,46 @@ def _when(rec):
         return None
 
 
-_followed = {}  # log -> [bytes read, {task id: launch time}, {finished task ids}, {check id: number of its call}, (number, failed) of the newest check that has a result, calls read]
+class _Followed:
+    """What `follow` keeps of one log between reads."""
+    def __init__(self):
+        self.offset = self.calls = 0  # bytes read, and calls of a check
+        self.launched, self.finished = {}, set()  # task id -> launch time, and task ids
+        self.waiting, self.newest = {}, (0, False)  # check id -> number of its call, and (number, failed) of the newest check that has a result
+
+
+_followed = {}  # log -> _Followed
 _following = threading.Lock()  # guards _followed and the reads that fill it; never _lock, which name lookups hold during a first read
 FOLLOW = re.compile(b"|".join(re.escape(n) for n in (b"backgroundTaskId", b"<task-id>", b'"Bash"', *(f'"{n}"'.encode() for n in STOPS))))  # one pass per piece
+
+
+def _note(state, rec):
+    """Adds what one record says about background commands and checks."""
+    result = rec.get("toolUseResult")
+    if isinstance(result, dict) and isinstance(result.get("backgroundTaskId"), str):
+        state.launched.setdefault(result["backgroundTaskId"], _when(rec))
+    kind, notices = rec.get("type"), []
+    if kind == "user":  # a notice the agent quotes in its own reply does not finish a command
+        for i in _items(rec):
+            tool = i.get("tool_use_id")
+            if i.get("type") == "text":
+                notices.append(i.get("text"))
+            elif i.get("type") == "tool_result" and isinstance(tool, str) and tool in state.waiting:
+                state.newest = max(state.newest, (state.waiting.pop(tool), i.get("is_error") is True))
+    elif kind == "queue-operation":
+        notices = [rec.get("content")]
+    elif kind == "attachment" and isinstance(rec.get("attachment"), dict) and rec["attachment"].get("type") == "queued_command":
+        notices = [rec["attachment"].get("prompt")]
+    for said in notices:
+        if isinstance(said, str) and "<task-notification>" in said:
+            state.finished.update(TASK_ID.findall(said))
+    for use in _uses(rec):
+        inp = use["input"] if isinstance(use.get("input"), dict) else {}
+        if use.get("name") in STOPS:
+            state.finished.update(v for k, v in inp.items() if k in ("task_id", "shell_id", "bash_id") and isinstance(v, str))
+        if use.get("name") == "Bash" and isinstance(use.get("id"), str) and isinstance(inp.get("command"), str) and CHECKS.search(inp["command"]):
+            state.calls += 1
+            state.waiting[use["id"]] = state.calls
 
 
 def follow(path):
@@ -376,49 +413,22 @@ def follow(path):
             size = path.stat().st_size
         except OSError:
             return [], False
-        kept = _followed.get(path)
-        if kept is None or size < kept[0]:  # new, or rewritten shorter
-            kept = _followed[path] = [0, {}, set(), {}, None, 0]
-        launched, finished, waiting = kept[1], kept[2], kept[3]
-        for piece in _pieces(path, kept):
-            if not (FOLLOW.search(piece) or any(w.encode() in piece for w in waiting)):
+        state = _followed.get(path)
+        if state is None or size < state.offset:  # new, or rewritten shorter
+            state = _followed[path] = _Followed()
+        for piece in _pieces(path, state):
+            if not (FOLLOW.search(piece) or any(w.encode() in piece for w in state.waiting)):
                 continue
             for line in piece.split(b"\n"):
-                if not (FOLLOW.search(line) or any(w.encode() in line for w in waiting)):
+                if not (FOLLOW.search(line) or any(w.encode() in line for w in state.waiting)):
                     continue
                 try:
                     rec = json.loads(line)
                 except ValueError:
                     continue  # a line cut by a piece, or text quoted inside another record
-                if not isinstance(rec, dict) or rec.get("isSidechain"):
-                    continue
-                result = rec.get("toolUseResult")
-                if isinstance(result, dict) and isinstance(result.get("backgroundTaskId"), str):
-                    launched.setdefault(result["backgroundTaskId"], _when(rec))
-                kind, notices = rec.get("type"), []
-                if kind == "user":  # a notice the agent quotes in its own reply does not finish a command
-                    notices = [i.get("text") for i in _items(rec) if i.get("type") == "text"]
-                    for i in _items(rec):
-                        tool = i.get("tool_use_id")
-                        if i.get("type") == "tool_result" and isinstance(tool, str) and tool in waiting:
-                            number = waiting.pop(tool)
-                            if kept[4] is None or number > kept[4][0]:
-                                kept[4] = (number, i.get("is_error") is True)
-                elif kind == "queue-operation":
-                    notices = [rec.get("content")]
-                elif kind == "attachment" and isinstance(rec.get("attachment"), dict) and rec["attachment"].get("type") == "queued_command":
-                    notices = [rec["attachment"].get("prompt")]
-                for said in notices:
-                    if isinstance(said, str) and "<task-notification>" in said:
-                        finished.update(TASK_ID.findall(said))
-                for use in _uses(rec):
-                    inp = use["input"] if isinstance(use.get("input"), dict) else {}
-                    if use.get("name") in STOPS:
-                        finished.update(v for k, v in inp.items() if k in ("task_id", "shell_id", "bash_id") and isinstance(v, str))
-                    if use.get("name") == "Bash" and isinstance(use.get("id"), str) and isinstance(inp.get("command"), str) and CHECKS.search(inp["command"]):
-                        kept[5] += 1
-                        waiting[use["id"]] = kept[5]
-        return sorted(t for k, t in launched.items() if k not in finished and t), bool(kept[4] and kept[4][1])
+                if isinstance(rec, dict) and not rec.get("isSidechain"):
+                    _note(state, rec)
+        return sorted(t for k, t in state.launched.items() if k not in state.finished and t), state.newest[1]
 
 
 def digest(path, helper=False):
@@ -985,14 +995,20 @@ def merged(spans, gap=60):
     return out
 
 
-_usage = {}  # transcript path -> [bytes read, {message id: (day, session, cwd, tokens)}]
+class _Usage:
+    """What the token count keeps of one log between reads."""
+    def __init__(self):
+        self.offset, self.replies = 0, {}  # bytes read, and message id -> (day, session, cwd, tokens)
+
+
+_usage = {}  # log -> _Usage
 USAGE_KEYS = ("input_tokens", "output_tokens", "cache_creation_input_tokens")  # not what was reread from the cache: that counts the same text again and again
 
 
-def _read_usage(path, kept, limit, day):
+def _read_usage(path, state, limit, day):
     """Adds the token counts of the replies of `day` written since the last read, at most `limit` bytes. Returns the bytes read."""
-    start = kept[0]
-    for piece in _pieces(path, kept, limit):
+    start = state.offset
+    for piece in _pieces(path, state, limit):
         for line in piece.split(b"\n"):
             if b'"usage"' not in line or b'"assistant"' not in line:
                 continue
@@ -1012,8 +1028,8 @@ def _read_usage(path, kept, limit, day):
             key = m.get("id") or rec.get("uuid")  # one reply is written as a record per part, each with the same counts
             if tokens and isinstance(key, str):
                 sid = rec.get("sessionId")
-                kept[1][key] = (day, sid if isinstance(sid, str) else None, rec.get("cwd") if isinstance(rec.get("cwd"), str) else "", int(tokens))
-    return kept[0] - start
+                state.replies[key] = (day, sid if isinstance(sid, str) else None, rec.get("cwd") if isinstance(rec.get("cwd"), str) else "", int(tokens))
+    return state.offset - start
 
 
 def tokens(now):
@@ -1024,20 +1040,20 @@ def tokens(now):
     names, left = set(logs), USAGE_LIMIT
     for log in sorted(logs, key=modified, reverse=True):  # the newest change first, so a short budget reads what is most recent
         if modified(log) >= midnight and left > 0:
-            kept = _usage.setdefault(log, [0, {}])
+            state = _usage.setdefault(log, _Usage())
             try:
-                if kept[0] > log.stat().st_size:  # rewritten
-                    kept[:] = [0, {}]
+                if state.offset > log.stat().st_size:  # rewritten
+                    state = _usage[log] = _Usage()
             except OSError:
                 continue  # removed since the search
-            left -= _read_usage(log, kept, left, day)
+            left -= _read_usage(log, state, left, day)
     for log in [p for p in _usage if p not in names]:
         del _usage[log]
     by, places = {}, {}
-    for _, seen in _usage.values():
-        for key in [k for k, v in seen.items() if v[0] != day]:
-            del seen[key]  # yesterday's
-        for _, sid, cwd, n in seen.values():
+    for state in _usage.values():
+        for key in [k for k, v in state.replies.items() if v[0] != day]:
+            del state.replies[key]  # yesterday's
+        for _, sid, cwd, n in state.replies.values():
             where = _rooms[sid][0] if sid in _rooms else places.get(cwd) or places.setdefault(cwd, project(cwd) if cwd else "No project")
             by[where] = by.get(where, 0) + n
     return {"total": sum(by.values()), "projects": [{"project": p, "tokens": n} for p, n in sorted(by.items(), key=lambda r: -r[1])]}
