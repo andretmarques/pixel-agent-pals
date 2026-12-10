@@ -127,7 +127,7 @@ def make_server(host, port):
 
 
 def scan_page(secret, wifi, port):
-    """The page that opens after installing: a QR code for the iPad."""
+    """The page that opens after installing: a QR code and the link for other screens."""
     place = address(wifi)
     link = f"http://{place or 'localhost'}:{port}/{secret}/"
     page = (WEB / "scan.html").read_text()

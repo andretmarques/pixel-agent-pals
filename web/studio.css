@@ -96,7 +96,7 @@ canvas { display: block; image-rendering: pixelated; }
   @media (prefers-reduced-motion: no-preference) { @keyframes slide { from { transform: translateY(3rem); opacity: .4; } } }
 }
 
-/* ---------- The "put it on your iPad" page ---------- */
+/* ---------- The "open it on any screen" page ---------- */
 .scan { min-height: 100dvh; display: grid; place-items: center; padding: var(--s6); }
 .scan > canvas { position: fixed; inset: 0; z-index: -1; }
 .card { width: min(50rem, 100%); display: grid; grid-template-columns: minmax(12rem, 20rem) 1fr; gap: var(--s4) var(--s6); padding: var(--s6); margin-bottom: 120px; background: var(--paper); box-shadow: 0 0 0 4px var(--wood), 0 0 0 8px var(--wood-light), 0 8px 0 8px var(--shade); font-size: var(--text-name); line-height: 1.45; }

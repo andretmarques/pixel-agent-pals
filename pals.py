@@ -1,4 +1,4 @@
-"""pixel-agent-pals: your Claude Code agents as a pixel studio, on an iPad beside you."""
+"""pixel-agent-pals: your Claude Code agents as a pixel studio, on any screen on your network."""
 import argparse, json, os, plistlib, shutil, socket, subprocess, sys, threading, time, webbrowser
 from pathlib import Path
 
@@ -109,7 +109,7 @@ def show(chosen, demo=False):
     link = f"http://{place or 'localhost'}:{port}/{server.key()}/"
     if chosen["wifi"] and place:
         print("\n" + qr.terminal(link, sys.stdout.isatty()))
-        print("\nScan this with your iPad or phone, on the same Wi-Fi. Anyone with it can read what your agents write.")
+        print("\nScan this with a tablet or phone on the same network, or open the link below on another computer.\nAnyone with it can read what your agents write.")
         ip = server.ip_address()
         if ip and ip != place:
             print(f"If that link doesn't open, use: {link.replace(place, ip, 1)}")
@@ -150,7 +150,7 @@ def main():
     parser.add_argument("command", nargs="?", choices=["start", "demo", "stop", "uninstall", "serve"],
                         help="start: run now and at login. demo: a made-up studio. stop: stop it. uninstall: remove it. Without a command: show the link, and start the studio if it is stopped")
     parser.add_argument("--local", dest="wifi", action="store_false", default=None, help="only this computer can open it")
-    parser.add_argument("--wifi", dest="wifi", action="store_true", help="devices on the same Wi-Fi can open it (the default)")
+    parser.add_argument("--wifi", dest="wifi", action="store_true", help="devices on the same network can open it (the default)")
     parser.add_argument("--port", type=port_number, help="7257 unless you choose another")
     given = parser.parse_args()
     chosen = settings()
