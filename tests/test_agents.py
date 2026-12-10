@@ -98,6 +98,10 @@ def test_activity():
     assert agents.activity([]) == "Thinking"
 
 
+def lines_of(h):
+    return [json.loads(x) for x in h.read_text().splitlines()] if h.exists() else []
+
+
 def test_record_and_recap():
     with tempfile.TemporaryDirectory() as tmp:
         h = Path(tmp) / "history.jsonl"
@@ -108,13 +112,75 @@ def test_record_and_recap():
         assert not h.exists(), "the first snapshot records nothing"
         agents.record(h, working, idle, now)
         agents.record(h, idle, idle, now + 10)
-        lines = h.read_text().splitlines()
-        assert len(lines) == 1, lines
-        assert json.loads(lines[0]) == {"at": now, "project": "app", "family": "opus", "seconds": 100}
+        assert lines_of(h) == [{"at": now, "id": "s1", "name": "s1", "project": "app", "family": "opus", "seconds": 100}]
         with h.open("a") as f:
             f.write(json.dumps({"at": now - 2 * 86400, "project": "old", "family": "haiku", "seconds": 999}) + "\n")
-        assert agents.recap(h, now) == {"finished": 1, "models": {"opus": 1}, "busiest": "app"}
-    assert agents.recap(Path(tmp) / "missing.jsonl", now) == {"finished": 0, "models": {}, "busiest": None}
+        assert agents.recap(h, now) == {"seconds": 100, "projects": [{"project": "app", "seconds": 100}],
+                                        "agents": [{"name": "s1", "project": "app", "family": "opus", "seconds": 100}]}
+    assert agents.recap(Path(tmp) / "missing.jsonl", now) == {"seconds": 0, "projects": [], "agents": []}
+
+
+def test_record_edges():
+    with tempfile.TemporaryDirectory() as tmp:
+        h = Path(tmp) / "history.jsonl"
+        now = time.time()
+        # A question in the middle is not work: 300 before it, 100 after the answer.
+        agents.record(h, snap(row("app", "q", "Working", since=now - 600)), snap(row("app", "q", "Needs you", since=now - 300)), now - 300)
+        agents.record(h, snap(row("app", "q", "Needs you", since=now - 300)), snap(row("app", "q", "Working", since=now - 600)), now - 100)
+        agents.record(h, snap(row("app", "q", "Working", since=now - 600)), snap(row("app", "q", "Idle", since=now)), now)
+        assert [x["seconds"] for x in lines_of(h)] == [300, 100]
+        # Closed while working.
+        agents.record(h, snap(row("app", "c", "Working", since=now - 50)), snap(), now)
+        assert lines_of(h)[-1]["id"] == "c" and lines_of(h)[-1]["seconds"] == 50
+        # Two stretches with no idle snapshot between them.
+        agents.record(h, snap(row("app", "t", "Working", since=now - 500)), snap(row("app", "t", "Working", since=now - 100)), now)
+        assert lines_of(h)[-1]["seconds"] == 400 and lines_of(h)[-1]["at"] == now - 100
+        # The same stretch seen twice records nothing; a stretch of zero seconds is skipped.
+        before = len(lines_of(h))
+        same = snap(row("app", "t", "Working", since=now - 100))
+        agents.record(h, same, same, now)
+        agents.record(h, snap(row("app", "z", "Working", since=now)), snap(row("app", "z", "Idle", since=now)), now)
+        assert len(lines_of(h)) == before
+        agents.record(h, snap(row("app", "n", "Needs you", since=now - 9)), snap(row("app", "n", "Idle", since=now)), now)
+        assert len(lines_of(h)) == before, "Needs you to Idle is not work"
+        assert "c" not in agents._resumed and set(agents._resumed) <= {"t"}, "ids that left are forgotten"
+
+
+def test_recap_edges():
+    with tempfile.TemporaryDirectory() as tmp:
+        h = Path(tmp) / "history.jsonl"
+        now = time.mktime(time.localtime()[:3] + (12, 0, 0, 0, 0, -1))
+        midnight = now - 12 * 3600
+        entries = [{"at": midnight + 600, "id": "a", "name": "Old name", "project": "app", "family": "opus", "seconds": 1200},  # 23:50 to 00:10
+                   {"at": midnight + 900, "id": "a", "name": "New name", "project": "app", "family": "opus", "seconds": 100},
+                   {"at": now - 10, "project": "other", "family": "haiku", "seconds": 50},  # an old line, no id or name
+                   {"at": now - 10, "project": "app", "family": "opus", "seconds": 20}]
+        h.write_text("".join(json.dumps(e) + "\n" for e in entries) + "broken\n")
+        live = snap(row("app", "b", "Working", since=now - 30), row("app", "idle", "Idle", since=now - 99))
+        today = agents.recap(h, now, live["rooms"])
+        assert today["seconds"] == 600 + 100 + 50 + 20 + 30
+        assert today["projects"] == [{"project": "app", "seconds": 750}, {"project": "other", "seconds": 50}]
+        assert [(a["name"], a["project"], a["seconds"]) for a in today["agents"]] == \
+            [("New name", "app", 700), ("Earlier work", "other", 50), ("b", "app", 30), ("Earlier work", "app", 20)]
+        assert today["seconds"] == sum(p["seconds"] for p in today["projects"]) == sum(a["seconds"] for a in today["agents"])
+
+
+def test_total_does_not_drop_when_an_agent_stops():
+    with tempfile.TemporaryDirectory() as tmp:
+        root = use_root(tmp)
+        board.make_server("127.0.0.1", 0).server_close()
+        transcript(root, "-x-app", "s1", [text("hi")])
+        (root / "sessions" / "1.json").write_text(json.dumps({"sessionId": "s1", "statusUpdatedAt": (time.time() - 100) * 1000}))
+        agents.listing = lambda: [{"sessionId": "s1", "cwd": "/x/app", "name": "Alpha", "status": "busy"}]
+        board.shared["previous"] = None
+        board.refresh()
+        running = board.shared["state"]["today"]["seconds"]
+        assert running >= 100
+        agents.listing = lambda: [{"sessionId": "s1", "cwd": "/x/app", "name": "Alpha", "status": "idle"}]
+        (root / "sessions" / "1.json").write_text(json.dumps({"sessionId": "s1", "statusUpdatedAt": time.time() * 1000}))
+        board.refresh()
+        assert board.shared["state"]["today"]["seconds"] >= running
+        assert len(lines_of(agents.HISTORY)) == 1
 
 
 def test_snapshot_shape_and_fields():
@@ -347,35 +413,6 @@ def test_subagents_and_link():
         assert a["since"] == 5.0
 
 
-def test_record_edges():
-    with tempfile.TemporaryDirectory() as tmp:
-        h = Path(tmp) / "history.jsonl"
-        now = time.time()
-        before = snap(row("app", "s1", "Working", since=None), row("app", "s2", "Working", since=now - 50, family="sonnet"))
-        after = snap(row("app", "s1", "Idle", since=None), row("app", "s3", "Idle", since=now, family="haiku"))
-        agents.record(h, before, after, now)
-        lines = [json.loads(x) for x in h.read_text().splitlines()]
-        assert lines == [{"at": now, "project": "app", "family": "opus", "seconds": 0}], "no start time gives 0 seconds; a closed agent is not a finish"
-        agents.record(h, snap(row("app", "s4", "Needs you", since=now - 9)), snap(row("app", "s4", "Idle", since=now)), now)
-        assert len(h.read_text().splitlines()) == 1, "Needs you to Idle is not a finish"
-
-
-def test_recap_edges():
-    with tempfile.TemporaryDirectory() as tmp:
-        h = Path(tmp) / "history.jsonl"
-        now = time.time()
-        h.write_text("\n".join([
-            json.dumps({"at": now, "project": "a", "family": "haiku", "seconds": 0}),
-            json.dumps({"at": now, "project": "b", "family": "haiku", "seconds": 0}),
-            "not json",
-            json.dumps({"at": now}),
-        ]) + "\n")
-        assert agents.recap(h, now) == {"finished": 2, "models": {"haiku": 2}, "busiest": None}, "no working seconds means no busiest project"
-        with h.open("a") as f:
-            f.write(json.dumps({"at": now, "project": "c", "family": "opus", "seconds": 30}) + "\n")
-        assert agents.recap(h, now)["busiest"] == "c"
-
-
 def test_detail_without_text():
     with tempfile.TemporaryDirectory() as tmp:
         root = use_root(tmp)
@@ -504,7 +541,10 @@ def test_demo_matches_the_real_shape():
         transcript(root, "-x-app", "s1", [text("hi")])
         agents.listing = lambda: [{"sessionId": "s1", "cwd": "/x/app", "name": "Alpha", "status": "busy"}]
         real, made_up = agents.snapshot(), demo.snapshot()
-        assert real.keys() == made_up.keys() and real["today"].keys() == made_up["today"].keys()
+        assert real.keys() == made_up.keys() and agents.recap(agents.HISTORY, 0).keys() == made_up["today"].keys()
+        today = made_up["today"]
+        assert today["seconds"] == sum(a["seconds"] for a in today["agents"]) == sum(p["seconds"] for p in today["projects"])
+        assert today["agents"][0].keys() == {"name", "project", "family", "seconds"} and today["projects"][0].keys() == {"project", "seconds"}
         assert real["rooms"][0]["agents"][0].keys() == made_up["rooms"][0]["agents"][0].keys()
         assert agents.detail("s1").keys() == demo.detail("demo-0").keys() and demo.detail("nope") is None
 

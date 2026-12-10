@@ -61,11 +61,13 @@ def refresh():
             print(f"{type(e).__name__}: {e} (running {sys.executable})", file=sys.stderr, flush=True)
         shared["state"] = {**shared["state"], "error": message}
         return
-    try:
-        if source is agents:
+    if source is agents:
+        try:
             agents.record(agents.HISTORY, shared["previous"], current, current["now"])
-    except OSError as e:  # a full disk costs the recap a line, not the whole page
-        print(f"history: {e}", file=sys.stderr)
+        except OSError as e:  # a full disk costs the recap a line, not the whole page
+            print(f"history: {e}", file=sys.stderr)
+        # After record, so the total does not dip for one refresh when an agent stops.
+        current["today"] = agents.recap(agents.HISTORY, current["now"], current["rooms"])
     shared["previous"] = current
     shared["state"] = current
 

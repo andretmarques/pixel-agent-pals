@@ -18,6 +18,16 @@ CAST = [
     ("recipe-box", "Import grandma's recipes", "sonnet", "high", 5, 8, 38,
      [(0, "Working", "Turn 214 scanned cards into text"), (45, "Working", "Check the odd measurements")]),
 ]
+# Hours worked so far today, by agent; the projects and the total are summed from these.
+DAY = [("Build the launch countdown", "moonbase-app", "opus", 2.4), ("Fix the landing page on phones", "moonbase-app", "sonnet", 0.9),
+       ("Design the new sound engine", "pocket-synth", "fable", 1.6), ("Rename the presets", "pocket-synth", "haiku", 0.2),
+       ("Import grandma's recipes", "recipe-box", "sonnet", 0.9)]
+AGENTS = [{"name": n, "project": p, "family": f, "seconds": int(h * 3600)} for n, p, f, h in sorted(DAY, key=lambda r: -r[3])]
+PROJECTS = {}
+for _row in AGENTS:
+    PROJECTS[_row["project"]] = PROJECTS.get(_row["project"], 0) + _row["seconds"]
+TODAY = {"seconds": sum(PROJECTS.values()), "agents": AGENTS,
+         "projects": [{"project": p, "seconds": s} for p, s in sorted(PROJECTS.items(), key=lambda r: -r[1])]}
 
 
 def _agent(index, now):
@@ -36,7 +46,7 @@ def snapshot():
     now, rooms = clock(), {}
     for i, row in enumerate(CAST):
         rooms.setdefault(row[0], []).append(_agent(i, now))
-    return {"now": now, "today": {"finished": 14, "models": {"fable": 1, "opus": 6, "sonnet": 4, "haiku": 3}, "busiest": "moonbase-app"},
+    return {"now": now, "today": TODAY,
             "rooms": [{"project": name, "agents": rows} for name, rows in rooms.items()]}
 
 
