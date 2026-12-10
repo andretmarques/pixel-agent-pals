@@ -137,19 +137,28 @@ def statusline(rest):
     except ValueError:
         seen = {}
     limits = seen.get("rate_limits") if isinstance(seen, dict) else None
-    windows = {k: v for k, v in limits.items() if k in agents.WINDOWS and isinstance(v, dict)} if isinstance(limits, dict) else {}
-    if windows:
+    windows = {k: v for k, v in limits.items() if k in agents.WINDOWS and isinstance(v, dict) and agents._number(v.get("used_percentage"))} if isinstance(limits, dict) else {}
+    saved = {k: v for k, v in windows.items() if agents._number(v.get("resets_at"))}  # the studio needs the reset time too
+    if saved:
+        new = agents.PLAN.with_suffix(f".{os.getpid()}.new")  # one per session, so two at once never share a file
         try:
-            new = agents.PLAN.with_suffix(".new")
-            new.write_text(json.dumps({"at": time.time(), **windows}))
+            new.write_text(json.dumps({"at": time.time(), **saved}))
             new.replace(agents.PLAN)  # in one step, so the studio never reads half a file
-        except OSError:
-            pass  # the status line must still print
+        except OSError:  # a failed save must not stop the status line
+            try:
+                new.unlink(missing_ok=True)
+            except OSError:
+                pass
     if rest:
-        done = subprocess.run(rest[0] if len(rest) == 1 else rest, shell=len(rest) == 1, input=raw, capture_output=True)
-        sys.stdout.buffer.write(done.stdout)
-        return
-    words = [f"{agents.WINDOWS[k] if k != 'five_hour' else '5-hour'} {round(v['used_percentage'])}%" for k, v in windows.items() if isinstance(v.get("used_percentage"), (int, float))]
+        try:
+            done = subprocess.run(rest[0] if len(rest) == 1 else rest, shell=len(rest) == 1, input=raw, capture_output=True)
+        except OSError:
+            done = None  # the person's command can't start: print the limits instead
+        # a shell, ours or one the person named, reports a command it cannot run with exit 126 or 127 and no output
+        if done is not None and not (done.returncode in (126, 127) and not done.stdout):
+            sys.stdout.buffer.write(done.stdout)
+            return
+    words = [f"{agents.WINDOWS[k] if k != 'five_hour' else '5-hour'} {round(v['used_percentage'])}%" for k, v in windows.items()]
     print(" · ".join(words))
 
 
@@ -162,6 +171,9 @@ def uninstall():
         COMMAND.unlink()
     for name in ("run", "key", "history.jsonl", "settings.json", "log.txt", "plan.json"):
         (DATA / name).unlink(missing_ok=True)
+    for leftover in DATA.glob("plan*.new"):  # a status line run that was killed before its save
+        if leftover.is_file():
+            leftover.unlink(missing_ok=True)
     shutil.rmtree(DATA / "app")
     try:
         DATA.rmdir()
