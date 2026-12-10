@@ -909,6 +909,8 @@ def test_statusline_prints_the_limits_when_its_own_command_cannot_start():
         for command in ("missing-command-x", str(plain)):  # one string: the shell reports it with exit 127 or 126
             r = run_statusline(tmp, limits(23.5), command)
             assert r.returncode == 0 and r.stdout == b"5-hour 24% \xc2\xb7 week 140%\n", (command, r.returncode, r.stdout, r.stderr)
+        r = run_statusline(tmp, limits(23.5), "bash", str(Path(tmp) / "missing.sh"))  # separate words: bash starts, and reports its script with exit 127
+        assert r.returncode == 0 and r.stdout == b"5-hour 24% \xc2\xb7 week 140%\n", (r.returncode, r.stdout, r.stderr)
 
 
 def test_statusline_keeps_the_output_of_a_script_that_ends_with_127():

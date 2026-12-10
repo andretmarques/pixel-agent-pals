@@ -153,8 +153,8 @@ def statusline(rest):
             done = subprocess.run(rest[0] if len(rest) == 1 else rest, shell=len(rest) == 1, input=raw, capture_output=True)
         except OSError:
             done = None  # the person's command can't start: print the limits instead
-        # a shell reports a command it cannot run with exit 126 or 127 and no output
-        if done is not None and not (len(rest) == 1 and done.returncode in (126, 127) and not done.stdout):
+        # a shell, ours or one the person named, reports a command it cannot run with exit 126 or 127 and no output
+        if done is not None and not (done.returncode in (126, 127) and not done.stdout):
             sys.stdout.buffer.write(done.stdout)
             return
     words = [f"{agents.WINDOWS[k] if k != 'five_hour' else '5-hour'} {round(v['used_percentage'])}%" for k, v in windows.items()]
