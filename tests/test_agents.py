@@ -1573,7 +1573,7 @@ def test_going_home_looks_at_helpers_and_the_status_word():
         assert [a["name"] for a in s["rooms"][0]["agents"]] == ["quiet", "run"], "a helper that wrote 5 minutes ago and a live process with an unknown word stay"
         assert sorted(a["name"] for a in s["home"]) == ["bare", "late", "nopid"]
         by = {a["name"]: a for a in s["home"]}
-        assert by["late"]["since"] == log.stat().st_mtime, "the list says when the last sign of life was: its helper's"
+        assert by["late"]["since"] == (root / "projects" / "-x-app" / "late" / "subagents" / "agent-1.jsonl").stat().st_mtime, "the list says when the last sign of life was: its helper's"
         assert by["bare"]["since"] == (root / "projects" / "-x-app" / "bare.jsonl").stat().st_mtime, "without a status time the transcript time is the sign"
         assert agents.describe(listing[3], now, {})["since"] is None, "describe keeps what Claude Code says"
 
