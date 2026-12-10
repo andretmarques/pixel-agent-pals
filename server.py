@@ -14,7 +14,7 @@ POLL_SECONDS = 10
 NOT_FOUND = "Can't find Claude Code on this computer."
 BLOCKED = "Your computer is blocking access to Claude Code's files. The README says how to allow it."
 UNREADABLE = "Can't read the agents right now. This may be out of date."
-shared = {"state": {"now": None, "rooms": [], "home": [], "today": None}, "previous": None}
+shared = {"state": {"now": None, "rooms": [], "home": [], "today": None, "tokens": None, "plan": None}, "previous": None}
 source = agents  # the demo module takes its place in demo mode
 
 
@@ -63,6 +63,10 @@ def refresh():
             shared["previous"] = current  # before the recap, so a failure there never records the same stretch twice
             # After record, so the total does not dip for one refresh when an agent stops.
             current["today"] = agents.recap(agents.HISTORY, current["now"], current["rooms"])
+            try:
+                current["tokens"] = agents.tokens(current["now"])
+            except OSError as e:  # a transcript that can't be read costs the count, not the whole page
+                print(f"tokens: {e}", file=sys.stderr)
     except Exception as e:
         message = NOT_FOUND if isinstance(e, FileNotFoundError) else BLOCKED if isinstance(e, PermissionError) else UNREADABLE
         if shared["state"].get("error") != message:  # once per outage, not every 10 seconds

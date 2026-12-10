@@ -31,7 +31,7 @@ URL = f"http://localhost:7257/{server.key()}/"
 CROWD = [
     ("bike-route-finder", "Avoid steep hills", "opus", "max", 3, 7, 52, [(0, "Working", "Compare three elevation maps")]),
     ("bike-route-finder", "Write the trail guide", "haiku", "medium", 1, 5, 6, [(0, "Working", "Writing trails.md")]),
-    ("plant-diary", "Remind me to water", "sonnet", "medium", 2, 4, 17, [(0, "Working", "Run the reminder tests")]),
+    ("plant-diary", "Remind me to water", "sonnet", "medium", 2, 4, 17, [(0, "Working trouble", "Run the reminder tests")]),
     ("plant-diary", "Sort the photo album", "haiku", "low", 4, 4, 3, [(0, "Idle", "")]),
     ("tiny-library", "Scan book covers", "opus", "high", 1, 3, 28, [(0, "Needs you", "Two editions share this cover. Keep both?")]),
     ("tiny-library", "Speed up the search", "fable", "xhigh", 5, 6, 64, [(0, "Working", "Measure the slowest searches")]),
@@ -139,6 +139,10 @@ def main():
             page.click(".gone")
             page.wait_for_timeout(500)
             save(page, "home")
+            page = studio(browser, 1180, 820, 50)
+            page.click(".board")
+            page.wait_for_timeout(500)
+            save(page, "today")
             phone = studio(browser, 390, 844, 25)
             phone.screenshot(path=work / "shot-front.png")
             phone.evaluate("scrollTo(0, document.querySelector('.rooms section').getBoundingClientRect().top + scrollY + 660)")
