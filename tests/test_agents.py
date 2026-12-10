@@ -863,10 +863,22 @@ def test_done_context_and_trouble():
     assert agents.context([text("no counts")]) is None
     test = lambda id, cmd="python3 -m pytest": call("Bash", id, command=cmd)
     failed = lambda id, error=True: {"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": id, "content": "x", "is_error": error}]}}
-    assert agents.trouble([test("t1"), failed("t1")])
-    assert not agents.trouble([test("t1"), failed("t1"), test("t2"), failed("t2", False)]), "fixed since"
-    assert not agents.trouble([test("t1", "ls -la"), failed("t1")]), "only tests, builds and linters count"
-    assert agents.trouble([test("t1"), failed("t1"), test("t2", "ls"), failed("t2", False)]), "another command doesn't fix a test"
+    with tempfile.TemporaryDirectory() as tmp:
+        root = use_root(tmp)
+
+        def trouble_of(*records):
+            transcript(root, "-x-app", "t", list(records))
+            return agents.trouble(root / "projects" / "-x-app" / "t.jsonl")
+        assert trouble_of(test("t1"), failed("t1"))
+        assert not trouble_of(test("t1"), failed("t1"), test("t2"), failed("t2", False)), "fixed since"
+        assert not trouble_of(test("t1", "ls -la"), failed("t1")), "only tests, builds and linters count"
+        assert trouble_of(test("t1"), failed("t1"), test("t2", "ls"), failed("t2", False)), "another command doesn't fix a test"
+        replies = [text(f"reply {i}") for i in range(80)]
+        assert trouble_of(test("t1"), failed("t1"), *replies), "a failed check stays after 80 replies"
+        assert not trouble_of(test("t1"), failed("t1"), *replies, test("t2"), failed("t2", False)), "a later passing check clears it"
+        odd = {"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": ["t9"], "content": "x", "is_error": True}]}}
+        odd_call = {"type": "assistant", "message": {"content": [{"type": "tool_use", "id": ["t9"], "name": "Bash", "input": {"command": "pytest"}}]}}
+        assert trouble_of(test("t1"), failed("t1"), odd_call, odd), "a list id is no id"
 
 
 def test_pull_requests_it_opened():
@@ -880,6 +892,31 @@ def test_pull_requests_it_opened():
             call("mcp__github__create_pull_request", "m1", title="x"), made("m1", '{"html_url": "https://github.com/me/lib/pull/12"}'),
             call("Bash", "b4", command="gh api repos/me/app/pulls -f title=t -f head=h"), made("b4", '{"html_url":"https://github.com/me/app/pull/4"}')])
         assert agents.pull_requests(root / "projects/-x-app/s1.jsonl") == ["https://github.com/me/app/pull/4", "https://github.com/me/lib/pull/12", "https://github.com/me/app/pull/3"]
+
+
+def test_pull_requests_and_list_ids_do_not_stop_a_read():
+    with tempfile.TemporaryDirectory() as tmp:
+        root = use_root(tmp)
+        transcript(root, "-x-app", "s1", [
+            call("Bash", "b1", command="gh pr create --fill"), {"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "b1", "content": "https://github.com/me/app/pull/3"}]}},
+            {"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": ["b9"], "content": "https://github.com/me/app/pull/7"}]}},
+            {"type": "assistant", "message": {"content": [{"type": "tool_use", "id": ["b9"], "name": "Bash", "input": {"command": "gh pr create"}}]}}])
+        assert agents.pull_requests(root / "projects/-x-app/s1.jsonl") == ["https://github.com/me/app/pull/3"]
+
+
+def test_odd_records_do_not_stop_a_snapshot():
+    with tempfile.TemporaryDirectory() as tmp:
+        root = use_root(tmp)
+        now = time.time()
+        transcript(root, "-x-app", "odd", [
+            user("run it"), launch("t1", now - 60), call("Bash", "b1", command="pytest"),
+            {"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "b1", "content": "x", "is_error": True}]}},
+            ["backgroundTaskId", "<task-id>", "tool_result", "Bash", "/pull/"],
+            {"type": "user", "sessionId": ["s"], "message": {"content": [{"type": "tool_result", "tool_use_id": ["x"], "content": "/pull/"}]}},
+            {"type": "assistant", "message": {"content": [{"type": "tool_use", "id": ["x"], "name": "Bash", "input": {"command": "pytest"}}]}}])
+        agents.listing = lambda: [{"sessionId": "odd", "cwd": "/x/app", "name": "Odd", "status": "idle", "pid": 7}]
+        a = agents.snapshot()["rooms"][0]["agents"][0]
+        assert (a["state"], a["trouble"]) == ("Waiting", True), "the background command and the failed check still count"
 
 
 def test_tokens_today_count_each_reply_once():

@@ -343,7 +343,7 @@ def recent_projects(path):
     return found
 
 
-EMPTY = {"turns": [], "plan": [], "model": None, "effort": None, "projects": [], "tasks": [], "pulls": []}
+EMPTY = {"turns": [], "plan": [], "model": None, "effort": None, "projects": [], "tasks": [], "pulls": [], "trouble": False}
 STOPS = {"TaskStop", "KillShell", "KillBash"}
 TASK_ID = re.compile(r"<task-id>\s*([\w-]{1,80})\s*</task-id>")
 
@@ -412,7 +412,8 @@ def digest(path, helper=False):
     model, effort = next(((_message(r)["model"], r.get("effort")) for r in _scan(path, [b'"type":"assistant"'])
                           if r.get("type") == "assistant" and _message(r).get("model") not in (None, SYNTHETIC)), (None, None))
     return {"turns": turns[::-1], "plan": plan[::-1], "model": model, "effort": effort, "projects": [] if helper else recent_projects(path),  # only a main agent has a room
-            "tasks": [] if helper else tasks(path), "pulls": [] if helper else pull_requests(path)}
+            "tasks": [] if helper else tasks(path), "pulls": [] if helper else pull_requests(path),
+            "trouble": False if helper else trouble(path)}
 
 
 def finished(turns):
@@ -432,18 +433,21 @@ def context(turns):
     return None
 
 
-def trouble(turns):
-    """True when the newest test, build or lint command the agent ran failed. Shortcut: only Bash calls, judged by their words."""
-    checks, failed = {}, False
-    for turn in turns:
-        for use in _uses(turn):
-            command = (use.get("input") or {}).get("command") if isinstance(use.get("input"), dict) else None
-            if use.get("name") == "Bash" and isinstance(command, str) and CHECKS.search(command):
-                checks[use.get("id")] = True
-        for item in _items(turn) if turn.get("type") == "user" else ():
-            if item.get("type") == "tool_result" and checks.pop(item.get("tool_use_id"), False):
-                failed = item.get("is_error") is True
-    return failed
+def trouble(path):
+    """True when the newest test, build or lint command the agent ran failed. Read newest first, so a result comes before the call
+    it answers; a later passing check clears it. Shortcut: only Bash calls, judged by their words."""
+    results = {}  # tool id -> whether its result is an error
+    for rec in _scan(path, [b'"tool_result"', b'"Bash"']):
+        if rec.get("isSidechain"):
+            continue
+        for item in _items(rec) if rec.get("type") == "user" else ():
+            if item.get("type") == "tool_result" and isinstance(item.get("tool_use_id"), str):
+                results.setdefault(item["tool_use_id"], item.get("is_error") is True)
+        for use in _uses(rec):
+            command = use["input"].get("command") if isinstance(use.get("input"), dict) else None
+            if use.get("name") == "Bash" and isinstance(command, str) and CHECKS.search(command) and isinstance(use.get("id"), str) and use["id"] in results:
+                return results[use["id"]]
+    return False
 
 
 def pull_requests(path):
@@ -453,9 +457,9 @@ def pull_requests(path):
         for item in _items(rec):
             if item.get("type") == "tool_result":
                 links = PULL.findall(json.dumps(item.get("content"))[:20_000])
-                if links:
-                    results[item.get("tool_use_id")] = links[0]
-            elif item.get("type") == "tool_use" and item.get("id") in results:
+                if links and isinstance(item.get("tool_use_id"), str):
+                    results[item["tool_use_id"]] = links[0]
+            elif item.get("type") == "tool_use" and isinstance(item.get("id"), str) and item["id"] in results:
                 inp = item.get("input") if isinstance(item.get("input"), dict) else {}
                 command = inp.get("command") if isinstance(inp.get("command"), str) else ""
                 if "create_pull_request" in (item.get("name") or "") or PULL_MADE.search(command):
@@ -816,7 +820,7 @@ def describe(agent, now, sessions, log=None):
     return {"id": sid, "name": name or "Unnamed agent", "family": family(seen["model"]),
             "model": model_name(seen["model"]), "effort": seen["effort"], "state": state,
             "activity": doing, "done": state == "Idle" and finished(seen["turns"]), "context": context(seen["turns"]),
-            "trouble": state != "Needs you" and trouble(seen["turns"]), "pulls": seen["pulls"],
+            "trouble": state != "Needs you" and seen["trouble"], "pulls": seen["pulls"],
             "progress": list(points) if points else None,
             "since": since,
             "link": f"https://claude.ai/code/{bridge}" if isinstance(bridge, str) and bridge.startswith("session_") else None,
