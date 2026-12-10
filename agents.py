@@ -1023,8 +1023,11 @@ def tokens(now):
     for log in logs:
         if modified(log) >= midnight and left > 0:
             kept = _usage.setdefault(log, [0, {}])
-            if kept[0] > log.stat().st_size:  # rewritten
-                kept[:] = [0, {}]
+            try:
+                if kept[0] > log.stat().st_size:  # rewritten
+                    kept[:] = [0, {}]
+            except OSError:
+                continue  # removed since the search
             left -= _read_usage(log, kept, left, day)
     for log in [p for p in _usage if p not in names]:
         del _usage[log]
