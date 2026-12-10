@@ -16,8 +16,8 @@ COVERED = {
     "now": "the clock every time on the page is counted from",
     "id": "tells agents apart; never shown",
     "rooms": ("each project is a room",), "project": ("each project is a room",), "agents": ("each agent",),
-    "name": ("shows the agent's name", "name you gave"), "family": ("the hat tells you the model",), "model": ("model",),
-    "effort": ("effort",), "state": ("needs you", "status"), "activity": ("speech bubble",), "progress": ("task list",),
+    "name": ("shows the agent's name", "name you gave"), "family": ("the hat tells you the model",), "model": ("name, model, effort, status",),
+    "effort": ("name, model, effort, status",), "state": ("name, model, effort, status",), "activity": ("speech bubble",), "progress": ("task list",),
     "since": ("time on the task",), "link": ("open in claude",), "subagents": ("helpers",), "steps": ("recent steps",), "message": ("last message",),
     "home": ("gone home", "went home"), "today": ("worked today",), "seconds": ("how long your agents worked",), "projects": ("on which projects",),
 }
@@ -42,7 +42,7 @@ def check_sources(root):
     if not record.exists():
         return [f"docs/pictures.json is missing. Run: {stamp.COMMAND}"]
     if json.loads(record.read_text())["inputs"] != stamp.inputs(root):
-        return [f"The pictures are older than the files that shape them ({', '.join(stamp.SOURCES)}). Run: {stamp.COMMAND}, then commit docs/. If people will notice the change, describe it in README.md too."]
+        return [f"The pictures are older than the files that shape them ({', '.join(stamp.SOURCES)}, the idle time in agents.py). Run: {stamp.COMMAND}, then commit docs/. If people will notice the change, describe it in README.md too."]
     return []
 
 
@@ -126,7 +126,7 @@ def check_numbers(readme, want):
 def crowd_size():
     """Rooms and agents on one screen in crowd.png: the demo plus the extra agents of _tools/pictures.py, at second 25."""
     crowd = next(ast.literal_eval(n.value) for n in ast.parse((ROOT / "_tools/pictures.py").read_text()).body if isinstance(n, ast.Assign) and getattr(n.targets[0], "id", "") == "CROWD")
-    with mock.patch.object(demo, "CAST", demo.CAST + crowd), mock.patch.object(demo, "clock", lambda: demo.LOOP * 1000 + 25):
+    with mock.patch.object(demo, "CAST", demo.CAST + crowd), mock.patch.object(demo, "clock", lambda: demo.LOOP + 25):
         rooms = demo.snapshot()["rooms"]
     return len(rooms), sum(len(r["agents"]) for r in rooms)
 
@@ -158,7 +158,7 @@ def keys_of(value):
 def state_keys():
     keys = set()
     for second in range(0, demo.LOOP, 5):
-        with mock.patch.object(demo, "clock", lambda: demo.LOOP * 1000 + second):
+        with mock.patch.object(demo, "clock", lambda: demo.LOOP + second):
             keys |= keys_of(demo.snapshot()) | keys_of(demo.detail("demo-1"))
     return keys
 
@@ -175,17 +175,15 @@ def check_keys(readme, keys, covered):
     return problems
 
 
-def check_everything(root=ROOT):
-    readme = (root / "README.md").read_text()
-    return [*check_sources(root), *check_pictures(readme, root), *check_sections(readme), *check_commands(readme, (root / "pals.py").read_text()),
-            *check_numbers(readme, code_numbers()), *check_keys(readme, state_keys(), COVERED)]
+README = (ROOT / "README.md").read_text()
+
+
+def check_everything():
+    return [*check_sources(ROOT), *check_pictures(README, ROOT), *check_sections(README), *check_commands(README, (ROOT / "pals.py").read_text()),
+            *check_numbers(README, code_numbers()), *check_keys(README, state_keys(), COVERED)]
 
 
 # ---------- tests of the checks ----------
-
-README = (ROOT / "README.md").read_text()
-PALS = (ROOT / "pals.py").read_text()
-
 
 def fake_root(tmp):
     """A small repo with its pictures made: stamp.write records what they were made from."""
@@ -212,6 +210,9 @@ def test_a_changed_source_fails_until_the_pictures_are_remade():
         assert check_sources(root) == []
         (root / "web/studio.css").write_text("--wood: #000;\n")
         fails(check_sources(root), "older than", stamp.COMMAND)
+        stamp.write(root, root / "docs")
+        with mock.patch.object(stamp, "HOME_SECONDS", HOME_SECONDS + 60):
+            fails(check_sources(root), "older than", "idle time")
         (root / "docs/pictures.json").unlink()
         fails(check_sources(root), "pictures.json is missing", stamp.COMMAND)
         for name in ("web/studio.css", "demo.py", "qr.py", "server.py", "_tools/pictures.py"):
@@ -219,11 +220,13 @@ def test_a_changed_source_fails_until_the_pictures_are_remade():
         fails(check_sources(root), "none of")
 
 
-def test_line_endings_make_no_difference():
+def test_line_endings_and_leftover_files_make_no_difference():
     with tempfile.TemporaryDirectory() as tmp:
         root = fake_root(tmp)
         (root / "demo.py").write_bytes(b"demo.py\r\n")
-        assert check_sources(root) == []
+        for name in ("web/.DS_Store", "web/.studio.css.swp", "web/studio.css~", "docs/._a.png"):
+            (root / name).write_text("left behind")
+        assert check_sources(root) == [] and check_pictures("![A studio](docs/a.png)", root) == []
 
 
 def test_every_picture_is_made_by_the_script_shown_and_described():
@@ -257,16 +260,14 @@ def test_a_section_without_a_picture_fails():
 
 
 def test_the_command_table_and_pals_py_match_both_ways():
-    assert options_of(PALS) == ({"start", "demo", "stop", "uninstall", "serve"}, {"--local", "--wifi", "--port"})
-    table = "| Command | What it does |\n|---|---|\n" + "\n".join(f"| `pixel-agent-pals{c}` | x |" for c in ("", " demo", " start --local", " start --wifi", " start --port", " stop", " uninstall"))
-    assert check_commands(table, PALS) == []
-    fails(check_commands(table.replace("| `pixel-agent-pals stop` | x |\n", ""), PALS), "no row for `pixel-agent-pals stop`")
-    fails(check_commands(table + "\n| `pixel-agent-pals restart` | x |", PALS), "lists `restart`")
-    fails(check_commands(table.replace("--port", ""), PALS), "no row with --port")
-    fails(check_commands(table + "\n| `pixel-agent-pals start --fast` | x |", PALS), "lists --fast")
-    fails(check_commands(table, PALS.replace('"--port"', '"--port", "--quiet"')), "no row with --quiet")
-    fails(check_commands(table, PALS.replace('"stop", ', '"stop", "restart", ')), "no row for `pixel-agent-pals restart`")
-    fails(check_commands("| Command |\n|---|", PALS), "Found no commands")
+    source = 'p.add_argument("command", choices=["start", "stop", "serve"])\np.add_argument("--port", type=int)\n'
+    table = "\n".join(f"| `pixel-agent-pals{c}` | x |" for c in ("", " start --port NUMBER", " stop"))
+    assert check_commands(table, source) == []
+    fails(check_commands(table.replace("pals stop", "pals"), source), "no row for `pixel-agent-pals stop`")
+    fails(check_commands(table + "\n| `pixel-agent-pals restart` | x |", source), "lists `restart`")
+    fails(check_commands(table.replace("--port", ""), source), "no row with --port")
+    fails(check_commands(table + "\n| `pixel-agent-pals start --fast` | x |", source), "lists --fast")
+    fails(check_commands("| Command |\n|---|", source), "Found no commands")
     fails(check_commands(table, "x = 1"), "Found no commands")
 
 
@@ -276,13 +277,10 @@ def test_numbers_in_the_readme_are_the_codes():
     fails(check_numbers("idle for 20 minutes. Six projects.", want), "minutes is 20", "30")
     fails(check_numbers("idle for 30 minutes. Seven projects.", want), "rooms is Seven")
     fails(check_numbers("Nothing about it.", want), "doesn't state the minutes", "doesn't state the rooms")
-    found = code_numbers()
-    assert found["oldest Python"][1] == "3.9" and found["rooms on one screen"][1] == 6 and found["agents on one screen"][1] == 12 and found["port"][1] == 7257
 
 
 def test_a_new_key_of_the_page_fails_until_it_is_listed():
     keys = state_keys()
-    assert {"rooms", "home", "today", "steps", "message", "subagents", "seconds"} <= keys
     assert check_keys(README, keys, COVERED) == []
     fails(check_keys(README, keys | {"mood"}, COVERED), "receives 'mood'", "COVERED")
     fails(check_keys(README, keys, {**COVERED, "ghost": "gone"}), "no longer receives")

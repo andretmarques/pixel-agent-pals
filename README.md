@@ -30,7 +30,7 @@ An agent with a question stops working until you notice. Here it walks to the fr
 
 ### Keep track of several projects at once
 
-Every desk shows the agent's name, model, effort, status, time on the task and how far through its task list it is. The speech bubble says what it's doing right now. Six projects with twelve agents fit on one screen the size of an iPad. An agent sits in the room of the project its last tool calls touched, which may not be the folder it started in. An agent keeps the name you gave it. Without one it gets the title Claude Code wrote for the session, or its first request until that title arrives, so a name can change once. A link in a name shows only the site's name. When two projects share a folder name, each room shows the folder above it too.
+Every desk shows the agent's name, model, effort, status, time on the task and how far through its task list it is. The speech bubble says what it's doing right now. Six projects with twelve agents fit on one screen the size of an iPad. An agent sits in the room of the project its last tool calls touched, which may not be the folder it started in. An agent keeps the name you gave it. Without one it gets the title Claude Code wrote for the session, or its first request until a title arrives. Links in those show only the site's name. When two projects share a folder name, the second one to appear shows the folder above it too.
 
 ![Six rooms with twelve agents, two of them waiting at the front desk](docs/crowd.png)
 
@@ -42,7 +42,7 @@ Tap an agent for its question, last message and recent steps. With Remote Contro
 
 ### Let finished agents go home
 
-An agent that has been idle for 30 minutes waves, walks out and frees its desk. It walks back in when it starts working again. The sign at the front desk counts who is home, and tapping it lists them and how long each has been idle. An agent that needs you never leaves.
+An agent that has been idle for 30 minutes, with no helper at work, waves, walks out and frees its desk. It walks back in when it starts working again. The sign at the front desk counts who is home, and tapping it lists them and how long each has been idle. An agent that needs you never leaves.
 
 ![The list of agents that went home, open beside the studio, with the sign 2 gone home at the front desk](docs/home.png)
 
@@ -105,9 +105,10 @@ This can happen on a Mac when `~/.claude` is on an external disk, because macOS 
 
 There's nothing to build. Clone the repo and run `python3 pals.py demo --local`, then `python3 tests/test_agents.py` before you open a pull request. [CLAUDE.md](CLAUDE.md) says where everything lives.
 
-The pictures in this README are made from the made-up studio in `demo.py`, never by hand. When you change how the page looks, run this (it needs [uv](https://docs.astral.sh/uv/) and ffmpeg) and commit the pictures it changes:
+The pictures in this README are made from the made-up studio in `demo.py`, never by hand. When you change how the page looks, remake them and commit the ones that changed. You need [uv](https://docs.astral.sh/uv/), ffmpeg and port 7257, so stop the studio first if it uses that port. The first line installs the browser that draws them, once:
 
 ```sh
+uv run --no-project --with playwright playwright install chromium
 uv run --no-project --with playwright python _tools/pictures.py
 ```
 
