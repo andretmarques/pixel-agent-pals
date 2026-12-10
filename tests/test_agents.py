@@ -866,6 +866,72 @@ def test_plan_comes_from_the_status_line():
             agents.PLAN = kept
 
 
+def run_statusline(home, stdin, *args):
+    """The real command, in its own process, with its files in a temporary folder."""
+    import subprocess
+    env = {**os.environ, "PIXEL_AGENT_PALS_HOME": str(home)}
+    return subprocess.run([sys.executable, str(Path(pals.__file__)), "statusline", *args], input=stdin, capture_output=True, env=env, timeout=60)
+
+
+def limits(five, week=140):
+    return json.dumps({"rate_limits": {"five_hour": {"used_percentage": five, "resets_at": 500}, "seven_day": {"used_percentage": week, "resets_at": 50}}}).encode()
+
+
+def test_statusline_skips_a_limit_that_is_not_a_number():
+    with tempfile.TemporaryDirectory() as tmp:
+        for bad in (float("nan"), float("inf"), "x"):
+            r = run_statusline(tmp, limits(bad))
+            assert r.returncode == 0 and r.stdout == b"week 140%\n", (bad, r.returncode, r.stdout, r.stderr)
+
+
+def test_statusline_prints_the_limits_when_its_own_command_cannot_start():
+    with tempfile.TemporaryDirectory() as tmp:
+        plain = Path(tmp) / "plain"
+        plain.write_text("#!/bin/sh\necho hi\n")  # not executable
+        for command in ("missing-command-x", str(plain)):
+            r = run_statusline(tmp, limits(23.5), command, "arg")
+            assert r.returncode == 0 and r.stdout == b"5-hour 24% \xc2\xb7 week 140%\n", (command, r.returncode, r.stdout, r.stderr)
+
+
+def test_statusline_runs_its_own_command_with_the_same_input():
+    with tempfile.TemporaryDirectory() as tmp:
+        body = limits(23.5)
+        for args in (("cat",), ("cat", "-")):
+            r = run_statusline(tmp, body, *args)
+            assert r.returncode == 0 and r.stdout == body, (args, r.returncode, r.stdout, r.stderr)
+
+
+def test_statusline_leaves_no_temporary_file_behind():
+    with tempfile.TemporaryDirectory() as tmp:
+        home = Path(tmp)
+        assert run_statusline(tmp, limits(23.5)).returncode == 0
+        assert sorted(p.name for p in home.iterdir()) == ["plan.json"]
+        (home / "plan.json").unlink()
+        (home / "plan.json" / "kept").mkdir(parents=True)  # the replace fails: plan.json is a folder
+        r = run_statusline(tmp, limits(23.5))
+        assert r.returncode == 0 and sorted(p.name for p in home.iterdir()) == ["plan.json"], (r.stderr, sorted(p.name for p in home.iterdir()))
+
+
+def test_statusline_writes_past_a_leftover_plan_new_folder():
+    with tempfile.TemporaryDirectory() as tmp:
+        home = Path(tmp)
+        (home / "plan.new").mkdir()
+        r = run_statusline(tmp, limits(23.5))
+        assert r.returncode == 0 and json.loads((home / "plan.json").read_text())["five_hour"]["used_percentage"] == 23.5, r.stderr
+
+
+def test_two_sessions_at_once_each_finish_cleanly():
+    with tempfile.TemporaryDirectory() as tmp:
+        results = []
+        workers = [threading.Thread(target=lambda: results.append(run_statusline(tmp, limits(23.5)))) for _ in range(4)]
+        for w in workers:
+            w.start()
+        for w in workers:
+            w.join()
+        assert [r.returncode for r in results] == [0] * 4, [r.stderr for r in results]
+        assert sorted(p.name for p in Path(tmp).iterdir()) == ["plan.json"]
+
+
 def test_settings_survive_bad_files():
     with tempfile.TemporaryDirectory() as tmp:
         pals.SETTINGS = Path(tmp) / "settings.json"
