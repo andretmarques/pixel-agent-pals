@@ -747,6 +747,42 @@ def test_threads_sit_beside_the_coordinator_that_started_them():
         assert (idle["app"][0]["state"], idle["app"][0]["activity"]) == ("Idle", ""), "with every thread idle it has nothing to wait on"
 
 
+def test_ended_threads_are_read_once():
+    with tempfile.TemporaryDirectory() as tmp:
+        root = use_root(tmp)
+        agents._rooms.clear()
+        app = make_repo(Path(tmp) / "code", "pals")
+        for i in range(70):
+            transcript(root, "-disk", f"t{i}", [spawned(f"session_01L{i}"), call("Edit", f"e{i}", file_path=str(app / "board.py"))])
+        real, calls = agents.recent_projects, []
+
+        def counting(path):
+            calls.append(path)
+            return real(path)
+        with mock.patch.object(agents, "recent_projects", counting):
+            agents.recent_leads(time.time())
+            first = len(calls)
+            agents.recent_leads(time.time())
+        assert first == 70 and len(calls) == first, (first, len(calls))
+
+
+def test_clones_share_a_room_after_a_restart():
+    with tempfile.TemporaryDirectory() as tmp:
+        root = use_root(tmp)
+
+        def clone(where):
+            d = make_repo(Path(tmp) / where, "pals")
+            (d / ".git" / "config").write_text('[remote "origin"]\n\turl = https://github.com/acme/pals.git\n')
+            return d
+        first, second = clone("work"), clone("tmp")
+        assert agents.repository(first) == "pals"
+        agents.HISTORY.write_text(json.dumps({"at": time.time(), "id": "a", "name": "A", "project": "pals", "family": "opus", "seconds": 5, "folder": str(first)}) + "\n")
+        agents._labels.clear()
+        agents._known.clear()
+        agents._loaded[0] = False
+        assert agents.repository(second) == "pals", "the second clone, looked up first, shares the first one's room"
+
+
 def launch(task, at):
     return {"type": "user", "timestamp": time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime(at)),
             "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "b" + task, "content": "started"}]},

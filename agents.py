@@ -102,6 +102,9 @@ def _load():
             _labels[name], _known[where] = where, name
             if _identity(where):
                 _known[_identity(where)] = name
+            remote = origin(Path(where) / ".git")
+            if remote:  # a clone looked up first after a restart still shares this room
+                _known.setdefault(("remote", remote), name)
 
 
 def label(folder, remote=None):
@@ -726,19 +729,26 @@ def coordinator(path):
     return found
 
 
+_places = {}  # log -> (change time, room or None): an ended thread keeps its room until its log changes
+
+
 def thread_room(path):
     """The room a thread had, running or ended: the one it was given, else the project most of its newest calls named; else None."""
     sid = path.stem
     if sid in _rooms:
         return _rooms[sid][0]
-    count = collections.Counter(p for names in _cached(path)["projects"] for p in names)
-    return count.most_common(1)[0][0] if count else None
+    changed = modified(path)
+    if path in _places and _places[path][0] == changed:
+        return _places[path][1]
+    count = collections.Counter(p for names in recent_projects(path) for p in names)
+    _places[path] = (changed, count.most_common(1)[0][0] if count else None)
+    return _places[path][1]
 
 
 def recent_leads(now):
     """Coordinators of threads whose logs changed in the last LEAD_SECONDS, running or ended: id -> the newest change, and the room
     of its newest thread that worked in a project. A thread often runs for a minute or two, so its coordinator outlives it here."""
-    found = {}
+    found, recent = {}, set()
     try:
         logs = sorted((modified(p), p) for p in PROJECTS.glob("*/*.jsonl"))
     except OSError:
@@ -746,6 +756,7 @@ def recent_leads(now):
     for mtime, path in logs:
         if now - mtime > LEAD_SECONDS:
             continue
+        recent.add(path)
         lead = coordinator(path)
         if not lead:
             continue
@@ -754,6 +765,8 @@ def recent_leads(now):
         where = thread_room(path)
         if where and where not in UNPLACED:
             seen["room"] = where  # newest last
+    for path in [p for p in _places if p not in recent]:
+        del _places[path]
     return found
 
 
