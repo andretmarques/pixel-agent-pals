@@ -387,26 +387,28 @@ def _when(rec):
         return None
 
 
-_tasks = {}  # log -> [bytes read, {task id: launch time}, {finished task ids}]: read again only from where it stopped
-TASK_NEEDLES = re.compile(b"|".join(re.escape(n) for n in (b"backgroundTaskId", b"<task-id>", *(f'"{n}"'.encode() for n in STOPS))))  # one pass per piece
+_followed = {}  # log -> [bytes read, {task id: launch time}, {finished task ids}, {check id: number of its call}, (number, failed) of the newest check that has a result, calls read]
+_following = threading.Lock()  # guards _followed and the reads that fill it; never _lock, which name lookups hold during a first read
+FOLLOW = re.compile(b"|".join(re.escape(n) for n in (b"backgroundTaskId", b"<task-id>", b'"Bash"', *(f'"{n}"'.encode() for n in STOPS))))  # one pass per piece
 
 
-def tasks(path):
-    """Launch times of the background commands a session started that have not finished, oldest first. A launch leaves
-    toolUseResult.backgroundTaskId; a finish is a notice naming the same id in a user message, a queued message, or a call that stops it."""
-    with _lock:
-        entry = _tasks.setdefault(path, [0, {}, set()])
+def follow(path):
+    """What a log says about its background commands and checks: the launch times of the commands still running, oldest first, and
+    whether the newest check that has a result failed. Only what is new is read, and what was read stays until the log is rewritten."""
+    with _following:
         try:
-            if path.stat().st_size < entry[0]:  # rewritten shorter
-                entry[:] = [0, {}, set()]
+            size = path.stat().st_size
         except OSError:
-            return []
-        launched, done = entry[1], entry[2]
-        for piece in _pieces(path, entry):
-            if not TASK_NEEDLES.search(piece):
+            return [], False
+        kept = _followed.get(path)
+        if kept is None or size < kept[0]:  # new, or rewritten shorter
+            kept = _followed[path] = [0, {}, set(), {}, None, 0]
+        launched, finished, waiting = kept[1], kept[2], kept[3]
+        for piece in _pieces(path, kept):
+            if not (FOLLOW.search(piece) or any(w.encode() in piece for w in waiting)):
                 continue
             for line in piece.split(b"\n"):
-                if not TASK_NEEDLES.search(line):
+                if not (FOLLOW.search(line) or any(w.encode() in line for w in waiting)):
                     continue
                 try:
                     rec = json.loads(line)
@@ -417,18 +419,30 @@ def tasks(path):
                 result = rec.get("toolUseResult")
                 if isinstance(result, dict) and isinstance(result.get("backgroundTaskId"), str):
                     launched.setdefault(result["backgroundTaskId"], _when(rec))
-                notices = [i.get("text") for i in _items(rec) if i.get("type") == "text" and rec.get("type") == "user"]  # the agent's own reply only quotes one
-                if rec.get("type") == "queue-operation":
-                    notices.append(rec.get("content"))
-                if rec.get("type") == "attachment" and isinstance(rec.get("attachment"), dict) and rec["attachment"].get("type") == "queued_command":
-                    notices.append(rec["attachment"].get("prompt"))
+                kind, notices = rec.get("type"), []
+                if kind == "user":  # a notice the agent quotes in its own reply does not finish a command
+                    notices = [i.get("text") for i in _items(rec) if i.get("type") == "text"]
+                    for i in _items(rec):
+                        tool = i.get("tool_use_id")
+                        if i.get("type") == "tool_result" and isinstance(tool, str) and tool in waiting:
+                            number = waiting.pop(tool)
+                            if kept[4] is None or number > kept[4][0]:
+                                kept[4] = (number, i.get("is_error") is True)
+                elif kind == "queue-operation":
+                    notices = [rec.get("content")]
+                elif kind == "attachment" and isinstance(rec.get("attachment"), dict) and rec["attachment"].get("type") == "queued_command":
+                    notices = [rec["attachment"].get("prompt")]
                 for said in notices:
                     if isinstance(said, str) and "<task-notification>" in said:
-                        done.update(TASK_ID.findall(said))
-                for i in _items(rec):
-                    if i.get("type") == "tool_use" and i.get("name") in STOPS and isinstance(i.get("input"), dict):
-                        done.update(v for k, v in i["input"].items() if k in ("task_id", "shell_id", "bash_id") and isinstance(v, str))
-        return sorted(t for k, t in launched.items() if k not in done and t)
+                        finished.update(TASK_ID.findall(said))
+                for use in _uses(rec):
+                    inp = use["input"] if isinstance(use.get("input"), dict) else {}
+                    if use.get("name") in STOPS:
+                        finished.update(v for k, v in inp.items() if k in ("task_id", "shell_id", "bash_id") and isinstance(v, str))
+                    if use.get("name") == "Bash" and isinstance(use.get("id"), str) and isinstance(inp.get("command"), str) and CHECKS.search(inp["command"]):
+                        kept[5] += 1
+                        waiting[use["id"]] = kept[5]
+        return sorted(t for k, t in launched.items() if k not in finished and t), bool(kept[4] and kept[4][1])
 
 
 def digest(path, helper=False):
@@ -442,9 +456,9 @@ def digest(path, helper=False):
     plan = [r for r in _scan(path, [b"update_plan", b"TodoWrite"]) if any(u.get("name") in PLAN_TOOLS for u in _uses(r))]
     model, effort = next(((_message(r)["model"], r.get("effort")) for r in _scan(path, [b'"type":"assistant"'])
                           if r.get("type") == "assistant" and _message(r).get("model") not in (None, SYNTHETIC)), (None, None))
+    launches, failed = ([], False) if helper else follow(path)
     return {"turns": turns[::-1], "plan": plan[::-1], "model": model, "effort": effort, "projects": [] if helper else recent_projects(path),  # only a main agent has a room
-            "tasks": [] if helper else tasks(path), "pulls": [] if helper else pull_requests(path),
-            "trouble": False if helper else trouble(path)}
+            "tasks": launches, "pulls": [] if helper else pull_requests(path), "trouble": failed}
 
 
 def finished(turns):
@@ -462,23 +476,6 @@ def context(turns):
             if used:
                 return round(min(1, used / (CONTEXT if used <= CONTEXT else LARGE_CONTEXT)), 2)
     return None
-
-
-def trouble(path):
-    """True when the newest test, build or lint command the agent ran failed. Read newest first, so a result comes before the call
-    it answers; a later passing check clears it. Shortcut: only Bash calls, judged by their words."""
-    results = {}  # tool id -> whether its result is an error
-    for rec in _scan(path, [b'"tool_result"', b'"Bash"']):
-        if rec.get("isSidechain"):
-            continue
-        for item in _items(rec) if rec.get("type") == "user" else ():
-            if item.get("type") == "tool_result" and isinstance(item.get("tool_use_id"), str):
-                results.setdefault(item["tool_use_id"], item.get("is_error") is True)
-        for use in _uses(rec):
-            command = use["input"].get("command") if isinstance(use.get("input"), dict) else None
-            if use.get("name") == "Bash" and isinstance(command, str) and CHECKS.search(command) and isinstance(use.get("id"), str) and use["id"] in results:
-                return results[use["id"]]
-    return False
 
 
 def pull_requests(path):

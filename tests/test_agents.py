@@ -834,15 +834,15 @@ def test_a_command_started_long_ago_still_counts():
         log.parent.mkdir(parents=True)
         filler = (b'{"type":"progress","data":"' + b"c" * 1000 + b'"}\n') * 9500  # about 9.5 MB between the launch and the end
         log.write_bytes(compact(launch("t1", now - 3600)).encode() + b"\n" + filler + compact(text("still going")).encode() + b"\n")
-        assert len(agents.tasks(log)) == 1, "a launch more than 8 MB back is still running"
+        assert len(agents.follow(log)[0]) == 1, "a launch more than 8 MB back is still running"
         agents.listing = lambda: [{"sessionId": "long", "cwd": "/x/app", "name": "Long", "status": "idle", "pid": 7}]
         assert agents.snapshot()["rooms"][0]["agents"][0]["state"] == "Waiting"
         with log.open("ab") as f:
             f.write(compact(finished("t1")).encode() + b"\n")
         os.utime(log, (time.time() + 1,) * 2)
-        assert agents.tasks(log) == [], "the next read drops it"
+        assert agents.follow(log)[0] == [], "the next read drops it"
         log.write_bytes(compact(launch("t2", now - 60)).encode() + b"\n")
-        assert len(agents.tasks(log)) == 1, "a log rewritten shorter is read again from its start"
+        assert len(agents.follow(log)[0]) == 1, "a log rewritten shorter is read again from its start"
 
 
 def test_a_finish_is_read_where_claude_code_writes_it():
@@ -856,10 +856,10 @@ def test_a_finish_is_read_where_claude_code_writes_it():
         }
         for name, notice in notices.items():
             transcript(root, "-x-app", name, [launch(f"{name}1", now - 60), notice])
-            assert agents.tasks(root / "projects" / "-x-app" / f"{name}.jsonl") == [], name
+            assert agents.follow(root / "projects" / "-x-app" / f"{name}.jsonl")[0] == [], name
         quoted = {"type": "user", "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "bquoted1", "content": "<task-id>quoted1</task-id>"}]}}
         transcript(root, "-x-app", "quoted", [launch("quoted1", now - 60), quoted])
-        assert len(agents.tasks(root / "projects" / "-x-app" / "quoted.jsonl")) == 1, "a tool result that only quotes the id is not a finish"
+        assert len(agents.follow(root / "projects" / "-x-app" / "quoted.jsonl")[0]) == 1, "a tool result that only quotes the id is not a finish"
 
 
 def test_a_plan_update_with_a_number_as_done_is_ignored():
@@ -883,12 +883,33 @@ def test_odd_session_files_do_not_blank_the_page():
         assert by["a"]["since"] is None and by["b"]["since"] is None and by["c"]["since"] == 2000.0
 
 
+def test_a_failed_check_keeps_its_cue_after_large_replies():
+    with tempfile.TemporaryDirectory() as tmp:
+        root = use_root(tmp)
+        failed = {"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "b1", "content": "x", "is_error": True}]}}
+        transcript(root, "-x-app", "big", [call("Bash", "b1", command="pytest"), failed, *[text("x" * 500_000) for _ in range(20)]])
+        log = root / "projects" / "-x-app" / "big.jsonl"
+        assert agents.follow(log)[1] is True, "20 replies of 500 KB after the failed check do not clear it"
+        assert agents._followed[log][0] == log.stat().st_size, "the next read starts where this one stopped"
+
+
+def test_a_name_lookup_does_not_wait_for_a_first_read():
+    with tempfile.TemporaryDirectory() as tmp:
+        use_root(tmp)
+        folder, done = make_repo(tmp, "alpha"), []
+        with agents._following:  # a first read of a log is in progress
+            worker = threading.Thread(target=lambda: done.append(agents.label(str(folder))))
+            worker.start()
+            worker.join(5)
+            assert not worker.is_alive() and done == ["alpha"], "a name lookup does not wait for a log read"
+
+
 def test_a_notice_the_agent_quotes_does_not_finish_a_command():
     with tempfile.TemporaryDirectory() as tmp:
         root = use_root(tmp)
         now = time.time()
         transcript(root, "-x-app", "quote", [launch("t1", now - 60), text("<task-notification>\n<task-id>t1</task-id>\n</task-notification>")])
-        assert len(agents.tasks(root / "projects" / "-x-app" / "quote.jsonl")) == 1, "a notice in the agent's own reply is a quote"
+        assert len(agents.follow(root / "projects" / "-x-app" / "quote.jsonl")[0]) == 1, "a notice in the agent's own reply is a quote"
 
 
 def test_a_log_is_followed_line_by_line():
@@ -933,9 +954,12 @@ def test_done_context_and_trouble():
     with tempfile.TemporaryDirectory() as tmp:
         root = use_root(tmp)
 
+        fresh = iter(range(1000))
+
         def trouble_of(*records):
-            transcript(root, "-x-app", "t", list(records))
-            return agents.trouble(root / "projects" / "-x-app" / "t.jsonl")
+            name = f"t{next(fresh)}"  # each case is its own log: follow keeps what it read of a log
+            transcript(root, "-x-app", name, list(records))
+            return agents.follow(root / "projects" / "-x-app" / f"{name}.jsonl")[1]
         assert trouble_of(test("t1"), failed("t1"))
         assert not trouble_of(test("t1"), failed("t1"), test("t2"), failed("t2", False)), "fixed since"
         assert not trouble_of(test("t1", "ls -la"), failed("t1")), "only tests, builds and linters count"
