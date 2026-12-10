@@ -981,9 +981,21 @@ def test_uninstall_removes_a_status_line_file_a_killed_run_left():
         (Path(tmp) / "app/pals.py").touch()
         (Path(tmp) / "plan.json").write_text("{}")
         (Path(tmp) / "plan.4242.new").write_text("{}")
+        (Path(tmp) / "plan.new").write_text("{}")  # the name the version before this one wrote
         pals.uninstall()
         stop.assert_called_once_with()
-        assert not (Path(tmp) / "plan.4242.new").exists() and not (Path(tmp) / "app").exists()
+        assert not Path(tmp).exists(), list(Path(tmp).iterdir())
+
+
+def test_uninstall_finishes_past_a_folder_named_like_a_status_line_file():
+    with tempfile.TemporaryDirectory() as tmp, mock.patch.object(pals, "DATA", Path(tmp)), mock.patch.object(pals, "COMMAND", Path(tmp) / "no-command"), \
+            mock.patch.object(pals, "stop"), mock.patch("builtins.print"):
+        (Path(tmp) / "app").mkdir()
+        (Path(tmp) / "app/pals.py").touch()
+        for name in ("plan.new", "plan.4242.new"):
+            (Path(tmp) / name).mkdir()
+        pals.uninstall()
+        assert not (Path(tmp) / "app").exists()
 
 
 def test_settings_survive_bad_files():

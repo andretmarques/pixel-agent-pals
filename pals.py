@@ -170,8 +170,9 @@ def uninstall():
         COMMAND.unlink()
     for name in ("run", "key", "history.jsonl", "settings.json", "log.txt", "plan.json"):
         (DATA / name).unlink(missing_ok=True)
-    for leftover in DATA.glob("plan.*.new"):  # a status line run that was killed before its save
-        leftover.unlink(missing_ok=True)
+    for leftover in DATA.glob("plan*.new"):  # a status line run that was killed before its save
+        if leftover.is_file():
+            leftover.unlink(missing_ok=True)
     shutil.rmtree(DATA / "app")
     try:
         DATA.rmdir()
