@@ -1,8 +1,11 @@
 import * as art from './art.js';
 
 const REFRESH = 10000, FPS = 12, WALK = 46, WAVE = 1.6, DARK = 0.8, VISIT = 6;   // seconds: the goodbye wave, the lights going out, a coordinator's stop at a desk
-const LOBBY = 52, LOW_WALL = 66, HIGH_WALL = 100;      // art pixels
-const PLATE = 6.5, MIN_DESK = 11.75, BOARD = 19.5, SOUND = 5.5, CALL = 8;   // rem: name plate height, narrowest desk, whiteboard with its button, button alone, narrowest question
+const LOBBY = 52, HIGH_WALL = 100;      // art pixels
+const PLATE = 6.5, BOARD = 19.5, SOUND = 5.5, CALL = 8;   // rem: name plate height, whiteboard with its button, button alone, narrowest question
+// Roomy first. When a screen such as a tablet can't hold every room, desks narrow and walls drop until it does,
+// so the rooms never scroll away from the front desk: [narrowest desk in rem, lowest wall in art pixels, pixel sizes, air under each row].
+const FITS = [[11.75, 66, [5, 4, 3], 20], [10.5, 56, [4, 3], 8], [10.5, 46, [3, 2], 6]];
 const HELPER = { big: 34, mini: 17 }, BESIDE = 24;   // floor each helper needs, and room for a coordinator beside a thread in line, in art pixels
 const EFFORTS = { low: 'Low', medium: 'Medium', high: 'High', xhigh: 'Extra high', max: 'Max' };
 
@@ -94,10 +97,10 @@ function put(node, zone, x, y, w, h) {
 
 /* ---------- Layout: rooms share rows, every row is as tall as the screen allows ---------- */
 
-function pack(scale) {
+function pack(scale, [desk, wall] = FITS[0]) {
   const rem = parseFloat(getComputedStyle(document.documentElement).fontSize);
   const w = Math.ceil(document.documentElement.clientWidth / scale), phone = w < 180;
-  const max = Math.max(1, Math.floor(w / Math.ceil((MIN_DESK * rem) / scale))), front = Math.ceil((PLATE * rem) / scale);
+  const max = Math.max(1, Math.floor(w / Math.ceil((desk * rem) / scale))), front = Math.ceil((PLATE * rem) / scale);
   const rooms = data.rooms.map((room) => ({ ...room, cols: Math.min(room.agents.length, max) }));
   let rows = [];
   for (const room of rooms) {
@@ -118,7 +121,7 @@ function pack(scale) {
     rows = tighter.sort((a, b) => rooms.indexOf(a.rooms[0]) - rooms.indexOf(b.rooms[0]));
   }
   const lineH = front + 58;
-  for (const row of rows) row.min = LOW_WALL + front + 8 + lineH * (Math.max(...row.rooms.map((r) => Math.ceil(r.agents.length / r.cols))) - 1);
+  for (const row of rows) row.min = wall + front + 8 + lineH * (Math.max(...row.rooms.map((r) => Math.ceil(r.agents.length / r.cols))) - 1);
   const waiting = queue().length;
   // Questions come before decoration: with a line at the desk, the plant and then the whiteboard make room.
   // Whoever still doesn't fit waits at their own desk.
@@ -129,15 +132,19 @@ function pack(scale) {
   const calls = phone ? waiting : Math.min(waiting, Math.max(1, Math.floor(free() / call)));
   const note = phone && data.home.length ? Math.ceil((3 * rem) / scale) : 0;   // the "gone home" sign takes a line of its own on a phone
   const lobbyH = phone ? 20 + note + 36 * Math.max(1, waiting) + Math.ceil((7 * rem) / scale) : LOBBY;
-  return { scale, w, phone, front, lineH, rows, board, hideBoard, from, calls, note, lobbyH, min: lobbyH + rows.reduce((sum, r) => sum + r.min, 0) };
+  return { scale, w, wall, phone, front, lineH, rows, board, hideBoard, from, calls, note, lobbyH, min: lobbyH + rows.reduce((sum, r) => sum + r.min, 0) };
 }
 
 function layout() {
-  // The largest pixels that still leave each row some air; otherwise the smallest, and the page may scroll.
+  // The roomiest fit, with the largest pixels that leave each row some air, or else its smallest pixels if they fit at all.
+  // Nothing fits: the tightest, and the page scrolls. A phone always scrolls, at the smallest roomy pixels.
   const full = () => Math.floor(innerHeight / plan.scale);
-  for (const scale of [5, 4, 3]) {
-    plan = pack(scale);
-    if (!plan.phone && plan.min + plan.rows.length * 20 <= full()) break;
+  fit: for (const tier of FITS) {
+    for (const scale of tier[2]) {
+      plan = pack(scale, tier);
+      if (plan.phone ? scale === 3 : plan.min + plan.rows.length * tier[3] <= full()) break fit;
+    }
+    if (plan.phone || plan.min <= full()) break;
   }
   const { scale, w, front, lineH, rows, lobbyH, phone } = plan;
   const scrolls = phone || plan.min > full();
@@ -145,7 +152,7 @@ function layout() {
   let y = scrolls ? lobbyH : 0;
   const zones = [];
   rows.forEach((row) => {
-    const floor = Math.min(Math.round(spare * 0.65), 2 * HELPER.big), wallH = Math.min(HIGH_WALL, LOW_WALL + spare - floor), h = row.min + spare;
+    const floor = Math.min(Math.round(spare * 0.65), 2 * HELPER.big), wallH = Math.min(HIGH_WALL, plan.wall + spare - floor), h = row.min + spare;
     let x = 0, used = 0;
     for (const room of row.rooms) {
       used += room.cols;
@@ -349,7 +356,8 @@ function labels() {
   const { scale: s, low } = plan, focused = document.activeElement?.dataset?.open, here = new Set(everyone().map((a) => a.id));
   for (const id of nodes.keys()) if (!here.has(id)) nodes.delete(id);
   $('.rooms').replaceChildren(...plan.zones.map((z) => {
-    const sign = put(el('h2', z.w * s < 260 ? 'sign tight' : 'sign', z.project), z, z.w / 2, low ? 6 : 13);
+    const tight = plan.wall < FITS[0][1];   // a lowered wall: the name goes up to the lights and bubbles keep to one line
+    const sign = put(el('h2', tight || z.w * s < 260 ? 'sign tight' : 'sign', z.project), z, z.w / 2, tight ? 2 : low ? 6 : 13);
     sign.style.maxWidth = `${z.w * s - 24}px`;
     const list = el('ul');
     z.agents.forEach((a, i) => {
@@ -361,7 +369,7 @@ function labels() {
         ask.dataset.for = a.id;
         item.append(ask);
       } else if ((a.state === 'Working' || a.state === 'Waiting') && a.activity && !stand?.visit) {
-        const bubble = put(el('p', 'bubble', el('span', 'clip', a.activity)), z, seat.x, seat.y - art.height(a.family) - (low ? 2 : 4));
+        const bubble = put(el('p', tight ? 'bubble one' : 'bubble', el('span', 'clip', a.activity)), z, seat.x, seat.y - art.height(a.family) - (low ? 2 : 4));
         bubble.style.maxWidth = `${z.slot * s - 12}px`;
         bubble.dataset.for = a.id;
         item.append(bubble);
@@ -379,6 +387,16 @@ function labels() {
     });
     return el('section', '', sign, list);
   }));
+  // A bubble that would reach up to the room's name keeps to one line, and if that's not enough, comes down over the head.
+  // Offsets leave out the transforms: a bubble hangs above its point, a sign is centered on it.
+  for (const sign of document.querySelectorAll('.rooms .sign')) {
+    const left = sign.offsetLeft - sign.offsetWidth / 2 - 3, right = left + sign.offsetWidth + 6, bottom = sign.offsetTop + sign.offsetHeight;
+    for (const bubble of sign.parentElement.querySelectorAll('.bubble:not(.ask)')) {
+      const meets = () => bubble.offsetLeft - bubble.offsetWidth / 2 < right && bubble.offsetLeft + bubble.offsetWidth / 2 > left && bubble.offsetTop - bubble.offsetHeight < bottom;
+      if (meets()) bubble.classList.add('one');
+      if (meets()) bubble.style.top = `${bottom + bubble.offsetHeight}px`;
+    }
+  }
 
   const line = queue().slice(0, plan.calls), more = queue().length - line.length, spots = callSpots(), { lobby, phone, board, from } = plan;
   if (line.length) $('.queue').replaceChildren(...line.map((a, k) => {
