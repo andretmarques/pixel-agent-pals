@@ -4,6 +4,7 @@ Every test uses a temporary folder, so the real ~/.claude and the real key are n
 """
 import http.client, json, os, plistlib, sys, tempfile, threading, time
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import agents, demo, pals, qr
@@ -107,8 +108,8 @@ def lines_of(h):
 
 def walk(snaps, project="app"):
     """Feeds snapshots to record one by one, like refresh does, and returns the day's total after each."""
-    agents._counted.clear()
     with tempfile.TemporaryDirectory() as tmp:
+        agents._counted.clear()
         h, before, totals = Path(tmp) / "history.jsonl", None, []
         for s in snaps:
             agents.record(h, before, s, s["now"])
@@ -815,40 +816,51 @@ def make_repo(parent, name, worktree_of=None):
     """An invented repository: a .git folder, or a .git file pointing into `worktree_of` the way a git worktree does."""
     d = Path(parent) / name
     d.mkdir(parents=True)
-    if worktree_of:
-        (d / ".git").write_text(f"gitdir: {worktree_of}/.git/worktrees/{name}\n")
-    else:
-        (d / ".git").mkdir()
+    (d / ".git").write_text(f"gitdir: {worktree_of}/.git/worktrees/{name}\n") if worktree_of else (d / ".git").mkdir()
     return d
 
 
-def test_repository_seen_through_worktrees():
+def test_repository_and_project_see_through_worktrees():
     with tempfile.TemporaryDirectory() as tmp:
-        main = make_repo(tmp, "alpha")
+        main, home = make_repo(tmp, "alpha"), Path(tmp) / "home"
         tree = make_repo(Path(tmp) / "elsewhere", "unrelated-name", worktree_of=main)
-        (main / "src").mkdir()
-        sub = make_repo(tmp, "outer-sub")
+        sub, dot, bad, bare = (make_repo(tmp, n) for n in ("outer-sub", ".hidden", "broken", "fix"))
+        (main / "src" / "deep").mkdir(parents=True)
         (sub / ".git").rmdir()
         (sub / ".git").write_text("gitdir: ../.git/modules/outer-sub\n")
-        dot = make_repo(tmp, ".hidden")
-        bad = make_repo(tmp, "broken")
         (bad / ".git").rmdir()
         (bad / ".git").write_bytes(b"\xff\xfe\x00")
-        (Path(tmp) / "plain").mkdir()
-        bare = Path(tmp) / "fix"
-        bare.mkdir()
+        (bare / ".git").rmdir()
         (bare / ".git").write_text(f"gitdir: {tmp}/tool.git/worktrees/fix\n")
-        assert agents.repository(bare) == "tool", "a worktree of a bare repository"
-        gone = Path(tmp) / "gone" / "deeper"
-        assert [agents.repository(p) for p in (main, main / "src", main / "src" / "missing.py", tree, tree / "x" / "y", sub)] == \
-            ["alpha", "alpha", "alpha", "alpha", "alpha", "outer-sub"]
-        assert [agents.repository(p) for p in (dot, dot / "x", bad, Path(tmp) / "plain", gone, "/", "/a\0b")] == [None] * 7
+        (home / "x").mkdir(parents=True)
+        (home / ".git").mkdir()
+        assert [agents.repository(p) for p in (main, main / "src", main / "src" / "missing.py", tree, tree / "x" / "y", sub, bare)] == \
+            ["alpha"] * 5 + ["outer-sub", "tool"]
+        assert [agents.repository(p) for p in (dot, dot / "x", bad, Path(tmp) / "gone" / "deeper", "/", "/a\0b")] == [None] * 6
+        assert [agents.project(str(p)) for p in (main / "src" / "deep", tree)] == ["alpha", "alpha"], "a subfolder or a worktree starts in the project's room"
+        with mock.patch.dict(os.environ, HOME=str(home)):
+            assert agents.repository(home / "x") is None and agents.project(str(home / "x")) == "x" and agents.project(str(home)) == "Home folder"
+        with mock.patch("os.path.ismount", lambda p: p == "/Volumes/Disk"):
+            assert agents.project("/Volumes/Disk") == "No project" and agents.project("/Volumes/Disk/app") == "app"
+
+
+def seen(tmp, cwd, picks):
+    """recent_projects of a session started in `cwd`; each pick is a folder, or a tuple of folders one call names. Oldest first."""
+    log = Path(tmp) / "t.jsonl"
+    log.write_text("".join(json.dumps({**call("Bash", str(i), command=" ".join(f"{p}/f" for p in (pick if isinstance(pick, tuple) else (pick,)))),
+                                       "cwd": str(cwd)}) + "\n" for i, pick in enumerate(picks)))
+    return agents.recent_projects(log)
+
+
+def room_after(tmp, cwd, picks):
+    agents._rooms.clear()
+    return agents.room("s", str(cwd), seen(tmp, cwd, picks))
 
 
 def test_recent_projects_reads_paths_in_any_value():
     with tempfile.TemporaryDirectory() as tmp:
-        root = use_root(tmp)
-        a, b = make_repo(tmp, "alpha"), make_repo(tmp, "beta")
+        root, a, b, spaced, home = use_root(tmp), make_repo(tmp, "alpha"), make_repo(tmp, "beta"), make_repo(tmp, "My Repo"), Path(tmp) / "home"
+        make_repo(home, "x")
         log = root / "t.jsonl"
         recs = [call("Edit", "1", file_path=f"{a}/x.py"),
                 call("Bash", "2", command=f"cd {a} && cp 'src.txt' \"{b}/dst.txt\"; ls /tmp"),
@@ -857,24 +869,29 @@ def test_recent_projects_reads_paths_in_any_value():
                 {**call("Edit", "5", file_path=f"{a}/h.py"), "isSidechain": True},
                 call("Bash", "6", command="curl https://example.com/a/b")]
         log.write_text("".join(json.dumps(r) + "\n" for r in recs))
-        assert agents.recent_projects(log) == ["beta", "alpha", "beta", "alpha"], "newest first, one per project a call names, none for the rest"
+        assert agents.recent_projects(log) == [["beta"], ["beta", "alpha"], ["alpha"]], "newest first, a project once per call, none for the rest"
         log.write_text("".join(json.dumps(call("Read", str(i), file_path=f"{a if i % 2 else b}/f")) + "\n" for i in range(50)))
         got = agents.recent_projects(log)
-        assert len(got) == agents.CALLS and got[0] == "alpha", "at most 20 calls"
-        assert agents.recent_projects(root / "missing.jsonl") == []
-
-
-def room_after(tmp, cwd, picks, sid="s"):
-    """The room of a session started in `cwd` whose newest calls touched `picks` (folders, oldest first)."""
-    agents._rooms.clear()
-    log = Path(tmp) / "t.jsonl"
-    log.write_text("".join(json.dumps({**call("Read", str(i), file_path=f"{p}/f"), "cwd": str(cwd)}) + "\n" for i, p in enumerate(picks)))
-    return agents.room(sid, str(cwd), agents.recent_projects(log))
+        assert len(got) == agents.CALLS and got[0] == ["alpha"] and agents.recent_projects(root / "missing.jsonl") == [], "at most 20 calls"
+        recs = [call("Edit", "1", file_path=f"{spaced}/f.py"), call("Bash", "2", command=f'cd "{spaced}" && ls'),
+                call("Bash", "3", command=f"git -C {a} status"), call("Bash", "4", command="cd ~/x")]
+        log.write_text("".join(json.dumps(r) + "\n" for r in recs))
+        with mock.patch.dict(os.environ, HOME=str(home)):
+            assert agents.recent_projects(log) == [["x"], ["alpha"], ["My Repo"], ["My Repo"]], "quoted paths whole, ~ expanded, unquoted as before"
+        # one call with 50,000 paths, and the same in a list
+        log.write_text(json.dumps(call("Bash", "1", command=" ".join(f"/q/d{i}/f" for i in range(50000)), more=[f"/q/e{i}/f" for i in range(50000)])) + "\n")
+        t = time.time()
+        agents.recent_projects(log)
+        assert time.time() - t < 0.5, time.time() - t
+        # helper transcripts are not searched for projects
+        log.write_text(json.dumps(call("Edit", "1", file_path=f"{a}/x.py")) + "\n")
+        (root / "h.jsonl").write_text(log.read_text())
+        assert agents._cached(root / "h.jsonl", helper=True)["projects"] == [] and agents._cached(log)["projects"] == [["alpha"]]
 
 
 def test_the_room_is_the_project_most_calls_touched():
     with tempfile.TemporaryDirectory() as tmp:
-        a, b, c = make_repo(tmp, "alpha"), make_repo(tmp, "beta"), make_repo(tmp, "gamma")
+        a, b, c, d = (make_repo(tmp, n) for n in ("alpha", "beta", "gamma", "delta"))
         outside = Path(tmp) / "scratch-workspaces" / "9"
         outside.mkdir(parents=True)
         plain = Path(tmp) / "plain"
@@ -890,53 +907,41 @@ def test_the_room_is_the_project_most_calls_touched():
         assert room_after(tmp, plain, [plain] * 6 + [b] * 14) == "beta", "and moves with enough calls elsewhere"
         assert room_after(tmp, plain, [b]) == "plain", "one call elsewhere does not move it"
         assert room_after(tmp, outside, [outside] * 3) == "No project", "its own folder counts for nothing"
+        assert room_after(tmp, a, [(a, b)] * 20) == "alpha", "a project named in every call has no edge over the start folder"
+        picks = [(b, c, d)] * 11 + [a] * 9
+        moved = room_after(tmp, a, picks)
+        assert moved in ("beta", "gamma", "delta") and agents.room("s", str(a), seen(tmp, a, picks)) == moved, "a tie: one of them, and the same next time"
         agents._rooms["s"] = ["gamma", time.time()]
-        assert agents.room("s", str(a), [a.name] * 3 + [b.name] * 3) == "gamma", "no majority: the room it had"
-        assert agents.room("s", str(a), [b.name] * 6) == "beta"
+        assert agents.room("s", str(a), [["alpha"]] * 3 + [["beta"]] * 3) == "gamma", "no majority: the room it had"
+        assert agents.room("s", str(a), [["beta"]] * 6) == "beta"
+        assert agents.room("s", str(a), [["alpha", "beta"]] * 6) == "beta", "a tie holding its room stays"
         assert agents.room("s", str(a), []) == "beta", "and it remembers"
-
-
-def test_a_disk_is_no_project():
-    kept = os.path.ismount
-    try:
-        os.path.ismount = lambda p: p == "/Volumes/Disk"
-        assert agents.project("/Volumes/Disk") == "No project" and agents.project("/Volumes/Disk/app") == "app"
-    finally:
-        os.path.ismount = kept
-
-
-def test_snapshot_puts_an_agent_in_the_room_it_works_in():
-    with tempfile.TemporaryDirectory() as tmp:
-        root = use_root(tmp)
-        a, b = make_repo(tmp, "alpha"), make_repo(tmp, "beta")
-        agents._rooms.clear()
-        junk = [call("Read", "j", file_path=1), {"type": "assistant", "message": "odd"}, call("Read", "k", file_path="/no/such/dir/at/all")]
+        root, junk = use_root(tmp), [call("Read", "j", file_path=1), {"type": "assistant", "message": "odd"}, call("Read", "k", file_path="/no/such/dir/at/all")]
         transcript(root, "-a", "s1", junk + [call("Edit", str(i), file_path=f"{b}/f{i}") for i in range(7)])
         transcript(root, "-a", "s2", [text("hello")])
+        agents._rooms.clear()
         agents.listing = lambda: [{"sessionId": s, "cwd": str(a), "name": s, "status": "busy"} for s in ("s1", "s2")]
-        assert [(r["project"], [x["id"] for x in r["agents"]]) for r in agents.snapshot()["rooms"]] == [("alpha", ["s2"]), ("beta", ["s1"])]
+        assert [(r["project"], [x["id"] for x in r["agents"]]) for r in agents.snapshot()["rooms"]] == [("alpha", ["s2"]), ("beta", ["s1"])], "through snapshot"
 
 
 def test_time_worked_follows_the_agent_between_projects():
     def at(project, state, t, since):
         return snap(row(project, "a", state, since=NOON + since), now=NOON + t)
     snaps = [at("one", "Working", t, 0) for t in range(0, 50, 10)] + [at("two", "Working", t, 0) for t in range(50, 90, 10)] + [at("two", "Idle", 90, 90)]
-    agents._counted.clear()
     with tempfile.TemporaryDirectory() as tmp:
+        agents._counted.clear()
         h, before, totals = Path(tmp) / "h.jsonl", None, []
         for s in snaps:
             agents.record(h, before, s, s["now"])
             totals.append(agents.recap(h, s["now"], s["rooms"])["seconds"])
             before = s
-        assert totals == sorted(totals), totals
+        assert totals == sorted(totals) and totals[-1] == 90, totals
         assert [(x["project"], x["seconds"]) for x in lines_of(h)] == [("one", 50), ("two", 40)], lines_of(h)
-        assert totals[-1] == 90
-    # a move in the same refresh as the stop: the old project gets the time
     agents._counted.clear()
     with tempfile.TemporaryDirectory() as tmp:
         h = Path(tmp) / "h.jsonl"
         agents.record(h, at("one", "Working", 0, 0), at("two", "Idle", 30, 30), NOON + 30)
-        assert [(x["project"], x["seconds"]) for x in lines_of(h)] == [("one", 30)]
+        assert [(x["project"], x["seconds"]) for x in lines_of(h)] == [("one", 30)], "a move in the same refresh as the stop: the old project gets the time"
 
 
 def first_name(tmp, records, source="derived", sid="n1"):
@@ -957,22 +962,22 @@ def test_a_made_up_name_becomes_the_first_request():
         assert first_name(tmp, [tool_only, {**user("hello?"), "isSidechain": True}, user(relay)], sid="n2") == "Fix the login page."
         cut = first_name(tmp, [user(long)], sid="n3")
         assert cut == "Please tidy every single one of the long and winding…" and len(cut) <= 60, cut
-        tagged = [("/init", "<command-message>init is analyzing</command-message>\n<command-name>/init</command-name>\n<command-args></command-args>"),
-                  ("/review the login page", "<command-message>review</command-message><command-name>/review</command-name><command-args>the login page</command-args>"),
-                  ("ls -la", "<bash-input>ls -la</bash-input>"),
-                  ("Real words.", "<local-command-caveat>Caveat: ignore.</local-command-caveat>"),
-                  ("Real words.", "<local-command-stdout>output</local-command-stdout>"),
-                  ("Real words.", "<system-reminder>\nremember\n</system-reminder>"),
-                  ("Fix the page.", "<ide_opened_file>a file</ide_opened_file>\nFix the page. Now.")]
-        for i, (want, raw) in enumerate(tagged):
-            first = [user(raw), user("Real words.")] if want == "Real words." else [user(raw)]
-            assert first_name(tmp, first, sid=f"t{i}") == want, (raw, want)
+        for i, (want, raw) in enumerate([("/init", "<command-message>init is analyzing</command-message>\n<command-name>/init</command-name>\n<command-args></command-args>"),
+                                         ("/review the login page", "<command-message>review</command-message><command-name>/review</command-name><command-args>the login page</command-args>"),
+                                         ("Fix the page.", "<ide_opened_file>a file</ide_opened_file>\nFix the page. Now.")]):
+            assert first_name(tmp, [user(raw)], sid=f"t{i}") == want, raw
+        for i, raw in enumerate(("<bash-input>echo hunter2</bash-input>", "<local-command-caveat>Caveat: ignore.</local-command-caveat>",
+                                 "<local-command-stdout>output</local-command-stdout>", "<system-reminder>\nremember\n</system-reminder>")):
+            assert first_name(tmp, [user(raw), user("Real words.")], sid=f"s{i}") == "Real words.", "Claude Code's own text and shell lines are skipped"
+        assert first_name(tmp, [user("<bash-input>echo hunter2</bash-input>")], sid="b1") == "Unnamed agent", "a shell line is never a name"
         assert first_name(tmp, [text("only the assistant")], sid="n4") == "Unnamed agent"
         assert first_name(tmp, None, sid="n5") == "Unnamed agent", "no transcript"
-        assert first_name(tmp, [user("Keep my name")], source="user", sid="n6") == "app-0b"
-        assert agents.detail("n6")["name"] == "app-0b"
+        assert first_name(tmp, [user("Keep my name")], source="user", sid="n6") == agents.detail("n6")["name"] == "app-0b"
         first_name(tmp, [user("Same in the details")], sid="n7")
         assert agents.detail("n7")["name"] == "Same in the details"
+        for bomb in ("<note>" + "x" * 1_000_000, "<command-name>" + "x" * 1_000_000, "<a>x</a>" * 80_000, "<a>" * 300_000):
+            t = time.time()
+            assert agents._asked(bomb) == "" and time.time() - t < 0.5, (bomb[:20], time.time() - t)
 
 
 def test_service_file():

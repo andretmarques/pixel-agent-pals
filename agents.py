@@ -2,7 +2,7 @@
 
 Claude Code's files under ~/.claude are undocumented, so every read tolerates missing or half-written data.
 """
-import collections, html, json, math, mmap, os, re, shutil, subprocess, time
+import collections, html, itertools, json, math, mmap, os, re, shutil, subprocess, time
 from pathlib import Path
 
 HOME = Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude")
@@ -47,6 +47,8 @@ def project(cwd):
         return "Home folder"
     if os.path.ismount(cwd):  # a session a Claude project started at the top of a disk
         return "No project"
+    if repository(cwd):
+        return repository(cwd)
     cwd = re.split(r"/\.claude/worktrees/|/task-workspaces/", cwd)[0]
     worktree = re.search(r"/([^/]+)-wt(/|$)", cwd)
     return worktree[1] if worktree else Path(cwd).name
@@ -55,8 +57,10 @@ def project(cwd):
 def repository(folder):
     """Folder name of the git repository holding `folder`, seen through worktrees. None outside one or for a dot name."""
     try:
-        folder = Path(folder)
+        folder, home = Path(folder), Path.home()
         for d in (folder, *folder.parents):
+            if d == home:  # people keep their settings in a repository there
+                return None
             git = d / ".git"
             if git.is_dir() or git.is_file():
                 tree = git.is_file() and re.search(r"^gitdir: (.*?)(?:/\.git|\.git)/worktrees/", git.read_text(), re.M)
@@ -173,27 +177,48 @@ def question(turns):
         return "Waiting for your answer"
 
 
-PATH = re.compile(r"(?<![\w.~/-])(?:/[^/\s\"'`;|&<>()$*?\\,:=]+){2,}")  # an absolute path at least two folders deep
+SEG = r"/[^/\s\"'`;|&<>()$*?\\,:=]+"
+PATH = re.compile(r"(?<![\w.~/-])(?:~(?:%s)+|(?:%s){2,})" % (SEG, SEG))  # unquoted: absolute two folders deep, or under ~
+QUOTED = re.compile(r"[\"'](~?/[^\"'\n]+)[\"']")  # quoted, so a folder name may hold spaces
+PATHS, LOOKUPS, LONGEST = 20, 256, 512  # paths read per call, folders searched per transcript, longest path searched: a transcript can hold any number
+
+
+def _strings(v):
+    if isinstance(v, str):
+        yield v
+    elif isinstance(v, (dict, list)):
+        for x in (v.values() if isinstance(v, dict) else v):
+            yield from _strings(x)
+
+
+def _paths(inp):
+    """Absolute paths in a tool call's input, lazily: a whole string value, quoted text, then unquoted text."""
+    for s in _strings(inp):
+        if s.startswith(("/", "~/")):
+            yield s
+        yield from QUOTED.findall(s)
+        yield from PATH.findall(s)
 
 
 def recent_projects(path):
-    """Projects named by the newest tool calls, newest first: one entry per project per call, from CALLS calls."""
-    found, named, seen, memo = [], 0, 0, {}
+    """Projects named by the newest tool calls that name one, newest first: a list of projects per call, CALLS calls at most."""
+    found, seen, memo = [], 0, {}
     for rec in _scan(path, [b'"tool_use"']):
         if rec.get("type") != "assistant" or rec.get("isSidechain"):
             continue
+        start = rec.get("cwd") if isinstance(rec.get("cwd"), str) else ""
         for use in reversed(_uses(rec)):
             seen += 1
-            paths = re.findall(PATH, json.dumps(use.get("input"), ensure_ascii=False))
-            start = rec.get("cwd") if isinstance(rec.get("cwd"), str) else ""
-            for p in paths:
-                if p not in memo:  # a folder inside the start folder that is no repository still belongs to the start folder
-                    own = project(start) if start and (p + "/").startswith(start.rstrip("/") + "/") else None
+            names = {}
+            for p in itertools.islice(_paths(use.get("input")), PATHS):
+                p = os.path.expanduser(p)
+                if p not in memo and len(p) < LONGEST and len(memo) < LOOKUPS:
+                    own = project(start) if start and (p + "/").startswith(start.rstrip("/") + "/") else None  # in the start folder, no repository
                     memo[p] = repository(p) or (own if own not in ("No project", "Home folder") else None)
-            names = list(dict.fromkeys(filter(None, (memo[p] for p in paths))))
-            found += names
-            named += bool(names)
-            if named == CALLS or seen == LOOK_BACK:
+                names[memo.get(p)] = None
+            names.pop(None, None)
+            found += [list(names)] if names else []
+            if len(found) == CALLS or seen == LOOK_BACK:
                 return found
     return found
 
@@ -201,7 +226,7 @@ def recent_projects(path):
 EMPTY = {"turns": [], "plan": [], "model": None, "effort": None, "projects": []}
 
 
-def digest(path):
+def digest(path, helper=False):
     """What the page reads from one transcript."""
     turns = []
     for rec in _scan(path, [b'"type":"user"', b'"type":"assistant"']):
@@ -212,19 +237,19 @@ def digest(path):
     plan = [r for r in _scan(path, [b"update_plan", b"TodoWrite"]) if any(u.get("name") in PLAN_TOOLS for u in _uses(r))]
     model, effort = next(((_message(r)["model"], r.get("effort")) for r in _scan(path, [b'"type":"assistant"'])
                           if r.get("type") == "assistant" and _message(r).get("model") not in (None, SYNTHETIC)), (None, None))
-    return {"turns": turns[::-1], "plan": plan[::-1], "model": model, "effort": effort, "projects": recent_projects(path)}
+    return {"turns": turns[::-1], "plan": plan[::-1], "model": model, "effort": effort, "projects": [] if helper else recent_projects(path)}  # only a main agent has a room
 
 
 _digests, KEPT = {}, 64  # path -> (mtime, digest): only the newest version of a file, since each can hold megabytes
 
 
-def _cached(path):
+def _cached(path, helper=False):
     if path is None:
         return EMPTY
     mtime, kept = modified(path), _digests.get(path)
     if kept and kept[0] == mtime:
         return kept[1]
-    seen = digest(path)
+    seen = digest(path, helper)
     _digests.pop(path, None)
     _digests[path] = (mtime, seen)
     for old in list(_digests)[:-KEPT]:
@@ -257,7 +282,7 @@ def subagents(session, now):
         meta = meta if isinstance(meta, dict) else {}
         if meta.get("finished"):
             continue
-        seen = _cached(log)
+        seen = _cached(log, helper=True)
         model = seen["model"] or meta.get("model")
         found.append({"id": log.stem, "name": meta.get("description") or meta.get("agentType") or "Subagent", "family": family(model),
                       "model": model_name(model), "effort": seen["effort"] or meta.get("effort"), "state": "Working"})
@@ -268,31 +293,44 @@ _rooms = {}  # session id -> [room, last seen]: the room an agent had stays whil
 
 
 def room(sid, cwd, projects):
-    """The project most of the newest calls touched; else the room it had, else the folder it started in."""
-    top, n = collections.Counter(projects).most_common(1)[0] if projects else (None, 0)
-    if n * 2 > len(projects) and (n >= MOVE or project(cwd) in ("No project", "Home folder")):
-        _rooms[sid] = [top, 0]
-    kept = _rooms.setdefault(sid, [project(cwd), 0])
+    """The project most of the newest calls touched, calls being lists of the projects each named; else the room it had,
+    else where it started. Of several with the top count, the one it is in, else the first by name."""
+    count = collections.Counter(p for names in projects for p in names)
+    best = max(count.values(), default=0)
+    tied = sorted(p for p, n in count.items() if n == best)
+    here = _rooms[sid][0] if sid in _rooms else project(cwd)
+    if best * 2 > len(projects) and (best >= MOVE or project(cwd) in ("No project", "Home folder")):
+        _rooms[sid] = [here if here in tied else tied[0], 0]
+    kept = _rooms.setdefault(sid, [here, 0])
     kept[1] = time.time()
     return kept[0]
 
 
 def _asked(said):
-    """What the person asked, from a user record's text: a command or shell line as typed, a relayed note, else the
-    text after Claude Code's own tagged blocks (reminders, command output, caveats). Empty when nothing is left."""
-    command = re.search(r"<command-name>(.*?)</command-name>(?:.*?<command-args>(.*?)</command-args>)?", said, re.S)
-    if command:
-        return " ".join(filter(None, (command[1].strip(), (command[2] or "").strip())))
-    found = re.search(r"<(bash-input|note)>(.*?)</\1>", said, re.S)
-    if found:
-        return html.unescape(found[2]).strip()
+    """What the person asked, from a user record's text, in one pass over its leading tagged blocks: a command with its
+    arguments, a relayed note, else the text after the blocks. Shell lines and Claude Code's own blocks are skipped.
+    Empty when nothing is left or a tag never closes."""
+    i, name, args = 0, "", ""
     while True:
-        block = re.match(r"\s*<([\w-]+)[^>]*>.*?</\1>", said, re.S)
-        if not block:
-            return html.unescape(said).strip()
-        said = said[block.end():]
+        while i < len(said) and said[i].isspace():
+            i += 1
+        tag = TAG.match(said, i)
+        if not tag:
+            return html.unescape(" ".join(filter(None, (name, args))) if name else said[i:].strip())
+        end = said.find(f"</{tag[1]}>", tag.end())
+        if end < 0:
+            return ""
+        inner = said[tag.end():end]
+        if tag[1] == "command-name":
+            name = inner.strip()
+        elif tag[1] == "command-args":
+            args = inner.strip()
+        elif tag[1] == "relay" and "<note>" in inner and "</note>" in inner:
+            return html.unescape(inner.split("<note>", 1)[1].split("</note>", 1)[0].strip())
+        i = end + len(tag[1]) + 3
 
 
+TAG = re.compile(r"<([\w-]+)[^>]*>")
 _requests = {}  # path -> first request: it never changes once written
 
 
@@ -312,7 +350,7 @@ def first_request(path):
             rec = json.loads(line)
         except ValueError:
             continue
-        if not isinstance(rec, dict) or rec.get("type") != "user" or rec.get("isSidechain") or _synthetic(rec):
+        if not isinstance(rec, dict) or rec.get("type") != "user" or rec.get("isSidechain"):
             continue
         said = _asked("\n".join(i["text"] for i in _items(rec) if i.get("type") == "text" and isinstance(i.get("text"), str)))
         if not said:
