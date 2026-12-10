@@ -1039,6 +1039,7 @@ def test_a_coordinator_outlives_its_short_threads():
         transcript(root, "-disk", "ended", old_thread)
         transcript(root, "-disk", "live", [spawned("session_01Proj"), text("checking")])
         transcript(root, "-disk", "gone", [spawned("session_01Gone")])
+        transcript(root, "-disk", "nowhere", [spawned("session_01Nowhere"), text("named no project")])  # its desk would sit beside "Mine"
         transcript(root, "-disk", "mine", [user("hi")])
         os.utime(root / "projects" / "-disk" / "gone.jsonl", (time.time() - agents.LEAD_SECONDS - 60,) * 2)
         with mock.patch("os.path.ismount", lambda p: p == "/Volumes/Disk"):
