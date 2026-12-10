@@ -318,6 +318,16 @@ export function desk(c, x, y, w, front) {
   rect(c, x, y + 5, 2, front, WOOD.dark); rect(c, x + w - 2, y + 5, 2, front, WOOD.dark);
 }
 
+/** A coordinator's board on legs, in place of a desk: y is its top edge, and the HTML name plate covers most of it. It is lower
+ than a desk, so the coordinator standing behind it shows its feet. */
+export function board(c, x, y, w, front) {
+  c.fillStyle = 'rgba(50,25,12,.28)'; c.fillRect(x + 2, y + front + 5, w - 4, 2);
+  for (const lx of [x + 5, x + w - 8]) { rect(c, lx - 1, y + front + 1, 5, 6, INK); rect(c, lx, y + front + 1, 3, 5, '#818e88'); }
+  rect(c, x - 1, y - 1, w + 2, front + 3, INK);
+  rect(c, x, y, w, front + 1, '#bac4c0'); rect(c, x + 2, y + 1, w - 4, front - 2, '#f7f3ea');
+  rect(c, x + 2, y + front - 1, w - 4, 2, '#818e88'); rect(c, x + w - 14, y + front - 2, 6, 1, '#4f9a42');
+}
+
 /** failed: the last test or build broke, so the logo turns red. */
 export function laptop(c, x, y, on, frame, failed = false) {
   rect(c, x - 8, y - 5, 16, 8, INK); rect(c, x - 7, y - 4, 14, 6, '#cfd6da'); rect(c, x - 7, y - 4, 14, 1, '#eef2f4');
