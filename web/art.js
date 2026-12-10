@@ -350,6 +350,11 @@ export function dusk(c, w, h, lights, tint) {
   c.save(); c.globalCompositeOperation = 'multiply'; c.drawImage(map, 0, 0); c.restore();
 }
 
+/** The room's lights going out: amount 0 is as it was, 1 is dark. */
+export function lightsOff(c, w, h, amount) {
+  c.save(); c.globalAlpha = 0.62 * Math.min(1, amount); rect(c, 0, 0, w, h, '#150f24'); c.restore();
+}
+
 /** The post between two rooms. */
 export function post(c, h) { rect(c, 0, 0, 2, h, '#6d4226'); rect(c, 0, 0, 1, h, '#d59a62'); }
 
