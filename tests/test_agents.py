@@ -146,7 +146,7 @@ def test_record_and_recap():
         assert lines_of(h) == [{"at": now, "id": "s1", "name": "s1", "project": "app", "family": "opus", "seconds": 100}]
         with h.open("a") as f:
             f.write(json.dumps({"at": now - 2 * 86400, "project": "old", "family": "haiku", "seconds": 999}) + "\n")
-        assert agents.recap(h, now) == {"seconds": 100, "projects": [{"project": "app", "seconds": 100, "agents": [{"name": "s1", "family": "opus", "seconds": 100}]}]}
+        assert agents.recap(h, now) == {"seconds": 100, "projects": [{"project": "app", "seconds": 100, "agents": [{"name": "s1", "family": "opus", "seconds": 100, "spans": [[NOON, now]]}]}]}
     assert agents.recap(Path(tmp) / "missing.jsonl", now) == {"seconds": 0, "projects": []}
 
 
@@ -216,6 +216,10 @@ def test_recap_edges():
         live = snap(row("app", "b", "Working", since=NOON - 30), row("app", "idle", "Idle", since=NOON - 99))
         today = agents.recap(h, NOON, live["rooms"])
         assert today["seconds"] == 600 + 100 + 40 + 50 + 20 + 30
+        assert today["projects"][0]["agents"][0]["spans"] == [[midnight, midnight + 600], [midnight + 800, midnight + 900]], "cut at midnight, in time order"
+        for p in today["projects"]:
+            for a in p["agents"]:
+                del a["spans"]
         assert today == {"seconds": 840, "projects": [
             {"project": "app", "seconds": 750, "agents": [{"name": "New name", "family": "opus", "seconds": 700}, {"name": "b", "family": "opus", "seconds": 30},
                                                           {"name": "Earlier work", "family": "opus", "seconds": 20}]},
@@ -291,10 +295,10 @@ def test_snapshot_shape_and_fields():
             {"sessionId": "s2", "cwd": "/x/app", "name": "Beta", "status": "idle"},
         ]
         s = agents.snapshot()
-        assert set(s) == {"now", "rooms", "home", "today"}
+        assert set(s) == {"now", "rooms", "home", "today", "tokens", "plan"}
         alpha, beta = s["rooms"][0]["agents"]
         assert s["rooms"][0]["project"] == "app"
-        assert set(alpha) == {"id", "name", "family", "model", "effort", "state", "activity", "progress", "since", "link", "subagents", "lead", "team"}
+        assert set(alpha) == {"id", "name", "family", "model", "effort", "state", "activity", "done", "context", "trouble", "pulls", "progress", "since", "link", "subagents", "lead", "team"}
         assert (alpha["lead"], alpha["team"]) == (None, None)
         assert (alpha["state"], alpha["activity"], alpha["model"], alpha["family"]) == ("Working", "Editing board.py", "Opus 5.5", "opus")
         assert (alpha["progress"], alpha["since"], alpha["link"]) == (None, 1000.0, "https://claude.ai/code/session_abc")
@@ -713,8 +717,72 @@ def test_demo_matches_the_real_shape():
         assert made_up["home"] and made_up["home"][0].keys() == {**real_home(), "project": 0}.keys(), "an agent at home has the same fields"
         assert real.keys() == made_up.keys() and agents.recap(agents.HISTORY, 0).keys() == today.keys()
         assert today["seconds"] == sum(p["seconds"] for p in today["projects"])
-        assert all(p["seconds"] == sum(a["seconds"] for a in p["agents"]) and p["agents"][0].keys() == {"name", "family", "seconds"} for p in today["projects"])
+        assert all(p["seconds"] == sum(a["seconds"] for a in p["agents"]) and p["agents"][0].keys() == {"name", "family", "seconds", "spans"} for p in today["projects"])
         assert [p["seconds"] for p in today["projects"]] == sorted((p["seconds"] for p in today["projects"]), reverse=True)
+
+
+def test_done_context_and_trouble():
+    reply = lambda s, **usage: {**text(s), "message": {**text(s)["message"], "usage": usage}}
+    assert agents.finished([user("go"), reply("All done.")])
+    assert not agents.finished([user("go"), call("Bash", "b1", command="ls")]), "a turn that ended in a tool call is still going"
+    assert not agents.finished([reply("Done."), user("[Request interrupted by user]")])
+    assert not agents.finished([])
+    assert agents.context([reply("a", input_tokens=10, cache_read_input_tokens=90_000, output_tokens=10_000)]) == 0.5
+    assert agents.context([reply("a", input_tokens=400_000)]) == 0.4, "past the usual window it must be the large one"
+    assert agents.context([text("no counts")]) is None
+    test = lambda id, cmd="python3 -m pytest": call("Bash", id, command=cmd)
+    failed = lambda id, error=True: {"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": id, "content": "x", "is_error": error}]}}
+    assert agents.trouble([test("t1"), failed("t1")])
+    assert not agents.trouble([test("t1"), failed("t1"), test("t2"), failed("t2", False)]), "fixed since"
+    assert not agents.trouble([test("t1", "ls -la"), failed("t1")]), "only tests, builds and linters count"
+    assert agents.trouble([test("t1"), failed("t1"), test("t2", "ls"), failed("t2", False)]), "another command doesn't fix a test"
+
+
+def test_pull_requests_it_opened():
+    with tempfile.TemporaryDirectory() as tmp:
+        root = use_root(tmp)
+        made = lambda id, link: {"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": id, "content": link}]}}
+        transcript(root, "-x-app", "s1", [
+            call("Bash", "b1", command="gh pr create --fill"), made("b1", "https://github.com/me/app/pull/3\n"),
+            call("Bash", "b2", command="gh api repos/me/app/pulls/3/comments -f body=hi"), made("b2", '{"html_url": "https://github.com/me/app/pull/3#c1"}'),
+            call("Bash", "b3", command="gh pr view 9"), made("b3", "https://github.com/me/app/pull/9"),
+            call("mcp__github__create_pull_request", "m1", title="x"), made("m1", '{"html_url": "https://github.com/me/lib/pull/12"}'),
+            call("Bash", "b4", command="gh api repos/me/app/pulls -f title=t -f head=h"), made("b4", '{"html_url":"https://github.com/me/app/pull/4"}')])
+        assert agents.pull_requests(root / "projects/-x-app/s1.jsonl") == ["https://github.com/me/app/pull/4", "https://github.com/me/lib/pull/12", "https://github.com/me/app/pull/3"]
+
+
+def test_tokens_today_count_each_reply_once():
+    with tempfile.TemporaryDirectory() as tmp:
+        root = use_root(tmp)
+        now, stamp = time.time(), time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime())
+        old = time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime(now - 3 * 86400))
+        part = lambda id, at, n: {"type": "assistant", "sessionId": "s1", "cwd": str(root), "timestamp": at,
+                                  "message": {"id": id, "model": "claude-opus-5-5", "usage": {"input_tokens": n, "output_tokens": 1, "cache_read_input_tokens": 10**6}, "content": []}}
+        transcript(root, "-x-app", "s1", [part("m1", stamp, 99), part("m1", stamp, 99), part("m2", old, 500), part("m3", stamp, 9)])
+        agents._usage.clear()
+        today = agents.tokens(now)
+        assert today["total"] == 110, today
+        log = root / "projects/-x-app/s1.jsonl"
+        with log.open("a") as f:
+            f.write(json.dumps(part("m4", stamp, 889)) + "\n" + '{"half": ')
+        assert agents.tokens(now)["total"] == 1000, "only the new lines are read, and a half-written one waits"
+
+
+def test_plan_comes_from_the_status_line():
+    with tempfile.TemporaryDirectory() as tmp:
+        agents.PLAN, kept = Path(tmp) / "plan.json", agents.PLAN
+        try:
+            assert agents.plan(100) is None
+            stdin = mock.Mock(buffer=mock.Mock(read=lambda n: json.dumps({"rate_limits": {"five_hour": {"used_percentage": 23.5, "resets_at": 500},
+                                                                                         "seven_day": {"used_percentage": 140, "resets_at": 50}}}).encode()))
+            with mock.patch.object(sys, "stdin", stdin), mock.patch("builtins.print") as said:
+                pals.statusline([])
+            assert said.call_args[0][0] == "5-hour 24% · week 140%"
+            assert agents.plan(100) == {"hours": {"used": 24, "resets": 500}}, "a limit that has reset is left out"
+            agents.PLAN.write_text("broken")
+            assert agents.plan(100) is None
+        finally:
+            agents.PLAN = kept
 
 
 def test_settings_survive_bad_files():

@@ -168,7 +168,7 @@ export function shell(c, w, h, wallH, wall) {
   for (let i = 0; i < 4; i++) { c.fillStyle = `rgba(60,30,15,${0.16 - i * 0.04})`; c.fillRect(0, wallH + i, w, 1); }
 }
 
-export function windowFrame(c, x, y, w, h, evening, t) {
+export function windowFrame(c, x, y, w, h, evening, t, curtain = CURTAINS[0]) {
   rect(c, x - 2, y - 2, w + 4, h + 4, WOOD.deep);
   rect(c, x - 1, y - 1, w + 2, h + 2, WOOD.light);
   const sky = evening ? ['#2a2f5e', '#3d3b74', '#6a4c82', '#a9637f'] : ['#8fcdec', '#a5d8f0', '#bde3f3', '#d6eef5'];
@@ -190,7 +190,7 @@ export function windowFrame(c, x, y, w, h, evening, t) {
   c.restore();
   rect(c, x + Math.floor(w / 2), y, 1, h, WOOD.light);
   rect(c, x, y + Math.floor(h / 2), w, 1, WOOD.light);
-  for (const side of [x - 5, x + w]) { rect(c, side, y - 3, 5, h + 5, '#f1e3c6'); rect(c, side + 1, y - 3, 1, h + 5, '#dcc8a2'); rect(c, side + 3, y - 3, 1, h + 5, '#dcc8a2'); }
+  for (const side of [x - 5, x + w]) { rect(c, side, y - 3, 5, h + 5, curtain[0]); rect(c, side + 1, y - 3, 1, h + 5, curtain[1]); rect(c, side + 3, y - 3, 1, h + 5, curtain[1]); }
   rect(c, x - 7, y - 4, w + 14, 2, WOOD.deep);
   rect(c, x - 4, y + h + 2, w + 8, 2, WOOD.light); rect(c, x - 4, y + h + 4, w + 8, 1, WOOD.deep);
 }
@@ -209,7 +209,31 @@ export const bulbSpots = (w) => Array.from({ length: Math.floor(w / 8) }, (_, i)
 
 /* ---------- Furniture ---------- */
 
-export function shelf(c, x, y, w) {
+/** A room's own decoration, picked from its name: two posters and what stands on its shelf. */
+const POSTERS = ['crab', 'sunset', 'rocket', 'wave', 'cat', 'mountain'];
+const CURTAINS = [['#f1e3c6', '#dcc8a2'], ['#e9a99a', '#cf8a7b'], ['#a9c8a0', '#8aae81'], ['#f2d27a', '#d9b75a'], ['#a9bfe0', '#8aa3c8']];
+export function look(hash) {
+  const first = hash % POSTERS.length, second = (first + 1 + (Math.floor(hash / 7) % (POSTERS.length - 1))) % POSTERS.length;
+  return { posters: [POSTERS[first], POSTERS[second]], shelf: ['books', 'plants', 'records'][Math.floor(hash / 61) % 3], curtain: CURTAINS[Math.floor(hash / 13) % CURTAINS.length] };
+}
+
+export function shelf(c, x, y, w, kind = 'books') {
+  if (kind === 'plants') {
+    for (let px = x + 3, i = 0; px < x + w - 5; px += 9, i++) {
+      rect(c, px, y - 4, 6, 4, ['#d98a5b', '#e9ddc8', '#c07247'][i % 3]); rect(c, px, y - 4, 6, 1, '#eaa67b');
+      rect(c, px + 1, y - 8 - (i % 2), 2, 4 + (i % 2), '#4f9450'); rect(c, px + 3, y - 9, 2, 5, '#6cb868'); rect(c, px - 1, y - 6, 2, 2, '#5fa85c'); rect(c, px + 5, y - 7, 2, 2, '#7cc574');
+    }
+    rect(c, x, y, w, 2, WOOD.light); rect(c, x, y + 2, w, 1, WOOD.deep);
+    rect(c, x + 3, y + 3, 1, 2, WOOD.deep); rect(c, x + w - 4, y + 3, 1, 2, WOOD.deep);
+    return;
+  }
+  if (kind === 'records') {
+    for (let px = x + 2, i = 0; px < x + w - 12; px += 2, i++) rect(c, px, y - 9, 1, 9, ['#2a1c17', '#b8483c', '#3f6f8f', '#e0b04c'][i % 4]);
+    rect(c, x + w - 11, y - 9, 9, 9, INK); rect(c, x + w - 10, y - 8, 7, 7, '#3d4f78'); rect(c, x + w - 7, y - 5, 1, 1, '#f5c84f');
+    rect(c, x, y, w, 2, WOOD.light); rect(c, x, y + 2, w, 1, WOOD.deep);
+    rect(c, x + 3, y + 3, 1, 2, WOOD.deep); rect(c, x + w - 4, y + 3, 1, 2, WOOD.deep);
+    return;
+  }
   const books = ['#b8483c', '#3f6f8f', '#e0b04c', '#5b8a5a', '#8a5a86', '#d98a5b', '#3d4f78'];
   let bx = x + 1;
   for (let i = 0; bx < x + w - 9; i++) {
@@ -230,6 +254,24 @@ export function poster(c, x, y, kind) {
     rect(c, x + 5, y + 9, 1, 2, INK); rect(c, x + 10, y + 9, 1, 2, INK);
     for (const l of [4, 6, 9, 11]) rect(c, x + l, y + 13, 1, 2, '#b05637');
     rect(c, x + 3, y + 17, 10, 1, '#b9a27a'); rect(c, x + 6, y + 3, 4, 1, '#b3322b');
+  } else if (kind === 'rocket') {
+    rect(c, x, y, 16, 20, '#2a2f5e');
+    for (const [sx, sy] of [[2, 3], [12, 2], [3, 14], [13, 11], [9, 6]]) rect(c, x + sx, y + sy, 1, 1, '#f6efcf');
+    rect(c, x + 6, y + 4, 4, 10, '#eef2f4'); rect(c, x + 7, y + 2, 2, 2, '#eef2f4'); rect(c, x + 7, y + 7, 2, 2, '#86a6bd');
+    rect(c, x + 4, y + 11, 2, 4, '#b8483c'); rect(c, x + 10, y + 11, 2, 4, '#b8483c'); rect(c, x + 7, y + 14, 2, 3, '#ffb55a'); rect(c, x + 7, y + 17, 2, 1, '#f5c84f');
+  } else if (kind === 'wave') {
+    rect(c, x, y, 16, 20, '#d6eef5'); rect(c, x, y + 12, 16, 8, '#3f6f8f');
+    for (let i = 0; i < 16; i++) rect(c, x + i, y + 10 + Math.round(2 * Math.sin(i / 2.5)), 1, 3, '#86a6bd');
+    rect(c, x + 3, y + 9, 3, 1, '#fff'); rect(c, x + 10, y + 3, 4, 4, '#f5c84f');
+  } else if (kind === 'cat') {
+    rect(c, x, y, 16, 20, '#f3e4c0');
+    rect(c, x + 4, y + 8, 8, 7, '#e0b04c'); rect(c, x + 4, y + 6, 2, 2, '#e0b04c'); rect(c, x + 10, y + 6, 2, 2, '#e0b04c');
+    rect(c, x + 6, y + 10, 1, 1, INK); rect(c, x + 9, y + 10, 1, 1, INK); rect(c, x + 7, y + 12, 2, 1, '#d06f4d');
+    rect(c, x + 12, y + 13, 3, 1, '#e0b04c'); rect(c, x + 3, y + 17, 10, 1, '#b9a27a');
+  } else if (kind === 'mountain') {
+    rect(c, x, y, 16, 20, '#bde3f3');
+    for (let i = 0; i < 9; i++) { rect(c, x + i, y + 16 - i, 1, 4 + i, '#6a9f62'); rect(c, x + 15 - i, y + 17 - i, 1, 3 + i, '#86b779'); }
+    rect(c, x + 7, y + 8, 3, 2, '#fff'); rect(c, x, y + 18, 16, 2, '#4f9450'); rect(c, x + 2, y + 3, 3, 1, '#fff'); rect(c, x + 3, y + 2, 2, 1, '#fff');
   } else {
     rect(c, x, y, 16, 20, '#f0a35e'); rect(c, x, y + 8, 16, 12, '#d9705a'); rect(c, x + 5, y + 4, 6, 6, '#ffe2a0');
     for (let i = 0; i < 8; i++) { rect(c, x + i, y + 17 - i, 1, 3 + i, '#3d4f78'); rect(c, x + 15 - i, y + 18 - i, 1, 2 + i, '#31406a'); }
@@ -276,9 +318,43 @@ export function desk(c, x, y, w, front) {
   rect(c, x, y + 5, 2, front, WOOD.dark); rect(c, x + w - 2, y + 5, 2, front, WOOD.dark);
 }
 
-export function laptop(c, x, y, on, frame) {
+/** failed: the last test or build broke, so the logo turns red. */
+export function laptop(c, x, y, on, frame, failed = false) {
   rect(c, x - 8, y - 5, 16, 8, INK); rect(c, x - 7, y - 4, 14, 6, '#cfd6da'); rect(c, x - 7, y - 4, 14, 1, '#eef2f4');
-  rect(c, x - 1, y - 2, 2, 2, on ? (frame ? '#8fe3ff' : '#c9f3ff') : '#97a1a6');
+  rect(c, x - 1, y - 2, 2, 2, failed ? (frame ? '#d9473a' : '#ff8a70') : on ? (frame ? '#8fe3ff' : '#c9f3ff') : '#97a1a6');
+}
+
+/** Grey puffs rising from a laptop whose last test or build failed. */
+export function smoke(c, x, y, t) {
+  for (let i = 0; i < 3; i++) {
+    const p = (t * 0.5 + i / 3) % 1, px = Math.round(x + Math.sin((t + i) * 2) + p * 3), py = Math.round(y - p * 10), s = p > 0.5 ? 3 : 2;
+    c.globalAlpha = 0.85 - p * 0.6;
+    rect(c, px, py, s, s, '#6f6a70'); rect(c, px, py, 1, 1, '#a9a4aa');
+    c.globalAlpha = 1;
+  }
+}
+
+/** A small green flag on the desk: this agent finished its turn and has a result for you. */
+export function flag(c, x, y, frame) {
+  rect(c, x - 1, y - 1, 4, 2, INK); rect(c, x, y - 13, 1, 13, INK);
+  rect(c, x + 1, y - 13, 6, 5, INK); rect(c, x + 1, y - 12, 5 + frame, 3, '#5fa85c'); rect(c, x + 1, y - 12, 5 + frame, 1, '#8fd487');
+}
+
+/** A trophy for the pull requests the agent opened; a second cup stands behind it for more than one. */
+export function trophy(c, x, y, count) {
+  if (count > 1) { rect(c, x + 3, y - 7, 5, 7, INK); rect(c, x + 4, y - 6, 3, 3, '#cf9932'); }
+  rect(c, x - 1, y - 2, 7, 3, INK); rect(c, x, y - 1, 5, 1, WOOD.mid);
+  rect(c, x + 1, y - 4, 3, 2, INK); rect(c, x + 2, y - 4, 1, 2, '#f5c84f');
+  rect(c, x - 1, y - 9, 7, 5, INK); rect(c, x, y - 8, 5, 3, '#f5c84f'); rect(c, x, y - 8, 1, 2, '#fff0b8');
+  rect(c, x - 2, y - 8, 1, 2, INK); rect(c, x + 6, y - 8, 1, 2, INK);
+}
+
+/** A mug that empties as the context window fills: full is 1, empty is 0. Steam rises while the agent works. */
+export function mug(c, x, y, full, t) {
+  rect(c, x, y - 6, 6, 7, INK); rect(c, x + 1, y - 5, 4, 5, '#f3e9d4'); rect(c, x + 6, y - 4, 1, 3, INK);
+  const level = Math.round(Math.max(0, Math.min(1, full)) * 5);
+  if (level) rect(c, x + 1, y - level, 4, level, full < 0.25 ? '#b8483c' : '#7a4a3a');
+  if (t != null && level) for (let i = 0; i < 2; i++) rect(c, x + 2 + Math.round(Math.sin(t * 2 + i)), y - 8 - i * 2, 1, 1, 'rgba(255,255,255,.55)');
 }
 
 export function hands(c, x, y, family, frame) {

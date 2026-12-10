@@ -128,6 +128,31 @@ def serve(chosen):
     server.serve("0.0.0.0" if chosen["wifi"] else "127.0.0.1", chosen["port"])
 
 
+def statusline(rest):
+    """Claude Code runs this as its status line, if the person sets it up, and passes the plan's limits on standard input.
+    It keeps them for the studio and prints a short line, or the output of the person's own status line command given after it."""
+    raw = sys.stdin.buffer.read(1_000_000)
+    try:
+        seen = json.loads(raw)
+    except ValueError:
+        seen = {}
+    limits = seen.get("rate_limits") if isinstance(seen, dict) else None
+    windows = {k: v for k, v in limits.items() if k in agents.WINDOWS and isinstance(v, dict)} if isinstance(limits, dict) else {}
+    if windows:
+        try:
+            new = agents.PLAN.with_suffix(".new")
+            new.write_text(json.dumps({"at": time.time(), **windows}))
+            new.replace(agents.PLAN)  # in one step, so the studio never reads half a file
+        except OSError:
+            pass  # the status line must still print
+    if rest:
+        done = subprocess.run(rest[0] if len(rest) == 1 else rest, shell=len(rest) == 1, input=raw, capture_output=True)
+        sys.stdout.buffer.write(done.stdout)
+        return
+    words = [f"{agents.WINDOWS[k] if k != 'five_hour' else '5-hour'} {round(v['used_percentage'])}%" for k, v in windows.items() if isinstance(v.get("used_percentage"), (int, float))]
+    print(" · ".join(words))
+
+
 def uninstall():
     """Removes the service, the command and everything this app saved. Nothing else is touched."""
     if not (DATA / "app/pals.py").exists():  # never delete from a folder the installer didn't fill
@@ -135,7 +160,7 @@ def uninstall():
     stop()
     if COMMAND.is_symlink() and COMMAND.resolve() == LAUNCHER.resolve():
         COMMAND.unlink()
-    for name in ("run", "key", "history.jsonl", "settings.json", "log.txt"):
+    for name in ("run", "key", "history.jsonl", "settings.json", "log.txt", "plan.json"):
         (DATA / name).unlink(missing_ok=True)
     shutil.rmtree(DATA / "app")
     try:
@@ -147,11 +172,14 @@ def uninstall():
 
 def main():
     parser = argparse.ArgumentParser(prog="pixel-agent-pals", description=__doc__)
-    parser.add_argument("command", nargs="?", choices=["start", "demo", "stop", "uninstall", "serve"],
-                        help="start: run now and at login. demo: a made-up studio. stop: stop it. uninstall: remove it. Without a command: show the link, and start the studio if it is stopped")
+    parser.add_argument("command", nargs="?", choices=["start", "demo", "stop", "uninstall", "serve", "statusline"],
+                        help="start: run now and at login. demo: a made-up studio. stop: stop it. uninstall: remove it. statusline [your own command]: for Claude Code's status line setting, "
+                             "so the studio shows how much of your plan is used. Without a command: show the link, and start the studio if it is stopped")
     parser.add_argument("--local", dest="wifi", action="store_false", default=None, help="only this computer can open it")
     parser.add_argument("--wifi", dest="wifi", action="store_true", help="devices on the same network can open it (the default)")
     parser.add_argument("--port", type=port_number, help="7257 unless you choose another")
+    if sys.argv[1:2] == ["statusline"]:  # everything after it is the person's own status line command
+        return statusline(sys.argv[2:])
     given = parser.parse_args()
     chosen = settings()
     if given.command == "stop":
