@@ -1,8 +1,8 @@
-![An iPad and a phone showing a pixel-art studio. Each project is a room and each agent sits at a desk. One agent walks to the front desk, asks a question, and goes back to work.](docs/hero.gif)
+![A tablet and a phone showing a pixel-art studio. Each project is a room and each agent sits at a desk. One agent walks to the front desk, asks a question, and goes back to work.](docs/hero.gif)
 
 # pixel-agent-pals
 
-See every Claude Code agent on your computer at a glance, on the iPad beside you. Each project is a room, each agent has a desk, and an agent that needs an answer gets up and walks to the front desk.
+See every Claude Code agent on your computer at a glance, on any screen on your local network: a tablet, a phone, a spare laptop or a second monitor. Each project is a room, each agent has a desk, and an agent that needs an answer gets up and walks to the front desk.
 
 ## Install
 
@@ -12,7 +12,9 @@ Paste this in a terminal on the computer where Claude Code runs:
 curl -fsSL https://raw.githubusercontent.com/andretmarques/pixel-agent-pals/main/install.sh | sh
 ```
 
-A page opens with a QR code. Point your iPad's camera at it, open the link, then tap Share and Add to Home Screen. You're done: the studio starts by itself whenever you log in.
+A page opens with a QR code. Scan it with a tablet or phone on the same network and open the link. On another computer, open the link the terminal prints. Any device with an up-to-date browser works, and you can use several at once.
+
+To keep the studio one tap away, add it to your Home Screen: Share, then Add to Home Screen on an iPad or iPhone, or the browser menu on Android. The studio starts by itself whenever you log in to your computer.
 
 <img src="docs/scan.png" alt="The page that opens after installing, with a QR code and two steps" width="640">
 
@@ -28,7 +30,7 @@ An agent with a question stops working until you notice. Here it walks to the fr
 
 ### Keep track of several projects at once
 
-Every desk shows the agent's name, model, effort, status, time on the task and how far through its task list it is. The speech bubble says what it's doing right now. Six projects with twelve agents fit on one iPad screen.
+Every desk shows the agent's name, model, effort, status, time on the task and how far through its task list it is. The speech bubble says what it's doing right now. Six projects with twelve agents fit on one screen the size of an iPad.
 
 ![Six rooms with twelve agents, two of them waiting at the front desk](docs/crowd.png)
 
@@ -46,7 +48,7 @@ The same link works on a phone. Agents that need you come first.
 
 ### Leave it on all day
 
-Put the iPad on a stand and set its Auto-Lock to Never. The lamps come on at 19:00 and the rooms dim further at 21:00, so it isn't a bright screen in a dark room. The whiteboard counts what your agents finished today.
+Put a tablet on a stand, or use a spare monitor, and set it to never sleep. The lamps come on at 19:00 and the rooms dim further at 21:00, so it isn't a bright screen in a dark room. The whiteboard counts what your agents finished today.
 
 ![The same studio by day, in the evening and at night](docs/light.png)
 
@@ -63,7 +65,7 @@ The hat tells you the model, and the bars next to it on the desk show the effort
 | `pixel-agent-pals` | Shows the link and QR code again, and starts the studio if it's stopped |
 | `pixel-agent-pals demo` | Opens a made-up studio, with no agents needed |
 | `pixel-agent-pals start --local` | Lets only this computer open the studio |
-| `pixel-agent-pals start --wifi` | Opens it to your Wi-Fi again (the default) |
+| `pixel-agent-pals start --wifi` | Opens it to your local network again (the default) |
 | `pixel-agent-pals stop` | Stops it and takes it out of login |
 | `pixel-agent-pals uninstall` | Removes the app and everything it saved |
 
@@ -73,19 +75,19 @@ To update, run the install command again. Your link and settings stay the same.
 
 The studio reads Claude Code's own files on your computer and sends nothing to the internet. It is read-only: it can't reply to an agent, approve anything or edit a file.
 
-Your link contains a random key. Anyone on your Wi-Fi who has the link can read your project names and what your agents write, so treat it like a password. The connection isn't encrypted. On a network you don't trust, use `--local`. [SECURITY.md](SECURITY.md) has the details.
+Your link contains a random key. Anyone on your network who has the link can read your project names and what your agents write, so treat it like a password. The connection isn't encrypted. On a network you don't trust, use `--local`. [SECURITY.md](SECURITY.md) has the details.
 
 ## Good to know
 
 - Claude Code doesn't document the files this reads, so an update can break a label until this project catches up. It was built against Claude Code 2.1.
 - Some permission prompts don't show as "Needs you", because Claude Code still reports the agent as busy.
-- Sound needs one tap on the page first, and again after the iPad locks. That's a Safari rule.
+- Browsers only allow sound after you tap the page once. An iPad or iPhone needs another tap after it locks.
 - macOS gets daily use. Linux only has the automatic tests so far, so please [report what breaks](https://github.com/andretmarques/pixel-agent-pals/issues).
 
-### If the iPad can't open the link
+### If a device can't open the link
 
-1. Check that both devices are on the same Wi-Fi, and that it isn't a guest network, which often keeps devices apart.
-2. On a Mac, run `pixel-agent-pals` and try the second link it prints, the one with numbers.
+1. Check that both devices are on the same network, and that it isn't a guest network, which often keeps devices apart.
+2. Some devices can't find names that end in `.local`. On a Mac, run `pixel-agent-pals` and try the second link it prints, the one with numbers.
 3. If your Mac's firewall is on, allow incoming connections for Python in System Settings, Network, Firewall.
 
 ### If it says your computer is blocking access
