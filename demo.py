@@ -1,13 +1,14 @@
 """A made-up studio on a 90-second loop, for trying the app without Claude Code and for the README pictures."""
 import time
 
-from agents import HOME_SECONDS
+from agents import HOME_SECONDS, with_leads
 
 clock = time.time
 LOOP = 90
 MODELS = {"fable": "Fable 5.2", "opus": "Opus 5.5", "sonnet": "Sonnet 5.5", "haiku": "Haiku 5.5"}
 HELPERS = [("Search the docs", "haiku", "low"), ("Review the change", "sonnet", "high")]
-# project, name, model, effort, tasks done at the start, all tasks, minutes on it, and what happens from each second of the loop
+# project, name, model, effort, tasks done at the start, all tasks, minutes on it, and what happens from each second of the loop;
+# a ninth value names the Claude project coordinator that started it
 CAST = [
     ("moonbase-app", "Build the launch countdown", "opus", "high", 2, 6, 24,
      [(0, "Working", "Editing countdown.tsx"), (30, "Working", "Run the launch tests"), (60, "Working", "Check it on a small screen")]),
@@ -32,7 +33,7 @@ TODAY["seconds"] = sum(p["seconds"] for p in TODAY["projects"])
 
 
 def _agent(index, now):
-    project, name, family, effort, done, total, minutes, story = CAST[index]
+    project, name, family, effort, done, total, minutes, story, *lead = CAST[index]
     into = now % LOOP
     began, state, activity = [step for step in story if step[0] <= into][-1]
     working, home = state == "Working", state == "Home"
@@ -40,7 +41,8 @@ def _agent(index, now):
     return {"id": f"demo-{index}", "name": name, "family": family, "model": MODELS[family], "effort": effort, "state": "Idle" if home else state, "activity": activity,
             "progress": [min(total, done + (working and into >= 30)), total], "since": now - minutes * 60 - (into - began if home else 0) if working or home else now - into + began - 60,
             "link": "https://claude.ai/code",
-            "subagents": [{"id": f"h{i}", "name": n, "family": f, "model": MODELS[f], "effort": e, "state": "Working"} for i, (n, f, e) in enumerate(helpers)]}
+            "subagents": [{"id": f"h{i}", "name": n, "family": f, "model": MODELS[f], "effort": e, "state": "Working"} for i, (n, f, e) in enumerate(helpers)],
+            "lead": lead[0] if lead else None, "team": None}
 
 
 def snapshot():
@@ -52,12 +54,12 @@ def snapshot():
         else:
             rooms.setdefault(row[0], []).append(a)
     return {"now": now, "today": TODAY, "home": sorted(home, key=lambda a: a["name"]),
-            "rooms": [{"project": name, "agents": rows} for name, rows in rooms.items()]}
+            "rooms": [{"project": name, "agents": rows} for name, rows in with_leads(rooms).items()]}
 
 
 def detail(agent_id):
     now = clock()
-    for i, (_, _, _, _, _, _, _, story) in enumerate(CAST):
+    for i, (_, _, _, _, _, _, _, story, *_) in enumerate(CAST):
         if agent_id == f"demo-{i}":
             agent = _agent(i, now)
             steps = [agent["activity"] or "Commit the change"] + [text for _, state, text in story[::-1] if state == "Working" and text != agent["activity"]]

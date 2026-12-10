@@ -23,6 +23,7 @@ CALLS = 20  # the newest tool calls that name a project decide the room
 LOOK_BACK = 400  # tool calls looked at to find them
 MOVE = 5  # calls in another project before an agent leaves the project it started in
 NAME = 60  # longest made-up name
+LEAD = "Project coordinator"  # a Claude project's coordinator runs in the cloud: only the threads it started run here
 ACTIVE_SECONDS = 120  # shortcut: a subagent counts as running if it wrote in the last 2 minutes, because many never record that they finished
 
 
@@ -490,6 +491,73 @@ def _first_request(lines):
     return None
 
 
+RELAY = re.compile(r'<relay\b(?=[^>]*\bfrom="coordinator")[^>]*\bsession="(session_[A-Za-z0-9]{1,64})"')
+_leads = {}  # path -> (size when read, coordinator id, final)
+
+
+def coordinator(path):
+    """The cloud session of the Claude project coordinator that started this session, from the note it opened with; else None.
+    Claude Code marks that note as its own text, so a person typing one is never taken for a coordinator."""
+    try:
+        size = path.stat().st_size
+        kept = _leads.get(path)
+        if kept and (kept[2] or kept[0] == size):
+            return kept[1]
+        with open(path, "rb") as f:
+            lines = f.read(1_000_000).split(b"\n")
+    except (OSError, AttributeError):
+        return None
+    found, final, seen = None, size >= 1_000_000, 0
+    for line in lines:
+        if b'"type":"user"' not in line:
+            continue
+        try:
+            rec = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(rec, dict) or rec.get("type") != "user" or rec.get("isSidechain"):
+            continue
+        said = "\n".join(i["text"] for i in _items(rec) if i.get("type") == "text" and isinstance(i.get("text"), str)).lstrip()
+        relay = RELAY.match(said) if (rec.get("isMeta") or rec.get("projectsSession") is True) else None
+        seen += 1
+        if relay or not rec.get("isMeta") or seen == 20:  # the first request decides
+            found, final = relay and relay[1], True
+            break
+    _leads[path] = (size, found, final)
+    return found
+
+
+def with_leads(rooms):
+    """Adds a desk for each Claude project coordinator, in the room where most of the threads it started sit, and seats its
+    threads there right after it. `rooms` maps a project to its agents, each with a `lead`. Changes `rooms` in place."""
+    teams = {}
+    for where, people in sorted(rooms.items(), key=lambda r: r[0].lower()):
+        for a in people:
+            if a.get("lead"):
+                teams.setdefault(a["lead"], {}).setdefault(where, []).append(a)
+    for lead, by_room in teams.items():
+        where = max(by_room, key=lambda r: len(by_room[r]))  # the first by name of those with the most
+        team = sorted((a for people in by_room.values() for a in people), key=lambda a: a["name"].lower())
+        rooms[where].append({"id": lead, "name": LEAD, "family": "unknown", "model": "In the cloud", "effort": None, "state": "Leading",
+                             "activity": "", "progress": None, "since": None, "link": f"https://claude.ai/code/{lead}", "subagents": [],
+                             "lead": None, "team": [a["id"] for a in team]})
+    for where, people in rooms.items():
+        here = {a["id"] for a in people if a["team"]}
+        first = {}
+        for a in sorted(people, key=lambda a: a["name"].lower()):
+            if a["lead"] in here:
+                first.setdefault(a["lead"], a["name"].lower())
+
+        def seat(a):
+            if a["team"] and a["id"] in first:
+                return first[a["id"]], 0, ""
+            if a["lead"] in first:
+                return first[a["lead"]], 1, a["name"].lower()
+            return a["name"].lower(), 2, ""
+        people.sort(key=seat)
+    return rooms
+
+
 def describe(agent, now, sessions, log=None):
     sid = agent["sessionId"]
     info = sessions.get(sid, {})
@@ -511,7 +579,7 @@ def describe(agent, now, sessions, log=None):
             "progress": list(points) if points else None,
             "since": info["statusUpdatedAt"] / 1000 if info.get("statusUpdatedAt") else None,
             "link": f"https://claude.ai/code/{bridge}" if isinstance(bridge, str) and bridge.startswith("session_") else None,
-            "subagents": subagents(sid, now)}
+            "subagents": subagents(sid, now), "lead": coordinator(log), "team": None}
 
 
 def claude():
@@ -659,9 +727,9 @@ def snapshot():
             rooms.setdefault(where, []).append(a)
     for sid in [k for k, v in _rooms.items() if v[1] < now - KEEP_SECONDS]:  # not on one missed listing: the agent may be back
         del _rooms[sid]
+    with_leads(rooms)
     return {"now": now, "today": None, "home": sorted(home, key=lambda a: a["name"].lower()),
-            "rooms": [{"project": name, "agents": sorted(rows, key=lambda a: a["name"].lower())}
-                      for name, rows in sorted(rooms.items(), key=lambda r: r[0].lower())]}
+            "rooms": [{"project": name, "agents": rows} for name, rows in sorted(rooms.items(), key=lambda r: r[0].lower())]}
 
 
 def detail(session_id):
