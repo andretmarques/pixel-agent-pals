@@ -1,5 +1,5 @@
 """The web server: key check, the studio page, its JSON, and one snapshot shared by every viewer."""
-import html, json, re, secrets, socket, subprocess, sys, threading, time
+import html, json, re, secrets, socket, socketserver, subprocess, sys, threading, time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -76,6 +76,13 @@ def poll():
         time.sleep(POLL_SECONDS)
 
 
+class Server(ThreadingHTTPServer):
+    def server_bind(self):
+        """Skips the standard server's lookup of this computer's name, which can take half a minute on some networks."""
+        socketserver.TCPServer.server_bind(self)
+        self.server_name, self.server_port = self.server_address[:2]
+
+
 def make_server(host, port):
     secret = key()
 
@@ -116,7 +123,7 @@ def make_server(host, port):
         def log_message(self, *args):  # keeps the key out of the log
             pass
 
-    return ThreadingHTTPServer((host, port), Handler)
+    return Server((host, port), Handler)
 
 
 def scan_page(secret, wifi, port):

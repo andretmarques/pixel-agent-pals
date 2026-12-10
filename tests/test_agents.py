@@ -535,6 +535,19 @@ def test_uninstall_leaves_other_folders_alone():
             pals.DATA = kept
 
 
+def test_start_does_not_wait_for_a_name_lookup():
+    with tempfile.TemporaryDirectory() as tmp:
+        use_root(tmp)
+        real = board.socket.getfqdn
+        def slow(*a):
+            raise AssertionError("looked up the computer's name")
+        board.socket.getfqdn = slow
+        try:
+            board.make_server("127.0.0.1", 0).server_close()
+        finally:
+            board.socket.getfqdn = real
+
+
 def test_key_is_never_empty():
     with tempfile.TemporaryDirectory() as tmp:
         use_root(tmp)
