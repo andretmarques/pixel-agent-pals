@@ -2,7 +2,7 @@
 
 Claude Code's files under ~/.claude are undocumented, so every read tolerates missing or half-written data.
 """
-import json, math, mmap, os, re, shutil, subprocess, time
+import collections, html, itertools, json, math, mmap, os, re, shutil, subprocess, time
 from pathlib import Path
 
 HOME = Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude")
@@ -19,6 +19,10 @@ FIXED = {"AskUserQuestion": "Asking you a question"}
 CAP = 8 << 20  # bytes read from the end of a transcript; a page never waits on more
 TURNS = 60  # records of conversation kept for the activity and the details panel
 HOME_SECONDS = 1800  # an idle agent with no helper goes home after this long
+CALLS = 20  # the newest tool calls that name a project decide the room
+LOOK_BACK = 400  # tool calls looked at to find them
+MOVE = 5  # calls in another project before an agent leaves the project it started in
+NAME = 60  # longest made-up name
 ACTIVE_SECONDS = 120  # shortcut: a subagent counts as running if it wrote in the last 2 minutes, because many never record that they finished
 
 
@@ -41,9 +45,31 @@ def project(cwd):
         return "No project"
     if cwd == str(Path.home()):
         return "Home folder"
+    if os.path.ismount(cwd):  # a session a Claude project started at the top of a disk
+        return "No project"
+    found = repository(cwd)
+    if found:
+        return found
     cwd = re.split(r"/\.claude/worktrees/|/task-workspaces/", cwd)[0]
     worktree = re.search(r"/([^/]+)-wt(/|$)", cwd)
     return worktree[1] if worktree else Path(cwd).name
+
+
+def repository(folder):
+    """Folder name of the git repository holding `folder`, seen through worktrees. None outside one or for a dot name."""
+    try:
+        folder, home = Path(folder), Path.home()
+        for d in (folder, *folder.parents):
+            if d == home:  # people keep their settings in a repository there
+                return None
+            git = d / ".git"
+            if git.is_dir() or git.is_file():
+                tree = git.is_file() and re.search(r"^gitdir: (.*?)(?:/\.git|\.git)/worktrees/", git.read_text(), re.M)
+                name = Path(tree[1]).name if tree else d.name
+                return None if not name or name.startswith(".") else name
+    except (OSError, ValueError):
+        pass
+    return None
 
 
 def _message(rec):
@@ -152,10 +178,56 @@ def question(turns):
         return "Waiting for your answer"
 
 
-EMPTY = {"turns": [], "plan": [], "model": None, "effort": None}
+SEG = r"/[^/\s\"'`;|&<>()$*?\\,:=]+"
+PATH = re.compile(r"(?<![\w.~/-])(?:~(?:%s)+|(?:%s){2,})" % (SEG, SEG))  # unquoted: absolute two folders deep, or under ~
+QUOTED = re.compile(r"[\"'](~?/[^\"'\n]+)[\"']")  # quoted, so a folder name may hold spaces
+PATHS, LOOKUPS, LONGEST = 20, 256, 512  # paths read per call, folders searched per transcript, longest path searched: a transcript can hold any number
 
 
-def digest(path):
+def _strings(v):
+    if isinstance(v, str):
+        yield v
+    elif isinstance(v, (dict, list)):
+        for x in (v.values() if isinstance(v, dict) else v):
+            yield from _strings(x)
+
+
+def _paths(inp):
+    """Absolute paths in a tool call's input, lazily: a whole string value, quoted text, then unquoted text."""
+    for s in _strings(inp):
+        if s.startswith(("/", "~/")):
+            yield s
+        yield from QUOTED.findall(s)
+        yield from PATH.findall(s)
+
+
+def recent_projects(path):
+    """Projects named by the newest tool calls that name one, newest first: a list of projects per call, CALLS calls at most."""
+    found, seen, memo = [], 0, {}
+    for rec in _scan(path, [b'"tool_use"']):
+        if rec.get("type") != "assistant" or rec.get("isSidechain"):
+            continue
+        start = rec.get("cwd") if isinstance(rec.get("cwd"), str) else ""
+        for use in reversed(_uses(rec)):
+            seen += 1
+            names = {}
+            for p in itertools.islice(_paths(use.get("input")), PATHS):
+                p = os.path.expanduser(p)
+                if p not in memo and len(p) < LONGEST and len(memo) < LOOKUPS:
+                    own = project(start) if start and (p + "/").startswith(start.rstrip("/") + "/") else None  # in the start folder, no repository
+                    memo[p] = repository(p) or (own if own not in ("No project", "Home folder") else None)
+                names[memo.get(p)] = None
+            names.pop(None, None)
+            found += [list(names)] if names else []
+            if len(found) == CALLS or seen == LOOK_BACK:
+                return found
+    return found
+
+
+EMPTY = {"turns": [], "plan": [], "model": None, "effort": None, "projects": []}
+
+
+def digest(path, helper=False):
     """What the page reads from one transcript."""
     turns = []
     for rec in _scan(path, [b'"type":"user"', b'"type":"assistant"']):
@@ -166,19 +238,19 @@ def digest(path):
     plan = [r for r in _scan(path, [b"update_plan", b"TodoWrite"]) if any(u.get("name") in PLAN_TOOLS for u in _uses(r))]
     model, effort = next(((_message(r)["model"], r.get("effort")) for r in _scan(path, [b'"type":"assistant"'])
                           if r.get("type") == "assistant" and _message(r).get("model") not in (None, SYNTHETIC)), (None, None))
-    return {"turns": turns[::-1], "plan": plan[::-1], "model": model, "effort": effort}
+    return {"turns": turns[::-1], "plan": plan[::-1], "model": model, "effort": effort, "projects": [] if helper else recent_projects(path)}  # only a main agent has a room
 
 
 _digests, KEPT = {}, 64  # path -> (mtime, digest): only the newest version of a file, since each can hold megabytes
 
 
-def _cached(path):
+def _cached(path, helper=False):
     if path is None:
         return EMPTY
     mtime, kept = modified(path), _digests.get(path)
     if kept and kept[0] == mtime:
         return kept[1]
-    seen = digest(path)
+    seen = digest(path, helper)
     _digests.pop(path, None)
     _digests[path] = (mtime, seen)
     for old in list(_digests)[:-KEPT]:
@@ -211,17 +283,92 @@ def subagents(session, now):
         meta = meta if isinstance(meta, dict) else {}
         if meta.get("finished"):
             continue
-        seen = _cached(log)
+        seen = _cached(log, helper=True)
         model = seen["model"] or meta.get("model")
         found.append({"id": log.stem, "name": meta.get("description") or meta.get("agentType") or "Subagent", "family": family(model),
                       "model": model_name(model), "effort": seen["effort"] or meta.get("effort"), "state": "Working"})
     return sorted(found, key=lambda s: s["name"])
 
 
-def describe(agent, now, sessions):
+_rooms = {}  # session id -> [room, last seen]: the room an agent had stays while no project has most of its calls
+
+
+def room(sid, cwd, projects):
+    """The project most of the newest calls touched, calls being lists of the projects each named; else the room it had,
+    else where it started. Of several with the top count, the one it is in, else the first by name."""
+    count = collections.Counter(p for names in projects for p in names)
+    best = max(count.values(), default=0)
+    tied = sorted(p for p, n in count.items() if n == best)
+    here = _rooms[sid][0] if sid in _rooms else project(cwd)
+    if best * 2 > len(projects) and (best >= MOVE or project(cwd) in ("No project", "Home folder")):
+        _rooms[sid] = [here if here in tied else tied[0], 0]
+    kept = _rooms.setdefault(sid, [here, 0])
+    kept[1] = time.time()
+    return kept[0]
+
+
+def _asked(said):
+    """What the person asked, from a user record's text, in one pass over its leading tagged blocks: a command with its
+    arguments, a relayed note, else the text after the blocks. Shell lines and Claude Code's own blocks are skipped.
+    Empty when nothing is left or a tag never closes."""
+    i, name, args = 0, "", ""
+    while True:
+        while i < len(said) and said[i].isspace():
+            i += 1
+        tag = TAG.match(said, i)
+        if not tag:
+            return html.unescape(" ".join(filter(None, (name, args))) if name else said[i:].strip())
+        end = said.find(f"</{tag[1]}>", tag.end())
+        if end < 0:
+            return ""
+        inner = said[tag.end():end]
+        if tag[1] == "command-name":
+            name = inner.strip()
+        elif tag[1] == "command-args":
+            args = inner.strip()
+        elif tag[1] == "relay" and "<note>" in inner and "</note>" in inner:
+            return html.unescape(inner.split("<note>", 1)[1].split("</note>", 1)[0].strip())
+        i = end + len(tag[1]) + 3
+
+
+TAG = re.compile(r"<([\w-]+)[^>]*>")
+_requests = {}  # path -> first request: it never changes once written
+
+
+def first_request(path):
+    """First sentence of the first thing the person (or a coordinator for them) asked, at most NAME characters."""
+    if path in _requests:
+        return _requests[path]
+    try:
+        with open(path, "rb") as f:
+            lines = f.read(1_000_000).split(b"\n")
+    except OSError:
+        return None
+    for line in lines:
+        if b'"type":"user"' not in line:
+            continue
+        try:
+            rec = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(rec, dict) or rec.get("type") != "user" or rec.get("isSidechain"):
+            continue
+        said = _asked("\n".join(i["text"] for i in _items(rec) if i.get("type") == "text" and isinstance(i.get("text"), str)))
+        if not said:
+            continue
+        said = re.split(r"(?<=[.!?])\s|\n", said, maxsplit=1)[0]
+        if len(said) > NAME:
+            said = said[:NAME - 1].rsplit(" ", 1)[0] + "…"
+        _requests[path] = said
+        return said
+    return None
+
+
+def describe(agent, now, sessions, log=None):
     sid = agent["sessionId"]
     info = sessions.get(sid, {})
-    seen = _cached(transcript(sid))
+    log = log or transcript(sid)
+    seen = _cached(log)
     state = STATES.get(agent.get("status") or agent.get("state") or "", "Idle")
     asked = question(seen["turns"])
     if asked and agent.get("pid"):  # a session that was closed mid-question waits for nobody
@@ -229,7 +376,10 @@ def describe(agent, now, sessions):
     doing = "" if state == "Idle" else asked or "Waiting for you" if state == "Needs you" else activity(seen["turns"])
     bridge = info.get("bridgeSessionId")
     points = progress(seen["plan"])
-    return {"id": sid, "name": agent.get("name") or "Unnamed agent", "family": family(seen["model"]),
+    name = agent.get("name")
+    if info.get("nameSource") == "derived":
+        name = log and first_request(log)
+    return {"id": sid, "name": name or "Unnamed agent", "family": family(seen["model"]),
             "model": model_name(seen["model"]), "effort": seen["effort"], "state": state,
             "activity": doing,
             "progress": list(points) if points else None,
@@ -297,9 +447,9 @@ def record(history, before, after, now):
         start = began(a)
         if a["state"] != "Working" or not start:
             continue
-        slept, cur = now - before["now"] > SLEEP_SECONDS, new.get(sid, (None,))[0]
+        slept, (cur, there) = now - before["now"] > SLEEP_SECONDS, new.get(sid, (None, None))
         moved = cur and (cur["since"] or 0) > (a["since"] or 0)
-        if not slept and cur and cur["state"] == "Working" and not moved:
+        if not slept and cur and cur["state"] == "Working" and not moved and there == where:  # another room ends the stretch
             continue
         end = before["now"] if slept else min(max(cur["since"], before["now"]), now) if moved and cur["since"] > start else now
         if end - start >= 1:
@@ -371,13 +521,17 @@ def snapshot():
     sessions = session_info()
     rooms, home = {}, []
     for agent in listing():
-        where, a = project(agent["cwd"]), describe(agent, now, sessions)
+        log = transcript(agent["sessionId"])  # one search of the projects folder serves both
+        a = describe(agent, now, sessions, log)
+        where = room(a["id"], agent["cwd"], _cached(log)["projects"])
         word = agent.get("status") or agent.get("state")
         sign = last_sign(a["id"], a["since"]) if a["state"] == "Idle" and not a["subagents"] and (word == "idle" or not agent.get("pid")) else None
         if sign and now - sign > HOME_SECONDS:  # an unknown word with a live process may be work, so it stays
             home.append({**a, "project": where, "since": sign})
         else:
             rooms.setdefault(where, []).append(a)
+    for sid in [k for k, v in _rooms.items() if v[1] < now - KEEP_SECONDS]:  # not on one missed listing: the agent may be back
+        del _rooms[sid]
     return {"now": now, "today": None, "home": sorted(home, key=lambda a: a["name"].lower()),
             "rooms": [{"project": name, "agents": sorted(rows, key=lambda a: a["name"].lower())}
                       for name, rows in sorted(rooms.items(), key=lambda r: r[0].lower())]}
