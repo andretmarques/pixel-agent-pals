@@ -1049,7 +1049,7 @@ def tokens(now):
     midnight, day = time.mktime(time.localtime(now)[:3] + (0, 0, 0, 0, 0, -1)), time.localtime(now)[:3]
     logs = [*PROJECTS.glob("*/*.jsonl"), *PROJECTS.glob("*/*/subagents/**/agent-*.jsonl")]
     names, left = set(logs), USAGE_LIMIT
-    for log in logs:
+    for log in sorted(logs, key=modified, reverse=True):  # the newest change first, so a short budget reads what is most recent
         if modified(log) >= midnight and left > 0:
             kept = _usage.setdefault(log, [0, {}])
             try:

@@ -1041,6 +1041,23 @@ def test_tokens_catch_up_on_large_logs():
         assert totals[-1] == 660, "the following calls count the rest, each reply once"
 
 
+def test_the_newest_log_is_counted_first():
+    with tempfile.TemporaryDirectory() as tmp:
+        root = use_root(tmp)
+        now = time.time()
+        midnight = time.mktime(time.localtime(now)[:3] + (0, 0, 0, 0, 0, -1))
+        stamp = time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime(now))
+        reply = lambda id, n: {"type": "assistant", "sessionId": "s1", "cwd": str(root), "timestamp": stamp,
+                               "message": {"id": id, "model": "claude-opus-5-5", "usage": {"input_tokens": n, "output_tokens": 1}, "content": []}}
+        for i in range(5):
+            transcript(root, "-x-app", f"old{i}", [reply(f"o{i}-{j}", 10) for j in range(30)])
+            os.utime(root / "projects" / "-x-app" / f"old{i}.jsonl", (midnight + 60 + i,) * 2)
+        transcript(root, "-x-app", "new", [reply("n1", 1000)])
+        agents._usage.clear()
+        with mock.patch.object(agents, "USAGE_LIMIT", 2000):
+            assert agents.tokens(now)["total"] >= 1001, "the newest log is read first, so a short budget reaches it"
+
+
 def test_tokens_time_does_not_grow_with_the_square_of_the_logs():
     with tempfile.TemporaryDirectory() as tmp:
         root = use_root(tmp)
