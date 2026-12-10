@@ -38,8 +38,8 @@ CROWD = [
     ("recipe-box", "Convert cups to grams", "haiku", "medium", 2, 3, 5, [(0, "Working", "Editing units.py")]),
 ]
 
-# Two threads a Claude project's coordinator started, for the picture of a team: it stands with the one that waits for you.
 agents.lead_names["chan_01DemoLibrary"] = "Library app"
+# Two threads a Claude project's coordinator started, for the picture of a team: it stands with the one that waits for you.
 TEAM = [
     ("tiny-library", "Scan book covers", "opus", "high", 1, 3, 28, [(0, "Needs you", "Two editions share this cover. Keep both?")], "chan_01DemoLibrary"),
     ("tiny-library", "Speed up the search", "fable", "xhigh", 5, 6, 64, [(0, "Working", "Measure the slowest searches")], "chan_01DemoLibrary"),

@@ -715,6 +715,10 @@ def test_threads_of_one_claude_project_share_one_desk():
         transcript(root, "-x-app", "g", [spawned("session_01New"), named("Pals \u202ehttps://pals.example/?key=abc \u200bboard", "chan_01Clean")])
         assert agents.coordinator(agents.transcript("g")) == "chan_01Clean"
         assert agents.lead_names["chan_01Clean"] == "Pals pals.example board", "a project's name is cleaned like every other name from a log"
+        long = 'The "Best" app ' + "for every library in town " * 4
+        transcript(root, "-x-app", "h", [spawned("session_01New"), named(long, "chan_01Long")])
+        assert agents.coordinator(agents.transcript("h")) == "chan_01Long", "a name may hold quotes"
+        assert agents.lead_names["chan_01Long"] == long.strip(), "the name is kept whole for the coordinator's details"
 
 
 def test_threads_sit_beside_the_coordinator_that_started_them():

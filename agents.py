@@ -517,7 +517,7 @@ LINKS = re.compile(r"!?\[([^\]]{0,200})\]\([^)\s]*\)")  # a Markdown link shows 
 MARKS = re.compile(r"^(?:\s|>|#+(?=\s)|[-*+•](?=\s)|\d{1,3}[.)](?=\s|$)|\[[ xX]\](?=\s|$)|__)*")  # a quote, heading, bullet, checkbox, number or bold at a line's start
 INVISIBLE = re.compile("[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f​﻿‪-‮⁦-⁩]")  # control characters, and marks that hide or reverse text; the joiner stays for emoji and Indic scripts
 LOCATIONS = re.compile(  # shortcut: an unquoted folder name with a space is cut at the space, since prose cannot tell where it ends
-    r"(?:[a-zA-Z][a-zA-Z0-9+]{0,30}://|(?:(?<![\w/\\~])|(?<=//)|(?<=[^\x00-\x7f]))(?=[wW]{3}\.[\w-]+\.\w))(?P<address>[^\s，。！？；：、（）「」『』《》【】—…]+)"
+    r"(?:[a-zA-Z][a-zA-Z0-9+]{0,30}://|(?:(?<![/\\~])|(?<=//))(?=[wW]{3}\.[\w-]+\.\w))(?P<address>[^\s，。！？；：、（）「」『』《》【】—…]+)"
     r"|(?<!\w)(?P<q>[\"'])(?P<quoted>~(?:/[^/\"'\n]+)+|(?:/[^/\"'\n]+){2,})/?(?P=q)"  # a quoted folder name may hold spaces
     "|" + PATH.pattern + "/?")
 SENTENCE = re.compile(r"(?<!\.[^\W\d_])[.!?]+(?=\s|$)|[。！？।॥۔؟]+")  # not the dot of "e.g." or "U.S."
@@ -614,7 +614,7 @@ def _first_request(lines):
 RELAY = re.compile(r'<relay\b(?=[^>]*\bfrom="coordinator")[^>]*\bsession="(session_[A-Za-z0-9]{1,64})"')
 # A thread's system prompt names its Claude project: Project: "Name" (id: `chan_...`). The id is shared by every thread of the project,
 # while the session that sent the note can be the coordinator, a coordinator that replaced it, or a cloud thread working on this computer.
-PROJECT = re.compile(r'Project: "([^"\n]{1,120})" \(id: `(chan_[A-Za-z0-9]{1,64})`\)')
+PROJECT = re.compile(r'Project: "(.{1,400}?)" \(id: `(chan_[A-Za-z0-9]{1,64})`\)')
 _leads = {}  # path -> (size when read, coordinator id, final)
 lead_names = {}  # Claude project id -> its name
 
@@ -626,7 +626,7 @@ def _project_of(rec):
         text = part.get("text") if isinstance(part, dict) else part
         found = PROJECT.search(text) if isinstance(text, str) else None
         if found:
-            return _fit(LOCATIONS.sub(_location, INVISIBLE.sub("", found[1]))), found[2]
+            return " ".join(LOCATIONS.sub(_location, INVISIBLE.sub("", found[1])).split()), found[2]
     return None
 
 

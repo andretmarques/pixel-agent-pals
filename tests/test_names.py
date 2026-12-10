@@ -81,6 +81,7 @@ HEADLINES = [
     ("1.https://h.example/KEY and -https://h.example/KEY", "1.h.example and -h.example"),
     ("Use 1https://h.example/KEY or +www.h.example/KEY", "Use 1h.example or +h.example"),
     ("Call //www.h.example/KEY now", "Call //h.example now"),
+    ("Open Palswww.h.example/KEY, 9www.h.example/KEY or _www.h.example/KEY", "Open Palsh.example, 9h.example or _h.example"),
     ("Use https://h.example\\KEY or https://h.example:KEY", "Use h.example or h.example"),
     ("Use https://h.example;KEY or https://h.example,KEY", "Use h.example or h.example"),
     ("Use https://h.example%2fKEY or https://bücher.example/KEY", "Use h.example or bücher.example"),
