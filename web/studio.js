@@ -342,7 +342,7 @@ function plateFor(a) {
   if (!nodes.has(a.id)) { const b = el('button', 'plate'); b.type = 'button'; b.dataset.open = a.id; nodes.set(a.id, b); }
   const node = nodes.get(a.id);
   node.className = `plate ${stateClass(a)}`;
-  if (a.team) node.replaceChildren(el('span', 'name', a.name), el('span', 'line', el('span', '', a.model)), el('span', 'line', el('span', 'state', a.team.length ? a.state : 'Last here'), el('span', '', a.team.length ? plural(a.team.length, 'thread') : lastHere(a))));
+  if (a.team) node.replaceChildren(el('span', 'name', a.name), el('span', 'line', el('span', 'to cut', a.model)), el('span', 'line', el('span', 'state', a.team.length ? a.state : 'Last here'), el('span', '', a.team.length ? plural(a.team.length, 'thread') : lastHere(a))));
   else node.replaceChildren(el('span', 'name', a.name), el('span', 'line', modelMark(a), effortMark(a.effort)), el('span', 'line', stateLine(a), stepsMark(a.progress)));
   return node;
 }
