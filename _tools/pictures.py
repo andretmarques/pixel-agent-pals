@@ -1,12 +1,18 @@
 """Remakes every picture in docs/ from the demo studio. Needs uv and ffmpeg:
 
 uv run --no-project --with playwright python _tools/pictures.py
+
+Pictures are made in a work folder and copied to docs/ only when their bytes differ. After a full run
+docs/pictures.json records what they were made from; tests/test_readme.py checks it. Name one or more
+parts (stills, hero) to remake only those; that leaves the record as it was.
 """
-import subprocess, sys, tempfile, threading
+import shutil, subprocess, sys, tempfile, threading
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
+sys.path.insert(0, str(ROOT / "_tools"))
+import stamp
 work = Path(tempfile.mkdtemp())
 import agents
 agents.DATA = work
@@ -16,7 +22,7 @@ from playwright.sync_api import sync_playwright
 server.KEY_FILE, server.source = work / "key", demo
 server.KEY_FILE.write_text("not-a-real-key-just-a-demo")
 server.address = lambda wifi: "my-mac.local"
-BASE, DOCS = 1_790_000_000 // demo.LOOP * demo.LOOP, ROOT / "docs"
+BASE, DOCS, OUT = 1_790_000_000 // demo.LOOP * demo.LOOP, ROOT / "docs", work / "docs"
 web = server.make_server("localhost", 7257)  # still this computer only, but the scan page shows its Wi-Fi version
 threading.Thread(target=web.serve_forever, daemon=True).start()
 URL = f"http://localhost:7257/{server.key()}/"
@@ -40,6 +46,8 @@ FROZEN = """
   window.step = (ms) => { now += ms; for (const f of waiting.splice(0)) f(now); };
   window.hour = 10;
   Date.prototype.getHours = () => window.hour; Date.prototype.getMinutes = () => 10;
+  Date.now = () => 1_790_000_000_000;  // the page's own clock stays where the demo's is
+  window.setInterval = () => 0;  // the page fetches only when settle() says so
 })()"""
 
 
@@ -93,16 +101,16 @@ def hero(browser):
         page.evaluate("t => paint(t)", second)
         page.locator("#hero").screenshot(path=frames / f"{n:04}.png")
     subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-framerate", str(fps), "-i", frames / "%04d.png", "-filter_complex",
-                    "split[a][b];[a]palettegen=max_colors=256:stats_mode=full[p];[b][p]paletteuse=dither=none:diff_mode=rectangle", DOCS / "hero.gif"], check=True)
-    subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-i", frames / "0084.png", "-vf", "crop=iw:iw/2:0:0,scale=1280:-1", DOCS / "social.png"], check=True)
+                    "split[a][b];[a]palettegen=max_colors=256:stats_mode=full[p];[b][p]paletteuse=dither=none:diff_mode=rectangle", OUT / "hero.gif"], check=True)
+    subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-i", frames / "0084.png", "-vf", "crop=iw:iw/2:0:0,scale=1280:-1", OUT / "social.png"], check=True)
 
 
 def main():
-    DOCS.mkdir(exist_ok=True)
+    OUT.mkdir()
     only = sys.argv[1:]
     with sync_playwright() as p:
         browser = p.chromium.launch()
-        save = lambda page, name, **k: page.screenshot(path=DOCS / f"{name}.png", **k)
+        save = lambda page, name, **k: page.screenshot(path=OUT / f"{name}.png", **k)
         if not only or "stills" in only:
             for name, hour in (("day", 10), ("evening", 20), ("night", 23)):
                 studio(browser, 1180, 820, 6, hour).screenshot(path=work / f"shot-{name}.png")
@@ -116,6 +124,10 @@ def main():
             page.click(".call")
             page.wait_for_timeout(500)
             save(page, "details")
+            page = studio(browser, 1180, 820, 50)  # two have gone home; the sign at the front desk opens the list
+            page.click(".gone")
+            page.wait_for_timeout(500)
+            save(page, "home")
             phone = studio(browser, 390, 844, 25)
             phone.screenshot(path=work / "shot-front.png")
             phone.evaluate("scrollTo(0, document.querySelector('.rooms section').getBoundingClientRect().top + scrollY + 660)")
@@ -126,14 +138,24 @@ def main():
             phone.screenshot(path=work / "shot-panel.png")
             for name in ("light", "cast", "phones"):
                 page = scene(browser, name)
-                page.locator(f"#{name}").screenshot(path=DOCS / f"{name}.png")
+                page.locator(f"#{name}").screenshot(path=OUT / f"{name}.png")
             page = browser.new_page(viewport={"width": 1180, "height": 820}, device_scale_factor=1.5)
+            page.add_init_script(FROZEN)
             page.goto(URL + "scan")
             page.wait_for_timeout(500)
+            page.evaluate("for (let i = 0; i < 20; i++) step(100)")
             save(page, "scan")
         if not only or "hero" in only:
             hero(browser)
         browser.close()
+    DOCS.mkdir(exist_ok=True)
+    for made in sorted(OUT.iterdir()):
+        if not (DOCS / made.name).exists() or (DOCS / made.name).read_bytes() != made.read_bytes():
+            shutil.copy(made, DOCS / made.name)
+            print("changed", made.name)
+    if not only:
+        stamp.write(ROOT)
+    shutil.rmtree(work, ignore_errors=True)
 
 
 main()
