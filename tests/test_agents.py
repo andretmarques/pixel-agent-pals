@@ -2,7 +2,7 @@
 
 Every test uses a temporary folder, so the real ~/.claude and the real key are never read, and no service is installed.
 """
-import http.client, json, os, plistlib, sys, tempfile, threading, time
+import http.client, json, os, plistlib, subprocess, sys, tempfile, threading, time
 from pathlib import Path
 from unittest import mock
 
@@ -868,7 +868,6 @@ def test_plan_comes_from_the_status_line():
 
 def run_statusline(home, stdin, *args):
     """The real command, in its own process, with its files in a temporary folder."""
-    import subprocess
     env = {**os.environ, "PIXEL_AGENT_PALS_HOME": str(home)}
     return subprocess.run([sys.executable, str(Path(pals.__file__)), "statusline", *args], input=stdin, capture_output=True, env=env, timeout=60)
 
@@ -884,6 +883,22 @@ def test_statusline_skips_a_limit_that_is_not_a_number():
             assert r.returncode == 0 and r.stdout == b"week 140%\n", (bad, r.returncode, r.stdout, r.stderr)
 
 
+def test_statusline_skips_a_number_too_large_for_a_float():
+    with tempfile.TemporaryDirectory() as tmp:
+        huge = b"1" + b"0" * 400
+        body = b'{"rate_limits": {"five_hour": {"used_percentage": ' + huge + b', "resets_at": 500}, "seven_day": {"used_percentage": 140, "resets_at": 50}}}'
+        r = run_statusline(tmp, body)
+        assert r.returncode == 0 and r.stdout == b"week 140%\n", (r.returncode, r.stdout[:80], r.stderr[-300:])
+
+
+def test_a_reading_with_no_usable_limit_keeps_the_last_good_plan():
+    with tempfile.TemporaryDirectory() as tmp:
+        home = Path(tmp)
+        assert run_statusline(tmp, limits(23.5)).returncode == 0
+        r = run_statusline(tmp, limits(float("nan"), week=float("nan")))
+        assert r.returncode == 0 and json.loads((home / "plan.json").read_text())["five_hour"]["used_percentage"] == 23.5, r.stderr
+
+
 def test_statusline_prints_the_limits_when_its_own_command_cannot_start():
     with tempfile.TemporaryDirectory() as tmp:
         plain = Path(tmp) / "plain"
@@ -891,6 +906,23 @@ def test_statusline_prints_the_limits_when_its_own_command_cannot_start():
         for command in ("missing-command-x", str(plain)):
             r = run_statusline(tmp, limits(23.5), command, "arg")
             assert r.returncode == 0 and r.stdout == b"5-hour 24% \xc2\xb7 week 140%\n", (command, r.returncode, r.stdout, r.stderr)
+        for command in ("missing-command-x", str(plain)):  # one string: the shell reports it with exit 127 or 126
+            r = run_statusline(tmp, limits(23.5), command)
+            assert r.returncode == 0 and r.stdout == b"5-hour 24% \xc2\xb7 week 140%\n", (command, r.returncode, r.stdout, r.stderr)
+
+
+def test_statusline_keeps_the_output_of_a_script_that_ends_with_127():
+    with tempfile.TemporaryDirectory() as tmp:
+        script = Path(tmp) / "script"
+        script.write_text("#!/bin/sh\necho kept\nexit 127\n")
+        script.chmod(0o755)
+        r = run_statusline(tmp, limits(23.5), str(script))
+        assert r.returncode == 0 and r.stdout == b"kept\n", (r.returncode, r.stdout, r.stderr)
+        quiet = Path(tmp) / "quiet"
+        quiet.write_text("#!/bin/sh\nexit 127\n")
+        quiet.chmod(0o755)
+        r = run_statusline(tmp, limits(23.5), str(quiet))
+        assert r.returncode == 0 and r.stdout == b"5-hour 24% \xc2\xb7 week 140%\n", (r.returncode, r.stdout, r.stderr)
 
 
 def test_statusline_runs_its_own_command_with_the_same_input():
@@ -923,13 +955,26 @@ def test_statusline_writes_past_a_leftover_plan_new_folder():
 def test_two_sessions_at_once_each_finish_cleanly():
     with tempfile.TemporaryDirectory() as tmp:
         results = []
-        workers = [threading.Thread(target=lambda: results.append(run_statusline(tmp, limits(23.5)))) for _ in range(4)]
+        workers = [threading.Thread(target=lambda i=i: results.append(run_statusline(tmp, limits(23.5 if i % 2 else 30)))) for i in range(4)]
         for w in workers:
             w.start()
         for w in workers:
             w.join()
         assert [r.returncode for r in results] == [0] * 4, [r.stderr for r in results]
         assert sorted(p.name for p in Path(tmp).iterdir()) == ["plan.json"]
+        assert json.loads((Path(tmp) / "plan.json").read_text())["five_hour"]["used_percentage"] in (23.5, 30)
+
+
+def test_uninstall_removes_a_status_line_file_a_killed_run_left():
+    with tempfile.TemporaryDirectory() as tmp, mock.patch.object(pals, "DATA", Path(tmp)), mock.patch.object(pals, "COMMAND", Path(tmp) / "no-command"), \
+            mock.patch.object(pals, "stop") as stop, mock.patch("builtins.print"):
+        (Path(tmp) / "app").mkdir()
+        (Path(tmp) / "app/pals.py").touch()
+        (Path(tmp) / "plan.json").write_text("{}")
+        (Path(tmp) / "plan.4242.new").write_text("{}")
+        pals.uninstall()
+        stop.assert_called_once_with()
+        assert not (Path(tmp) / "plan.4242.new").exists() and not (Path(tmp) / "app").exists()
 
 
 def test_settings_survive_bad_files():
