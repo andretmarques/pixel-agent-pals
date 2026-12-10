@@ -23,6 +23,7 @@ CALLS = 20  # the newest tool calls that name a project decide the room
 LOOK_BACK = 400  # tool calls looked at to find them
 MOVE = 5  # calls in another project before an agent leaves the project it started in
 NAME = 60  # longest made-up name
+WAIT_SECONDS = 12 * 3600  # a background command older than this no longer counts: its notice that it finished may have been lost
 LEAD = "Project coordinator"  # a Claude project's coordinator runs in the cloud: only the threads it started run here
 ACTIVE_SECONDS = 120  # shortcut: a subagent counts as running if it wrote in the last 2 minutes, because many never record that they finished
 PLAN = DATA / "plan.json"  # written by `pixel-agent-pals statusline`, which Claude Code runs only if the person set it up
@@ -292,7 +293,40 @@ def recent_projects(path):
     return found
 
 
-EMPTY = {"turns": [], "plan": [], "model": None, "effort": None, "projects": [], "pulls": []}
+EMPTY = {"turns": [], "plan": [], "model": None, "effort": None, "projects": [], "tasks": [], "pulls": []}
+STOPS = {"TaskStop", "KillShell", "KillBash"}
+TASK_ID = re.compile(r"<task-id>\s*([\w-]{1,80})\s*</task-id>")
+
+
+def _when(rec):
+    """A record's time in seconds, or None."""
+    try:
+        return calendar.timegm(time.strptime(rec["timestamp"][:19], "%Y-%m-%dT%H:%M:%S"))
+    except (KeyError, TypeError, ValueError):
+        return None
+
+
+def tasks(path):
+    """Launch times of the background commands a session started that have not finished, oldest first. A launch leaves
+    toolUseResult.backgroundTaskId; a finish leaves a task-notification naming the same id, or a call that stops it."""
+    launched, done = {}, set()
+    for rec in _scan(path, [b"backgroundTaskId", b"<task-id>", *(f'"{n}"'.encode() for n in STOPS)]):
+        if rec.get("isSidechain"):
+            continue
+        result = rec.get("toolUseResult")
+        if isinstance(result, dict) and isinstance(result.get("backgroundTaskId"), str):
+            launched.setdefault(result["backgroundTaskId"], _when(rec))
+        for i in _items(rec):
+            if i.get("type") == "text" and isinstance(i.get("text"), str) and "<task-notification>" in i["text"]:
+                done.update(TASK_ID.findall(i["text"]))
+            elif i.get("type") == "tool_use" and i.get("name") in STOPS and isinstance(i.get("input"), dict):
+                done.update(v for k, v in i["input"].items() if k in ("task_id", "shell_id", "bash_id") and isinstance(v, str))
+        content = _message(rec).get("content")
+        if isinstance(content, list):  # a notice can also arrive inside a tool result
+            for i in content:
+                if isinstance(i, dict) and i.get("type") == "tool_result":
+                    done.update(TASK_ID.findall(json.dumps(i.get("content"))))
+    return sorted(t for k, t in launched.items() if k not in done and t)
 
 
 def digest(path, helper=False):
@@ -307,7 +341,7 @@ def digest(path, helper=False):
     model, effort = next(((_message(r)["model"], r.get("effort")) for r in _scan(path, [b'"type":"assistant"'])
                           if r.get("type") == "assistant" and _message(r).get("model") not in (None, SYNTHETIC)), (None, None))
     return {"turns": turns[::-1], "plan": plan[::-1], "model": model, "effort": effort, "projects": [] if helper else recent_projects(path),  # only a main agent has a room
-            "pulls": [] if helper else pull_requests(path)}
+            "tasks": [] if helper else tasks(path), "pulls": [] if helper else pull_requests(path)}
 
 
 def finished(turns):
@@ -630,6 +664,12 @@ def describe(agent, now, sessions, log=None):
     if asked and agent.get("pid"):  # a session that was closed mid-question waits for nobody
         state = "Needs you"
     doing = "" if state == "Idle" else asked or "Waiting for you" if state == "Needs you" else activity(seen["turns"])
+    since = info["statusUpdatedAt"] / 1000 if info.get("statusUpdatedAt") else None
+    helpers = subagents(sid, now)
+    running = [t for t in seen["tasks"] if now - t < WAIT_SECONDS] if agent.get("pid") else []  # a closed session runs nothing
+    if state == "Idle" and (running or helpers):  # its turn is over, but something it started is still going
+        state, since = "Waiting", min(running) if running else since
+        doing = "Waiting on " + " and ".join(filter(None, [running and plural(len(running), "background command"), helpers and plural(len(helpers), "helper")]))
     bridge = info.get("bridgeSessionId")
     points = progress(seen["plan"])
     name = agent.get("name")
@@ -640,9 +680,13 @@ def describe(agent, now, sessions, log=None):
             "activity": doing, "done": state == "Idle" and finished(seen["turns"]), "context": context(seen["turns"]),
             "trouble": state != "Needs you" and trouble(seen["turns"]), "pulls": seen["pulls"],
             "progress": list(points) if points else None,
-            "since": info["statusUpdatedAt"] / 1000 if info.get("statusUpdatedAt") else None,
+            "since": since,
             "link": f"https://claude.ai/code/{bridge}" if isinstance(bridge, str) and bridge.startswith("session_") else None,
-            "subagents": subagents(sid, now), "lead": coordinator(log), "team": None}
+            "subagents": helpers, "lead": coordinator(log), "team": None}
+
+
+def plural(n, word):
+    return f"{n} {word}{'' if n == 1 else 's'}"
 
 
 def claude():
@@ -788,13 +832,6 @@ _usage = {}  # transcript path -> [bytes read, {message id: (day, session, cwd, 
 USAGE_KEYS = ("input_tokens", "output_tokens", "cache_creation_input_tokens")  # not what was reread from the cache: that counts the same text again and again
 
 
-def _when(stamp):
-    try:
-        return calendar.timegm(time.strptime(stamp[:19], "%Y-%m-%dT%H:%M:%S")) if stamp.endswith("Z") else None
-    except (TypeError, ValueError, AttributeError):
-        return None
-
-
 def _read_usage(path, kept):
     """Adds the token counts of the replies written since the last read. Only whole lines are read."""
     try:
@@ -813,7 +850,7 @@ def _read_usage(path, kept):
         except ValueError:
             continue
         m = _message(rec) if isinstance(rec, dict) else {}
-        usage, at = m.get("usage"), _when(rec.get("timestamp")) if isinstance(rec, dict) else None
+        usage, at = m.get("usage"), _when(rec) if isinstance(rec, dict) else None
         if rec.get("type") != "assistant" or not isinstance(usage, dict) or at is None or m.get("model") == SYNTHETIC:
             continue
         tokens = sum(v for k, v in usage.items() if k in USAGE_KEYS and _number(v))
