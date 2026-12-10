@@ -126,7 +126,7 @@ function pack(scale, [desk, wall] = FITS[0]) {
   // Questions come before decoration: with a line at the desk, the plant and then the whiteboard make room.
   // Whoever still doesn't fit waits at their own desk.
   let board = Math.ceil((BOARD * rem) / scale);
-  const stood = new Set([...visits.values()].map((v) => v.id)), beside = BESIDE * queue().filter((a) => stood.has(a.id)).length;   // a thread a coordinator stands with needs room for it
+  const beside = BESIDE * Math.min(waiting, everyone().filter((a) => a.team).length);   // a coordinator may stand with a thread in the line, so the room is kept whether or not one does now
   const from = waiting > 1 || w * scale < 900 ? 44 : 84, call = 40 + Math.ceil((CALL * rem) / scale), free = () => w - board - 8 - from - beside;
   const hideBoard = !phone && waiting > 0 && free() / waiting < call;
   if (hideBoard) board = Math.ceil((SOUND * rem) / scale);
@@ -141,10 +141,14 @@ function layout() {
   // Nothing fits: the tightest, and the page scrolls. A phone always scrolls, at the smallest roomy pixels.
   const full = () => Math.floor(innerHeight / plan.scale);
   fit: for (const tier of FITS) {
+    let aside = null;   // a fit that leaves a waiting thread without its call: kept while smaller pixels of the tier are tried
     for (const scale of tier[2]) {
       plan = pack(scale, tier);
-      if (plan.phone ? scale === 3 : plan.min + plan.rows.length * tier[3] <= full()) break fit;
+      if (!(plan.phone ? scale === 3 : plan.min + plan.rows.length * tier[3] <= full())) continue;
+      if (plan.phone || plan.calls >= Math.min(2, queue().length)) break fit;
+      aside ??= plan;
     }
+    if (aside) { plan = aside; break fit; }
     if (plan.phone || plan.min <= full()) break;
   }
   const { scale, w, front, lineH, rows, lobbyH, phone } = plan;
@@ -295,7 +299,7 @@ function cast() {
     if (a.leaving && before) return leave(before, z, seat);
     if (before?.leaving) { Object.assign(before, { leaving: false, wave: 0, key: null }); fades.delete(z.project); }   // it started again: walk back to the seat
     const away = a.team && visitSpot(a, line, spots);
-    const spot = away ? { x: away.x, y: away.y } : k >= 0 ? { x: spots[k].x, y: spots[k].y } : { x: keep(z, seat.x + (a.team ? before?.stroll ?? 0 : 0)), y: seat.y + 4 };
+    const spot = away ? { x: away.x, y: away.y } : k >= 0 ? { x: spots[k].x, y: spots[k].y } : { x: a.team ? keep(z, seat.x + (before?.stroll ?? 0)) : seat.x, y: seat.y + 4 };
     const kind = away ? `visit:${visits.get(a.id).id}` : k >= 0 ? 'call' : 'seat';
     const actor = place(a.id, away ? away.zone : k >= 0 ? 'lobby' : z.project, spot, kind);
     actor.visit = away ? visits.get(a.id).kind : null;
