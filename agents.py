@@ -2,8 +2,7 @@
 
 Claude Code's files under ~/.claude are undocumented, so every read tolerates missing or half-written data.
 """
-import json, mmap, os, re, shutil, subprocess, time
-from collections import Counter
+import json, math, mmap, os, re, shutil, subprocess, time
 from pathlib import Path
 
 HOME = Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude")
@@ -262,45 +261,93 @@ def session_info():
     return info
 
 
+SLEEP_SECONDS = 120  # two snapshots further apart than this mean the computer slept, or nothing could be read
+KEEP_SECONDS = 86400
+HISTORY_BYTES = 1_000_000  # shortcut: about 6,000 stretches, far more than a day; read by date if that is ever too few
+# agent id -> nothing before this moment counts again: that time is saved already, or the agent was not working.
+# shortcut: a restart forgets it, so a question answered just before one counts as work.
+_counted = {}
+
+
+def began(a):
+    """When the current stretch of work started: the later of the status change and the last time already counted."""
+    return max(filter(None, (a.get("since"), _counted.get(a["id"]))), default=None)
+
+
 def record(history, before, after, now):
-    """Appends one line per main agent that stopped working since the previous snapshot."""
-    if before is None:
-        return
+    """Appends one line per main agent whose stretch of work ended since the previous snapshot."""
     def index(s):
         return {a["id"]: (a, room["project"]) for room in s["rooms"] for a in room["agents"]}
-    old, new = index(before), index(after)
-    lines = []
+    new, lines = index(after), []
+    for sid, (a, where) in (index(before).items() if before else ()):
+        start = began(a)
+        if a["state"] != "Working" or not start:
+            continue
+        slept, cur = now - before["now"] > SLEEP_SECONDS, new.get(sid, (None,))[0]
+        moved = cur and (cur["since"] or 0) > (a["since"] or 0)
+        if not slept and cur and cur["state"] == "Working" and not moved:
+            continue
+        end = before["now"] if slept else min(max(cur["since"], before["now"]), now) if moved and cur["since"] > start else now
+        if end - start >= 1:
+            lines.append({"at": end, "id": sid, "name": a["name"], "project": where, "family": a["family"], "seconds": int(end - start)})
+        _counted[sid] = now if slept else end
     for sid, (a, _) in new.items():
-        if sid in old and old[sid][0]["state"] == "Working" and a["state"] == "Idle":
-            was = old[sid][0]["since"]
-            end = a["since"] or now
-            lines.append({"at": now, "project": old[sid][1], "family": old[sid][0]["family"],
-                          "seconds": max(0, int(end - was)) if was else 0})
-    with history.open("a") as f:
-        for line in lines:
-            f.write(json.dumps(line) + "\n")
+        if a["state"] != "Working" or not (a["since"] or sid in _counted):
+            _counted[sid] = now
+    for sid in [k for k, v in _counted.items() if k not in new and v < now - KEEP_SECONDS]:
+        del _counted[sid]
+    if lines:
+        with history.open("a") as f:
+            for line in lines:
+                f.write(json.dumps(line) + "\n")
 
 
-def recap(history, now):
-    """Today's finished agents by model family, and the project with the most working seconds."""
-    day = time.localtime(now)[:3]
-    today = []
+def _number(x):
+    return isinstance(x, (int, float)) and not isinstance(x, bool) and math.isfinite(x)
+
+
+def _history_lines(history):
     try:
-        for line in history.read_text().splitlines():
-            try:
-                entry = json.loads(line)
-                if time.localtime(entry["at"])[:3] == day:
-                    today.append((entry["project"], entry["family"], entry["seconds"]))
-            except (ValueError, KeyError, TypeError):
-                continue
+        with history.open("rb") as f:
+            size = f.seek(0, 2)
+            f.seek(max(0, size - HISTORY_BYTES))
+            lines = f.read().decode(errors="replace").splitlines()
     except OSError:
-        pass
-    seconds = Counter()
-    for project_name, _, secs in today:
-        seconds[project_name] += secs
-    top = seconds.most_common(1)
-    return {"finished": len(today), "models": dict(Counter(family_name for _, family_name, _ in today)),
-            "busiest": top[0][0] if top and top[0][1] > 0 else None}
+        return []
+    return lines[1:] if size > HISTORY_BYTES else lines  # the first line of a cut read is probably broken
+
+
+def recap(history, now, rooms=()):
+    """Seconds worked since midnight: the total, then by project and by agent, most first. Work still running counts."""
+    midnight = time.mktime(time.localtime(now)[:3] + (0, 0, 0, 0, 0, -1))
+    rows = {}  # (project, id) -> [name, family, seconds]; old lines without an id group per project
+
+    def add(where, sid, name, kind, start, end):
+        secs = int(end - max(start, midnight))
+        if secs > 0:
+            row = rows.setdefault((where, sid), [name, kind, 0])
+            row[:2] = name, kind  # the latest name wins
+            row[2] += secs
+    for line in _history_lines(history):
+        try:
+            e = json.loads(line)
+            where, kind, sid, name = e.get("project", "No project"), e.get("family", "unknown"), e.get("id"), e.get("name")
+            if not (all(isinstance(x, str) for x in (where, kind)) and all(x is None or isinstance(x, str) for x in (sid, name))
+                    and _number(e["at"]) and _number(e["seconds"])):
+                continue
+            add(where, sid if sid and name else None, name if sid and name else "Earlier work", kind, e["at"] - e["seconds"], e["at"])
+        except (ValueError, KeyError, TypeError, AttributeError):
+            continue
+    for room in rooms:
+        for a in room["agents"]:
+            if a["state"] == "Working" and began(a):
+                add(room["project"], a["id"], a["name"], a["family"], began(a), now)
+    projects = {}
+    for (where, _), (name, kind, secs) in rows.items():
+        projects.setdefault(where, []).append({"name": name, "family": kind, "seconds": secs})
+    out = [{"project": where, "seconds": sum(r["seconds"] for r in people), "agents": sorted(people, key=lambda r: -r["seconds"])} for where, people in projects.items()]
+    out.sort(key=lambda p: -p["seconds"])
+    return {"seconds": sum(p["seconds"] for p in out), "projects": out}
 
 
 def snapshot():
@@ -311,7 +358,7 @@ def snapshot():
     rooms = {}
     for agent in listing():
         rooms.setdefault(project(agent["cwd"]), []).append(describe(agent, now, sessions))
-    return {"now": now, "today": recap(HISTORY, now),
+    return {"now": now, "today": None,
             "rooms": [{"project": name, "agents": sorted(rows, key=lambda a: a["name"].lower())}
                       for name, rows in sorted(rooms.items(), key=lambda r: r[0].lower())]}
 
