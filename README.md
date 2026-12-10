@@ -30,7 +30,7 @@ An agent with a question stops working until you notice. Here it walks to the fr
 
 ### Keep track of several projects at once
 
-Every desk shows the agent's name, model, effort, status, time on the task and how far through its task list it is. The speech bubble says what it's doing right now. Six projects with twelve agents fit on one screen the size of an iPad. An agent sits in the room of the project its last tool calls touched, which may not be the folder it started in. An agent that Claude Code named after a folder is named after its first request.
+Every desk shows the agent's name, model, effort, status, time on the task and how far through its task list it is. The speech bubble says what it's doing right now. Six projects with twelve agents fit on one screen the size of an iPad. An agent sits in the room of the project its last tool calls touched, which may not be the folder it started in. An agent keeps the name you gave it. Without one it gets the title Claude Code wrote for the session, or its first request until that title arrives, so a name can change once. A link in a name shows only the site's name. When two projects share a folder name, each room shows the folder above it too.
 
 ![Six rooms with twelve agents, two of them waiting at the front desk](docs/crowd.png)
 
@@ -42,7 +42,9 @@ Tap an agent for its question, last message and recent steps. With Remote Contro
 
 ### Let finished agents go home
 
-An agent that has been idle for 30 minutes waves, walks out and frees its desk. It walks back in when it starts working again. The note at the front desk says who is home, and tapping it lists them. An agent that needs you never leaves.
+An agent that has been idle for 30 minutes waves, walks out and frees its desk. It walks back in when it starts working again. The sign at the front desk counts who is home, and tapping it lists them and how long each has been idle. An agent that needs you never leaves.
+
+![The list of agents that went home, open beside the studio, with the sign 2 gone home at the front desk](docs/home.png)
 
 ### Check in from the sofa
 
@@ -70,6 +72,7 @@ The hat tells you the model, and the bars next to it on the desk show the effort
 | `pixel-agent-pals demo` | Opens a made-up studio, with no agents needed |
 | `pixel-agent-pals start --local` | Lets only this computer open the studio |
 | `pixel-agent-pals start --wifi` | Opens it to your local network again (the default) |
+| `pixel-agent-pals start --port NUMBER` | Uses another port instead of 7257 |
 | `pixel-agent-pals stop` | Stops it and takes it out of login |
 | `pixel-agent-pals uninstall` | Removes the app and everything it saved |
 
@@ -101,6 +104,14 @@ This can happen on a Mac when `~/.claude` is on an external disk, because macOS 
 ## Work on it
 
 There's nothing to build. Clone the repo and run `python3 pals.py demo --local`, then `python3 tests/test_agents.py` before you open a pull request. [CLAUDE.md](CLAUDE.md) says where everything lives.
+
+The pictures in this README are made from the made-up studio in `demo.py`, never by hand. When you change how the page looks, run this (it needs [uv](https://docs.astral.sh/uv/) and ffmpeg) and commit the pictures it changes:
+
+```sh
+uv run --no-project --with playwright python _tools/pictures.py
+```
+
+The tests also keep this README up to date. They fail when the pictures are older than the files that shape them, when a picture is edited by hand or unused, when the commands table or a number here (the idle time, the lamp hours, the size of the studio, the Python version) no longer matches the code, and when the page starts showing a new kind of information that the README doesn't mention. The message says what to run or write. If you add something people will notice, describe it here in the same pull request.
 
 ## License
 
