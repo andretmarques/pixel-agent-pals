@@ -49,6 +49,7 @@ canvas { display: block; image-rendering: pixelated; }
 .bubble { width: max-content; transform: translate(-50%, -100%); padding: 5px var(--s3) 13px; background: var(--paper); font-weight: 600; text-align: center; pointer-events: none;
   clip-path: polygon(4px 0, calc(100% - 4px) 0, calc(100% - 4px) 4px, 100% 4px, 100% calc(100% - 12px), calc(100% - 4px) calc(100% - 12px), calc(100% - 4px) calc(100% - 8px), calc(50% + 8px) calc(100% - 8px), calc(50% + 8px) calc(100% - 4px), calc(50% + 4px) calc(100% - 4px), calc(50% + 4px) 100%, calc(50% - 4px) 100%, calc(50% - 4px) calc(100% - 8px), 4px calc(100% - 8px), 4px calc(100% - 12px), 0 calc(100% - 12px), 0 4px, 4px 4px); }
 .walking { visibility: hidden; }
+.ask { color: var(--needs); font-size: var(--text-sign); line-height: 1; font-weight: 700; }
 
 .helper { padding: 2px var(--s2); background: var(--paper); box-shadow: inset 0 0 0 2px var(--paper-edge); color: var(--ink-soft); font-size: var(--text-tight); overflow: hidden; }
 .helper b { display: block; color: var(--ink); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }

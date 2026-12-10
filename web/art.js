@@ -375,6 +375,18 @@ export function deskThing(c, x, y, kind, t) {
   }
 }
 
+/** A coordinator's ticket for a new thread: a slip of paper with a stub. x, y is its top left corner. */
+export function ticket(c, x, y) {
+  rect(c, x - 1, y - 1, 10, 7, INK); rect(c, x, y, 8, 5, '#f5c84f'); rect(c, x, y, 8, 1, '#fff0b8'); rect(c, x + 5, y, 1, 5, '#d19a2c');
+  rect(c, x + 1, y + 2, 3, 1, '#b3322b');
+}
+
+/** The clipboard a coordinator carries on its rounds. */
+export function clipboard(c, x, y) {
+  rect(c, x - 1, y - 1, 8, 10, INK); rect(c, x, y, 6, 8, '#b97c48'); rect(c, x + 1, y + 1, 4, 6, '#fbf2dc');
+  rect(c, x + 2, y - 1, 2, 2, '#97a1a6'); rect(c, x + 1, y + 3, 4, 1, '#c9b68f'); rect(c, x + 1, y + 5, 3, 1, '#c9b68f');
+}
+
 export function stool(c, x, y) {
   rect(c, x - 14, y - 9, 28, 9, INK); rect(c, x - 13, y - 8, 26, 3, WOOD.light); rect(c, x - 13, y - 5, 26, 4, WOOD.dark);
 }

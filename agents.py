@@ -633,8 +633,10 @@ def with_leads(rooms):
     for lead, by_room in teams.items():
         where = max(by_room, key=lambda r: len(by_room[r]))  # the first by name of those with the most
         team = sorted((a for people in by_room.values() for a in people), key=lambda a: a["name"].lower())
-        rooms[where].append({"id": lead, "name": LEAD, "family": "unknown", "model": "In the cloud", "effort": None, "state": "Leading",
-                             "activity": "", "done": False, "context": None, "trouble": False, "pulls": [],
+        busy = [a for a in team if a["state"] != "Idle"]  # it waits while any of its threads works or asks
+        rooms[where].append({"id": lead, "name": LEAD, "family": "unknown", "model": "In the cloud", "effort": None,
+                             "state": "Waiting" if busy else "Idle", "activity": f"Waiting on {len(busy)} thread{'' if len(busy) == 1 else 's'}" if busy else "",
+                             "done": False, "context": None, "trouble": False, "pulls": [],
                              "progress": None, "since": None, "link": f"https://claude.ai/code/{lead}", "subagents": [],
                              "lead": None, "team": [a["id"] for a in team]})
     for where, people in rooms.items():
