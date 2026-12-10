@@ -857,9 +857,12 @@ def test_a_finish_is_read_where_claude_code_writes_it():
         for name, notice in notices.items():
             transcript(root, "-x-app", name, [launch(f"{name}1", now - 60), notice])
             assert agents.follow(root / "projects" / "-x-app" / f"{name}.jsonl")[0] == [], name
-        quoted = {"type": "user", "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "bquoted1", "content": "<task-id>quoted1</task-id>"}]}}
-        transcript(root, "-x-app", "quoted", [launch("quoted1", now - 60), quoted])
-        assert len(agents.follow(root / "projects" / "-x-app" / "quoted.jsonl")[0]) == 1, "a tool result that only quotes the id is not a finish"
+        for name, said in {"bare": "<task-id>quoted1</task-id>", "whole": finished("quoted1")["message"]["content"]}.items():
+            for content in (said, [{"type": "text", "text": said}]):
+                quoted = {"type": "user", "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "bquoted1", "content": content}]}}
+                transcript(root, "-x-app", name, [launch("quoted1", now - 60), quoted])
+                agents._followed.clear()
+                assert len(agents.follow(root / "projects" / "-x-app" / f"{name}.jsonl")[0]) == 1, (name, "a tool result that quotes a notice is not a finish")
 
 
 def test_a_plan_update_with_a_number_as_done_is_ignored():
@@ -922,20 +925,34 @@ def test_odd_ids_of_checks_do_not_stop_a_read():
 
 
 def test_a_read_of_one_log_holds_up_nothing_else():
-    with tempfile.TemporaryDirectory() as tmp:
+    reading, go_on, pieces = threading.Event(), threading.Event(), agents._pieces
+
+    def held(path, state, *limit):  # the first read of the large log stops half way until the others are done
+        if path == large:
+            reading.set()
+            go_on.wait(60)
+        yield from pieces(path, state, *limit)
+
+    with tempfile.TemporaryDirectory() as tmp, mock.patch.object(agents, "_pieces", held):
         root = use_root(tmp)
-        folder, done = make_repo(tmp, "alpha"), []
+        folder, done, first = make_repo(tmp, "alpha"), [], []
         large, small = (root / "projects" / "-x-app" / f"{name}.jsonl" for name in ("large", "small"))
         for log in (large, small):
             transcript(root, "-x-app", log.stem, [launch("t1", time.time() - 60)])
-            agents.follow(log)
         agents.listing = lambda: []
-        with agents._followed[large].lock:  # a first read of a log is in progress
+        reader = threading.Thread(target=lambda: first.append(len(agents.follow(large)[0])), daemon=True)
+        reader.start()
+        try:
+            assert reading.wait(30), "the large log is being read"
             for work in (lambda: agents.label(str(folder)), lambda: len(agents.follow(small)[0]), lambda: len(agents.snapshot()["rooms"])):
                 worker = threading.Thread(target=lambda: done.append(work()), daemon=True)
                 worker.start()
-                worker.join(5)
-        assert done == ["alpha", 1, 0], "a name lookup, a read of another log and the pruning do not wait for it"
+                worker.join(10)
+            assert done == ["alpha", 1, 0] and not first, "a name lookup, a read of another log and the pruning do not wait for it"
+        finally:
+            go_on.set()
+            reader.join(30)
+        assert first == [1], "and the read itself ends well"
 
 
 def test_a_read_that_waited_for_another_does_not_start_over():
@@ -1147,15 +1164,15 @@ def test_tokens_survive_odd_records():
         assert agents.tokens(now)["total"] == 84
 
 
-def test_a_reply_on_a_five_megabyte_line_counts():
+def test_a_reply_on_a_line_of_32_megabytes_counts():
     with tempfile.TemporaryDirectory() as tmp:
         root = use_root(tmp)
         now, stamp = time.time(), time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime())
         reply = lambda id, text="", n=10: {"type": "assistant", "sessionId": "s1", "cwd": str(root), "timestamp": stamp,
                                            "message": {"id": id, "model": "claude-opus-5-5", "usage": {"input_tokens": n, "output_tokens": 1}, "content": [{"type": "text", "text": text}]}}
-        transcript(root, "-x-app", "s1", [reply("a"), reply("big", "x" * 5_000_000, 700), reply("c")])
+        transcript(root, "-x-app", "s1", [reply("a"), reply("big", "x" * ((32 << 20) - 1000), 700), reply("c")])
         agents._usage.clear()
-        assert agents.tokens(now)["total"] == 11 + 701 + 11, "a long reply is read whole, not skipped"
+        assert [agents.tokens(now)["total"] for _ in range(3)][-1] == 11 + 701 + 11, "a long reply is read whole, not skipped"
 
 
 def test_tokens_catch_up_on_large_logs():
