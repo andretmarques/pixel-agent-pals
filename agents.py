@@ -18,6 +18,7 @@ VERBS = {"Edit": "Editing", "MultiEdit": "Editing", "Write": "Writing", "Read": 
 FIXED = {"AskUserQuestion": "Asking you a question"}
 CAP = 8 << 20  # bytes read from the end of a transcript; a page never waits on more
 TURNS = 60  # records of conversation kept for the activity and the details panel
+HOME_SECONDS = 1800  # an idle agent with no helper goes home after this long
 ACTIVE_SECONDS = 120  # shortcut: a subagent counts as running if it wrote in the last 2 minutes, because many never record that they finished
 
 
@@ -220,19 +221,23 @@ def subagents(session, now):
 def describe(agent, now, sessions):
     sid = agent["sessionId"]
     info = sessions.get(sid, {})
-    seen = _cached(transcript(sid))
+    log = transcript(sid)
+    seen = _cached(log)
     state = STATES.get(agent.get("status") or agent.get("state") or "", "Idle")
     asked = question(seen["turns"])
     if asked and agent.get("pid"):  # a session that was closed mid-question waits for nobody
         state = "Needs you"
     doing = "" if state == "Idle" else asked or "Waiting for you" if state == "Needs you" else activity(seen["turns"])
+    since = info["statusUpdatedAt"] / 1000 if info.get("statusUpdatedAt") else None
+    if since is None and state == "Idle" and log:
+        since = modified(log) or None  # Claude Code gave no time: the last words in the transcript are the best sign
     bridge = info.get("bridgeSessionId")
     points = progress(seen["plan"])
     return {"id": sid, "name": agent.get("name") or "Unnamed agent", "family": family(seen["model"]),
             "model": model_name(seen["model"]), "effort": seen["effort"], "state": state,
             "activity": doing,
             "progress": list(points) if points else None,
-            "since": info["statusUpdatedAt"] / 1000 if info.get("statusUpdatedAt") else None,
+            "since": since,
             "link": f"https://claude.ai/code/{bridge}" if isinstance(bridge, str) and bridge.startswith("session_") else None,
             "subagents": subagents(sid, now)}
 
@@ -274,10 +279,15 @@ def began(a):
     return max(filter(None, (a.get("since"), _counted.get(a["id"]))), default=None)
 
 
+def people(s):
+    """(project, agent) for everyone in a snapshot, at home or not."""
+    return [(r["project"], a) for r in s["rooms"] for a in r["agents"]] + [(a["project"], a) for a in s["home"]]
+
+
 def record(history, before, after, now):
     """Appends one line per main agent whose stretch of work ended since the previous snapshot."""
     def index(s):
-        return {a["id"]: (a, room["project"]) for room in s["rooms"] for a in room["agents"]}
+        return {a["id"]: (a, where) for where, a in people(s)}
     new, lines = index(after), []
     for sid, (a, where) in (index(before).items() if before else ()):
         start = began(a)
@@ -355,10 +365,14 @@ def snapshot():
     if PROJECTS.exists():
         os.listdir(PROJECTS)  # raises when the system blocks this folder; a search would only find nothing
     sessions = session_info()
-    rooms = {}
+    rooms, home = {}, []
     for agent in listing():
-        rooms.setdefault(project(agent["cwd"]), []).append(describe(agent, now, sessions))
-    return {"now": now, "today": None,
+        where, a = project(agent["cwd"]), describe(agent, now, sessions)
+        if a["state"] == "Idle" and a["since"] and now - a["since"] > HOME_SECONDS and not a["subagents"]:
+            home.append({**a, "project": where})
+        else:
+            rooms.setdefault(where, []).append(a)
+    return {"now": now, "today": None, "home": sorted(home, key=lambda a: a["name"].lower()),
             "rooms": [{"project": name, "agents": sorted(rows, key=lambda a: a["name"].lower())}
                       for name, rows in sorted(rooms.items(), key=lambda r: r[0].lower())]}
 

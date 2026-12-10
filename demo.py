@@ -14,7 +14,9 @@ CAST = [
       (42, "Working", "Editing landing.css"), (75, "Working", "Take new screenshots")]),
     ("pocket-synth", "Design the new sound engine", "fable", "max", 4, 9, 71,
      [(0, "Working", "Plan how voices share memory"), (40, "Working", "Writing engine-plan.md")]),
-    ("pocket-synth", "Rename the presets", "haiku", "low", 3, 3, 4, [(0, "Idle", ""), (50, "Working", "Reading presets.json"), (70, "Idle", "")]),
+    ("pocket-synth", "Rename the presets", "haiku", "low", 3, 3, 31,
+     [(0, "Idle", ""), (45, "Home", ""), (60, "Working", "Reading presets.json"), (80, "Idle", "")]),
+    ("moonbase-app", "Tidy the sound settings", "sonnet", "low", 3, 3, 52, [(0, "Home", "")]),
     ("recipe-box", "Import grandma's recipes", "sonnet", "high", 5, 8, 38,
      [(0, "Working", "Turn 214 scanned cards into text"), (45, "Working", "Check the odd measurements")]),
 ]
@@ -31,19 +33,23 @@ def _agent(index, now):
     project, name, family, effort, done, total, minutes, story = CAST[index]
     into = now % LOOP
     began, state, activity = [step for step in story if step[0] <= into][-1]
-    working = state == "Working"
+    working, home = state == "Working", state == "Home"
     helpers = HELPERS if index == 0 and into < 70 else []
-    return {"id": f"demo-{index}", "name": name, "family": family, "model": MODELS[family], "effort": effort, "state": state, "activity": activity,
-            "progress": [min(total, done + (working and into >= 30)), total], "since": now - minutes * 60 if working else now - into + began - 60,
+    return {"id": f"demo-{index}", "name": name, "family": family, "model": MODELS[family], "effort": effort, "state": "Idle" if home else state, "activity": activity,
+            "progress": [min(total, done + (working and into >= 30)), total], "since": now - minutes * 60 - (into - began if home else 0) if working or home else now - into + began - 60,
             "link": "https://claude.ai/code",
             "subagents": [{"id": f"h{i}", "name": n, "family": f, "model": MODELS[f], "effort": e, "state": "Working"} for i, (n, f, e) in enumerate(helpers)]}
 
 
 def snapshot():
-    now, rooms = clock(), {}
+    now, rooms, home = clock(), {}, []
     for i, row in enumerate(CAST):
-        rooms.setdefault(row[0], []).append(_agent(i, now))
-    return {"now": now, "today": TODAY,
+        a = _agent(i, now)
+        if [s for s in row[-1] if s[0] <= now % LOOP][-1][1] == "Home":
+            home.append({**a, "project": row[0]})
+        else:
+            rooms.setdefault(row[0], []).append(a)
+    return {"now": now, "today": TODAY, "home": sorted(home, key=lambda a: a["name"]),
             "rooms": [{"project": name, "agents": rows} for name, rows in rooms.items()]}
 
 

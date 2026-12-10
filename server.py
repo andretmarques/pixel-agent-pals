@@ -14,7 +14,7 @@ POLL_SECONDS = 10
 NOT_FOUND = "Can't find Claude Code on this computer."
 BLOCKED = "Your computer is blocking access to Claude Code's files. The README says how to allow it."
 UNREADABLE = "Can't read the agents right now. This may be out of date."
-shared = {"state": {"now": None, "rooms": [], "today": None}, "previous": None}
+shared = {"state": {"now": None, "rooms": [], "home": [], "today": None}, "previous": None}
 source = agents  # the demo module takes its place in demo mode
 
 
