@@ -17,6 +17,7 @@ PLAN_TOOLS = {"mcp__ccd_turn__update_plan", "TodoWrite"}
 VERBS = {"Edit": "Editing", "MultiEdit": "Editing", "Write": "Writing", "Read": "Reading"}
 FIXED = {"AskUserQuestion": "Asking you a question"}
 CAP = 8 << 20  # bytes read from the end of a transcript; a page never waits on more
+PIECE = 4 << 20  # bytes of a log read at once when it is followed from its start
 TURNS = 60  # records of conversation kept for the activity and the details panel
 HOME_SECONDS = 1800  # an idle agent with no helper goes home after this long
 CALLS = 20  # the newest tool calls that name a project decide the room
@@ -206,6 +207,29 @@ def _scan(path, want):
         return
 
 
+def _pieces(path, kept, limit=math.inf):
+    """Whole lines of a log from kept[0] on, in pieces of at most PIECE bytes, each ending at a newline. kept[0] moves past a piece
+    before it is yielded. A half-written last line waits for its end. At most `limit` bytes are read."""
+    done = 0
+    try:
+        with open(path, "rb") as f:
+            while done < limit:
+                want = int(min(PIECE, limit - done))
+                f.seek(kept[0])
+                chunk = f.read(want)
+                done += len(chunk)
+                cut = chunk.rfind(b"\n") + 1
+                if cut == 0:
+                    if len(chunk) < PIECE:
+                        return  # no newline yet: a line still being written, or the end of the log
+                    kept[0] += len(chunk)  # shortcut: a line longer than PIECE is not read, the rest of it is skipped as a broken line
+                    continue
+                kept[0] += cut
+                yield chunk[:cut]
+    except OSError:
+        return
+
+
 def describe_tool(use):
     """One line for a tool call: its description, then verb and file, then its name."""
     inp = use.get("input") if isinstance(use.get("input"), dict) else {}
@@ -331,27 +355,48 @@ def _when(rec):
         return None
 
 
+_tasks = {}  # log -> [bytes read, {task id: launch time}, {finished task ids}]: read again only from where it stopped
+TASK_NEEDLES = [b"backgroundTaskId", b"<task-id>", *(f'"{n}"'.encode() for n in STOPS)]
+
+
 def tasks(path):
     """Launch times of the background commands a session started that have not finished, oldest first. A launch leaves
-    toolUseResult.backgroundTaskId; a finish leaves a task-notification naming the same id, or a call that stops it."""
-    launched, done = {}, set()
-    for rec in _scan(path, [b"backgroundTaskId", b"<task-id>", *(f'"{n}"'.encode() for n in STOPS)]):
-        if rec.get("isSidechain"):
-            continue
-        result = rec.get("toolUseResult")
-        if isinstance(result, dict) and isinstance(result.get("backgroundTaskId"), str):
-            launched.setdefault(result["backgroundTaskId"], _when(rec))
-        for i in _items(rec):
-            if i.get("type") == "text" and isinstance(i.get("text"), str) and "<task-notification>" in i["text"]:
-                done.update(TASK_ID.findall(i["text"]))
-            elif i.get("type") == "tool_use" and i.get("name") in STOPS and isinstance(i.get("input"), dict):
-                done.update(v for k, v in i["input"].items() if k in ("task_id", "shell_id", "bash_id") and isinstance(v, str))
-        content = _message(rec).get("content")
-        if isinstance(content, list):  # a notice can also arrive inside a tool result
-            for i in content:
-                if isinstance(i, dict) and i.get("type") == "tool_result":
-                    done.update(TASK_ID.findall(json.dumps(i.get("content"))))
-    return sorted(t for k, t in launched.items() if k not in done and t)
+    toolUseResult.backgroundTaskId; a finish is a notice naming the same id in a user message, a queued message, or a call that stops it."""
+    with _lock:
+        entry = _tasks.setdefault(path, [0, {}, set()])
+        try:
+            if path.stat().st_size < entry[0]:  # rewritten shorter
+                entry[:] = [0, {}, set()]
+        except OSError:
+            return []
+        launched, done = entry[1], entry[2]
+        for piece in _pieces(path, entry):
+            if not any(n in piece for n in TASK_NEEDLES):
+                continue
+            for line in piece.split(b"\n"):
+                if not any(n in line for n in TASK_NEEDLES):
+                    continue
+                try:
+                    rec = json.loads(line)
+                except ValueError:
+                    continue  # a line cut by a piece, or text quoted inside another record
+                if not isinstance(rec, dict) or rec.get("isSidechain"):
+                    continue
+                result = rec.get("toolUseResult")
+                if isinstance(result, dict) and isinstance(result.get("backgroundTaskId"), str):
+                    launched.setdefault(result["backgroundTaskId"], _when(rec))
+                notices = [i.get("text") for i in _items(rec) if i.get("type") == "text"]
+                if rec.get("type") == "queue-operation":
+                    notices.append(rec.get("content"))
+                if rec.get("type") == "attachment" and isinstance(rec.get("attachment"), dict) and rec["attachment"].get("type") == "queued_command":
+                    notices.append(rec["attachment"].get("prompt"))
+                for said in notices:
+                    if isinstance(said, str) and "<task-notification>" in said:
+                        done.update(TASK_ID.findall(said))
+                for i in _items(rec):
+                    if i.get("type") == "tool_use" and i.get("name") in STOPS and isinstance(i.get("input"), dict):
+                        done.update(v for k, v in i["input"].items() if k in ("task_id", "shell_id", "bash_id") and isinstance(v, str))
+        return sorted(t for k, t in launched.items() if k not in done and t)
 
 
 def digest(path, helper=False):

@@ -788,6 +788,56 @@ def test_an_agent_whose_command_still_runs_is_waiting():
         assert not lines_of(agents.HISTORY), "waiting is not time worked"
 
 
+def test_a_command_started_long_ago_still_counts():
+    with tempfile.TemporaryDirectory() as tmp:
+        root = use_root(tmp)
+        now = time.time()
+        log = root / "projects" / "-x-app" / "long.jsonl"
+        log.parent.mkdir(parents=True)
+        filler = (b'{"type":"progress","data":"' + b"c" * 1000 + b'"}\n') * 9500  # about 9.5 MB between the launch and the end
+        log.write_bytes(compact(launch("t1", now - 3600)).encode() + b"\n" + filler + compact(text("still going")).encode() + b"\n")
+        assert len(agents.tasks(log)) == 1, "a launch more than 8 MB back is still running"
+        agents.listing = lambda: [{"sessionId": "long", "cwd": "/x/app", "name": "Long", "status": "idle", "pid": 7}]
+        assert agents.snapshot()["rooms"][0]["agents"][0]["state"] == "Waiting"
+        with log.open("ab") as f:
+            f.write(compact(finished("t1")).encode() + b"\n")
+        os.utime(log, (time.time() + 1,) * 2)
+        assert agents.tasks(log) == [], "the next read drops it"
+        log.write_bytes(compact(launch("t2", now - 60)).encode() + b"\n")
+        assert len(agents.tasks(log)) == 1, "a log rewritten shorter is read again from its start"
+
+
+def test_a_finish_is_read_where_claude_code_writes_it():
+    with tempfile.TemporaryDirectory() as tmp:
+        root = use_root(tmp)
+        now = time.time()
+        notices = {
+            "user": finished("user1"),
+            "queue": {"type": "queue-operation", "operation": "enqueue", "content": finished("queue1")["message"]["content"]},
+            "queued": {"type": "attachment", "attachment": {"type": "queued_command", "prompt": finished("queued1")["message"]["content"]}},
+        }
+        for name, notice in notices.items():
+            transcript(root, "-x-app", name, [launch(f"{name}1", now - 60), notice])
+            assert agents.tasks(root / "projects" / "-x-app" / f"{name}.jsonl") == [], name
+        quoted = {"type": "user", "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "bquoted1", "content": "<task-id>quoted1</task-id>"}]}}
+        transcript(root, "-x-app", "quoted", [launch("quoted1", now - 60), quoted])
+        assert len(agents.tasks(root / "projects" / "-x-app" / "quoted.jsonl")) == 1, "a tool result that only quotes the id is not a finish"
+
+
+def test_a_log_is_followed_line_by_line():
+    with tempfile.TemporaryDirectory() as tmp:
+        log = Path(tmp) / "f.jsonl"
+        log.write_bytes(b"a\n" + b"x" * 100 + b"\n" + b"b\n" + b"half")
+        kept = [0]
+        with mock.patch.object(agents, "PIECE", 64):
+            got = b"".join(agents._pieces(log, kept))
+            assert b"a\n" in got and b"b\n" in got and b"half" not in got, "a line over the piece is skipped, a half line waits"
+            assert kept[0] == len(b"a\n" + b"x" * 100 + b"\n" + b"b\n")
+            with log.open("ab") as f:
+                f.write(b"-end\n")
+            assert b"".join(agents._pieces(log, kept)) == b"half-end\n"
+
+
 def test_demo_matches_the_real_shape():
     with tempfile.TemporaryDirectory() as tmp:
         root = use_root(tmp)
