@@ -1,0 +1,357 @@
+"""Checks for the names of agents and rooms. Run with the others: python3 tests/test_agents.py"""
+import json, os, shutil, tempfile, threading, time
+from pathlib import Path
+from unittest import mock
+
+import agents
+from test_agents import NOON, call, compact, make_repo, row, snap, text, use_root, transcript, user
+
+
+def first_name(tmp, records, source="derived", sid="n1"):
+    root = use_root(tmp)
+    if records is not None:
+        transcript(root, "-x-app", sid, records)
+    (root / "sessions" / f"{sid}.json").write_text(json.dumps({"sessionId": sid, "nameSource": source}))
+    agents.listing = lambda: [{"sessionId": sid, "cwd": "/x/app", "name": "app-0b", "status": "busy"}]
+    return agents.snapshot()["rooms"][0]["agents"][0]["name"]
+
+
+def test_a_made_up_name_becomes_the_first_request():
+    relay = "<relay from=\"coordinator\" session=\"session_x\">\n  The note below was written by the coordinator.\n  <note>\n      Fix the login page. Then rest.\n  </note>\n</relay>"
+    long = "Please tidy every single one of the long and winding configuration files in the repository, then stop."
+    tool_only = {"type": "user", "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "t", "content": "ok"}]}}
+    with tempfile.TemporaryDirectory() as tmp:
+        assert first_name(tmp, [user("Add a dark mode. It should follow the system."), user("later")], sid="n1") == "Add a dark mode."
+        assert first_name(tmp, [tool_only, {**user("hello?"), "isSidechain": True}, user(relay)], sid="n2") == "Fix the login page."
+        cut = first_name(tmp, [user(long)], sid="n3")
+        assert cut == "Please tidy every single one of the long and winding…" and len(cut) <= 60, cut
+        for i, (want, raw) in enumerate([("/init", "<command-message>init is analyzing</command-message>\n<command-name>/init</command-name>\n<command-args></command-args>"),
+                                         ("/review the login page", "<command-message>review</command-message><command-name>/review</command-name><command-args>the login page</command-args>"),
+                                         ("Fix the page.", "<ide_opened_file>a file</ide_opened_file>\nFix the page. Now.")]):
+            assert first_name(tmp, [user(raw)], sid=f"t{i}") == want, raw
+        for i, raw in enumerate(("<bash-input>echo hunter2</bash-input>", "<local-command-caveat>Caveat: ignore.</local-command-caveat>",
+                                 "<local-command-stdout>output</local-command-stdout>", "<system-reminder>\nremember\n</system-reminder>")):
+            assert first_name(tmp, [user(raw), user("Real words.")], sid=f"s{i}") == "Real words.", "Claude Code's own text and shell lines are skipped"
+        assert first_name(tmp, [user("<bash-input>echo hunter2</bash-input>")], sid="b1") == "Unnamed agent", "a shell line is never a name"
+        assert first_name(tmp, [text("only the assistant")], sid="n4") == "Unnamed agent"
+        assert first_name(tmp, None, sid="n5") == "Unnamed agent", "no transcript"
+        assert first_name(tmp, [user("Keep my name")], source="user", sid="n6") == agents.detail("n6")["name"] == "app-0b"
+        first_name(tmp, [user("Same in the details")], sid="n7")
+        assert agents.detail("n7")["name"] == "Same in the details"
+        for bomb in ("<note>" + "x" * 1_000_000, "<command-name>" + "x" * 1_000_000, "<a>x</a>" * 80_000, "<a>" * 300_000):
+            t = time.time()
+            assert agents._asked(bomb) == "" and time.time() - t < 0.5, (bomb[:20], time.time() - t)
+
+
+HEADLINES = [
+    ("1. Fix the login page", "Fix the login page"),
+    ("Dr. Silva's site needs a map. Then rest.", "Dr. Silva's site needs a map."),
+    ("修复登录页面的布局。然后停止", "修复登录页面的布局。"),
+    ("Fix it. Now go", "Fix it. Now go"),
+    ("Fix it now. Go on", "Fix it now."),
+    ("Wait... what", "Wait... what"),
+    ("v1.2 is out, 3.5 times faster", "v1.2 is out, 3.5 times faster"),
+    ("> **Fix** the thing\nlater", "Fix the thing"),
+    ("## Heading\nBody", "Heading"),
+    ("- [Image #1] [Pasted text #2 +20 lines]\n\n* The real ask", "The real ask"),
+    ("---\n***\n2.", ""),
+    ("[Image #1]", ""),
+    ("Work in /x/projects/beta. Read the docs.", "Work in beta."),
+    ("Copy ~/x/a.py to /y/b/", "Copy a.py to b"),
+    ("Open '/x/My Projects/beta' now", "Open 'beta' now"),
+    ('Open "~/My Projects/beta/" now', 'Open "beta" now'),
+    ("/init", "/init"),
+    ("'/init'", "'/init'"),
+    ('"/review the page"', '"/review the page"'),
+    ("Say and/or 24/7 on https://a.example/b/c", "Say and/or 24/7 on https://a.example/b/c"),
+    ("See https://a.example/b?next=/c/d and /x/y/z", "See https://a.example/b and z"),
+    ("Use https://user:KEY@host.example/r?token=x#top now", "Use https://host.example/r now"),
+    ("Is it https://a.example/b? Then go", "Is it https://a.example/b?"),
+    ("Open file:///x/y.txt", "Open file:///x/y.txt"),
+    ("Use e.g. the login page. Then stop", "Use e.g. the login page."),
+    ("Ship to the U.S. market now. Then rest", "Ship to the U.S. market now."),
+    ("यह पहला वाक्य है। यह दूसरा।", "यह पहला वाक्य है।"),
+    ("یہ پہلا جملہ ہے۔ یہ دوسرا۔", "یہ پہلا جملہ ہے۔"),
+    ("هذا هو السؤال الأول؟ وهذا الثاني", "هذا هو السؤال الأول؟"),
+    ("```python\nprint(1)\n```\nFix the page", "print(1)"),
+    ("- [ ] Fix the page\n- [x] Other", "Fix the page"),
+    ("See [the login page](https://a.example/p?q=1) now", "See the login page now"),
+    ("Rename src/**/*.py files", "Rename src/**/*.py files"),
+    ("\x00Fix\x07 the\u200b page\ufeff\u202e!", "Fix the page!"),
+    ("\u200b\u2066\u202a", ""),
+    ("a" * 58 + "\u200d" + "b" * 20, "a" * 58 + "…"),
+    ("a" * 5 + " " + "b" * 100, "a" * 5 + " " + "b" * 53 + "…"),
+    ("word " * 30, ("word " * 11).rstrip() + "…"),
+    ("字" * 100, "字" * 59 + "…"),
+    ("A  \t B\u00a0C", "A B C"),
+]
+
+
+def test_a_request_becomes_a_short_headline():
+    for said, want in HEADLINES:
+        got = agents._headline(said)
+        assert got == want and len(got) <= 60, (said, got)
+
+
+def test_a_title_in_the_log_names_a_derived_agent():
+    def title(kind, text, sid="n1"):
+        return {"type": kind, ("aiTitle" if kind == "ai-title" else "customTitle"): text, "sessionId": sid}
+    with tempfile.TemporaryDirectory() as tmp:
+        root = use_root(tmp)
+        ask = user("Please add a dark mode to the page.")
+        for i, (records, want) in enumerate([
+                ([ask, title("ai-title", "Dark mode")], "Dark mode"),
+                ([ask, title("ai-title", "First"), title("ai-title", "Second")], "Second"),
+                ([ask, title("custom-title", "Mine"), title("ai-title", "Theirs")], "Mine"),
+                ([ask, title("ai-title", "Theirs"), title("custom-title", "Mine")], "Mine"),
+                ([ask, title("ai-title", "  A   spaced\n title ")], "A spaced title"),
+                ([ask, title("ai-title", "x " * 50)], ("x " * 29).rstrip() + "…"),
+                ([ask, title("ai-title", "Open /x/projects/beta now")], "Open beta now"),
+                ([ask, title("ai-title", "See https://user:KEY@host.example/r?token=x")], "See https://host.example/r"),
+                ([ask, title("ai-title", "\u200b\u202e\x07"), title("ai-title", "   ")], "Please add a dark mode to the page."),
+                ([ask, title("ai-title", 5), title("ai-title", "   ")], "Please add a dark mode to the page."),
+                ([user(json.dumps(title("ai-title", "Fake"))), user("Real words.")], '{"type": "ai-title", "aiTitle": "Fake", "sessionId": "n1"}'),
+                ([{"type": "assistant", "aiTitle": "Not a title", "message": {"content": []}}, ask], "Please add a dark mode to the page."),
+                ([{**user("Meta words."), "isMeta": True}, {**user("Summary words."), "isCompactSummary": True},
+                  {**user("Display words."), "isVisibleInTranscriptOnly": True}, user("Person words.")], "Person words."),
+                ([{**user('<relay from="coordinator">\n<note>\nFix the login page. Then rest.\n</note>\n</relay>'), "isMeta": True}, user("Later words.")], "Fix the login page."),
+                ([{**user("<relay>no note</relay> Meta words."), "isMeta": True}, user("Person words.")], "Person words.")]):
+            assert first_name(tmp, records, sid=f"a{i}") == want, (i, records)
+        assert first_name(tmp, [ask, title("ai-title", "Theirs")], source="user", sid="g1") == "app-0b", "a given name stays"
+        log = root / "projects" / "-x-app" / "a0.jsonl"
+        assert first_name(tmp, [ask], sid="late") == "Please add a dark mode to the page."
+        late = root / "projects" / "-x-app" / "late.jsonl"
+        with late.open("a") as f:
+            f.write(json.dumps(title("ai-title", "Now titled")) + "\n")
+        assert agents.snapshot()["rooms"][0]["agents"][0]["name"] == "Now titled", "a title that arrives later replaces the request"
+        with late.open("a") as f:
+            f.write(json.dumps(title("custom-title", "Renamed")) + "\n")
+        assert agents.snapshot()["rooms"][0]["agents"][0]["name"] == "Renamed"
+        with late.open("a") as f:
+            f.write(json.dumps(title("custom-title", "Renamed again")) + "\n" + json.dumps(title("ai-title", "Ignored")) + "\n")
+        assert agents.snapshot()["rooms"][0]["agents"][0]["name"] == "Renamed again", "every later title counts"
+        beyond = [ask, {"type": "progress", "pad": "x" * 1_100_000}, title("ai-title", "Too late")]
+        assert first_name(tmp, beyond, sid="far") == "Please add a dark mode to the page.", "only the first 1,000,000 bytes are read"
+
+
+def test_a_log_is_read_once_unless_a_title_may_still_come():
+    reads = []
+
+    def spy(path, *a, **k):
+        reads.append(path)
+        return open(path, *a, **k)
+    ask = compact(user("Please add a dark mode to the page.")) + "\n"
+    with tempfile.TemporaryDirectory() as tmp:
+        log = Path(tmp) / "a.jsonl"
+        with mock.patch.object(agents, "open", spy, create=True):
+            log.write_text(ask)
+            assert [agents.made_up_name(log) for _ in range(3)] == ["Please add a dark mode to the page."] * 3 and len(reads) == 1, "unchanged: one read"
+            log.write_text(ask + json.dumps({"type": "ai-title", "aiTitle": "Titled"}) + "\n")
+            assert agents.made_up_name(log) == "Titled" and len(reads) == 2, "a bigger file is read again"
+            log.write_text(ask + json.dumps({"type": "custom-title", "customTitle": "Mine"}) + "\n")
+            assert [agents.made_up_name(log) for _ in range(2)] == ["Mine", "Mine"] and len(reads) == 3
+            with log.open("a") as f:
+                f.write(json.dumps({"type": "custom-title", "customTitle": "Renamed"}) + "\n")
+            assert agents.made_up_name(log) == "Renamed" and len(reads) == 4, "only a log of 1,000,000 bytes is final"
+            big = Path(tmp) / "big.jsonl"
+            big.write_text(ask + "x" * 1_100_000 + "\n")
+            reads.clear()
+            assert [agents.made_up_name(big) for _ in range(3)] == ["Please add a dark mode to the page."] * 3 and len(reads) == 1, "past 1,000,000 bytes: never again"
+            with big.open("a") as f:
+                f.write(json.dumps({"type": "ai-title", "aiTitle": "Late"}) + "\n")
+            assert agents.made_up_name(big) == "Please add a dark mode to the page." and len(reads) == 1
+            assert agents.made_up_name(Path(tmp) / "missing.jsonl") is None
+
+
+def test_hostile_text_names_an_agent_quickly():
+    pieces = ("/", "/a", "~/a ", "/a/ ", '"/a ', "'/", "[Image #", "[Image #1", "[Pasted text #1 +", ".", ". ", "!? ", "字", "x:/", "http://a/", "**", "- ", "1. ", "> ", "# ", "\n- ", "&a", "&amp;", "[", "[a](", "```\n", "\u200d", "https://a@", "https://a?", "e.g. ", "**/")
+    with tempfile.TemporaryDirectory() as tmp:
+        for i, piece in enumerate(pieces):
+            bomb = piece * (900_000 // len(piece))
+            wall, cpu = time.time(), time.process_time()
+            name = first_name(tmp, [user(bomb)], sid=f"p{i}")
+            wall, cpu = time.time() - wall, time.process_time() - cpu
+            assert len(name) <= 60 and name and wall < 1 and cpu < 1, (piece, name[:20], wall, cpu)
+        for i, bomb in enumerate(("<note>" + "x" * 1_000_000, "<command-name>" + "x" * 1_000_000, "<a>x</a>" * 80_000, "<a>" * 300_000)):
+            t = time.time()
+            assert agents._asked(bomb) == "" and time.time() - t < 0.5, (bomb[:20], time.time() - t)
+        lines = "".join(json.dumps({"type": "custom-title" if i % 2 else "ai-title", "customTitle": "x", "aiTitle": "y" * 40}) + "\n" for i in range(12_000))
+        (Path(tmp) / "t.jsonl").write_text(lines)
+        wall = time.time()
+        assert agents.made_up_name(Path(tmp) / "t.jsonl") and time.time() - wall < 1
+
+
+def test_today_lists_a_renamed_agent_once_under_its_newest_name():
+    agents._counted.clear()
+    with tempfile.TemporaryDirectory() as tmp:
+        h = Path(tmp) / "history.jsonl"
+        h.write_text("".join(json.dumps({"at": NOON - 100 * i, "id": "a", "name": name, "project": "app", "family": "opus", "seconds": 60})
+                             + "\n" for i, name in ((3, "App 1a"), (2, "Fix the page"), (1, "Fix the login page"))))
+        today = agents.recap(h, NOON)
+        assert today["projects"][0]["agents"] == [{"name": "Fix the login page", "family": "opus", "seconds": 180}], today
+        live = snap(row("app", "a", "Working", since=NOON - 30))["rooms"]
+        live[0]["agents"][0]["name"] = "Fix the login page for good"
+        assert agents.recap(h, NOON, live)["projects"][0]["agents"] == [{"name": "Fix the login page for good", "family": "opus", "seconds": 210}]
+
+
+def forget():
+    """What a restart does to the room names."""
+    agents._labels.clear()
+    agents._known.clear()
+    agents._loaded[0] = False
+
+
+def two_agents(tmp, a, b):
+    """A snapshot of two agents that have worked for a while in folders `a` and `b`, and the history lines of their time."""
+    root, start = use_root(tmp), time.time() - 100
+    agents._counted.clear()
+    agents._rooms.clear()
+    agents.listing = lambda: [{"sessionId": s, "cwd": str(d), "name": s, "status": "busy"} for s, d in (("s1", a), ("s2", b))]
+    for s in ("s1", "s2"):
+        (root / "sessions" / f"{s}.json").write_text(json.dumps({"sessionId": s, "statusUpdatedAt": start * 1000}))
+    first = agents.snapshot()
+    later = {**first, "now": first["now"] + 10, "rooms": [{**r, "agents": [{**x, "state": "Idle"} for x in r["agents"]]} for r in first["rooms"]]}
+    agents.record(agents.HISTORY, first, later, later["now"])
+    return first, later
+
+
+def test_two_projects_with_one_folder_name_get_two_rooms():
+    forget()
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp = Path(tmp)
+        a, b, c = (make_repo(tmp / p, "web") for p in ("client-a", "client-b/shared", "client-c/shared"))
+        for d in (a, b, c):
+            (d / "src").mkdir()
+        assert [agents.project(str(d / "src")) for d in (a, b, c)] == ["web", "shared/web", "client-c/shared/web"], "the first keeps the plain name"
+        assert [agents.repository(d / "src") for d in (a, a, b)] == ["web", "web", "shared/web"], "the same folder keeps its name"
+        (tmp / "link").symlink_to(a)
+        other = make_repo(tmp / "elsewhere", "tree", worktree_of=b)
+        assert agents.project(str(tmp / "link" / "src")) == agents.project(str(a)) == "web", "a link is the same project"
+        assert agents.project(str(other)) == "shared/web", "a worktree is its main repository's project"
+        shutil.rmtree(a)
+        d = make_repo(tmp / "client-d", "web")
+        assert agents.project(str(d)) == "client-d/web", "a name is not given to another folder while the server runs"
+        assert agents.project(str(a)) == "web" and agents.project(str(b)) == "shared/web", "a missing folder keeps its name"
+        gone = tmp / "gone" / "web"
+        assert agents.project(str(gone)) == "gone/web" and agents.project(str(gone)) == "gone/web" and "gone/web" not in agents._labels, "unknown and missing: the first free name, not kept"
+        orphan = make_repo(tmp / "o", "tree", worktree_of=tmp / "missing" / "web")
+        assert agents.project(str(orphan)) == "missing/web", "a worktree whose repository is gone is named after that path"
+
+
+def test_capitals_make_no_second_room_where_the_disk_ignores_them():
+    forget()
+    with tempfile.TemporaryDirectory() as tmp:
+        low = make_repo(Path(tmp) / "client-e", "web")
+        up = Path(tmp) / "client-e" / "WEB"
+        if up.exists():  # the disk does not tell them apart
+            assert agents.project(str(low)) == agents.project(str(up)) == "web"
+        else:
+            up = make_repo(Path(tmp) / "client-e", "WEB")
+            assert agents.project(str(low)) == "web" and agents.project(str(up)) == "WEB", "folders that differ only in capitals are two projects"
+
+
+def test_a_wt_folder_is_named_after_its_main_folder():
+    forget()
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp = Path(tmp)
+        (tmp / "x" / "app").mkdir(parents=True)
+        (tmp / "y" / "app").mkdir(parents=True)
+        assert agents.project(str(tmp / "x" / "app")) == "app"
+        assert agents.project(str(tmp / "y" / "app-wt" / "task")) == agents.project(str(tmp / "y" / "app")) == "y/app"
+
+
+def test_a_folder_that_moves_away_keeps_its_room():
+    forget()
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp = Path(tmp)
+        a = make_repo(tmp / "a", "web")
+        assert agents.project(str(a)) == "web"
+        os.rename(a, tmp / "moved")
+        b = make_repo(tmp / "b", "web")
+        assert agents.project(str(b)) == "b/web" and agents.project(str(a)) == "web"
+        assert agents.room("m1", str(a), []) == "web" and agents.room("m2", str(b), []) == "b/web"
+
+
+def test_a_restart_keeps_names_and_time_apart():
+    forget()
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp = Path(tmp)
+        a, b = make_repo(tmp / "client-a", "web"), make_repo(tmp / "client-b", "web")
+        first, later = two_agents(tmp, a, b)
+        assert sorted(r["project"] for r in later["rooms"]) == ["client-b/web", "web"]
+        assert {x["folder"] for x in (json.loads(l) for l in agents.HISTORY.read_text().splitlines())} == {str(a), str(b)}
+        forget()  # the other project asks first
+        assert agents.project(str(b)) == "client-b/web" and agents.project(str(a)) == "web", "names come back from the history"
+        today = agents.recap(agents.HISTORY, later["now"])
+        assert sorted((p["project"], p["seconds"] > 0) for p in today["projects"]) == [("client-b/web", True), ("web", True)]
+        assert str(tmp) not in json.dumps({**later, "today": today}), "no folder reaches the page"
+        lines = [json.loads(l) for l in agents.HISTORY.read_text().splitlines()]
+        agents.HISTORY.write_text("".join(json.dumps({k: v for k, v in l.items() if k != "folder"}) + "\n" for l in lines))
+        forget()
+        assert agents.project(str(b)) == "web", "a history from an older version holds no folder"
+        assert len(agents.recap(agents.HISTORY, later["now"])["projects"]) == 2, "and its time still counts"
+
+
+def test_a_name_is_free_at_a_start_only_when_its_folder_is_gone_and_the_disk_is_there():
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp = Path(tmp)
+        root = use_root(tmp)
+        (tmp / "disk" / "web").mkdir(parents=True)
+        (tmp / "keep").mkdir()
+        (tmp / "keep" / "lib").mkdir()
+        entries = [{"at": time.time() - 5, "id": "i", "name": "n", "project": n, "folder": str(f), "family": "opus", "seconds": 3} for n, f in (("web", tmp / "disk" / "web"), ("lib", tmp / "keep" / "lib"))]
+        agents.HISTORY.write_text("".join(json.dumps(e) + "\n" for e in entries))
+        shutil.rmtree(tmp / "disk")  # not connected
+        shutil.rmtree(tmp / "keep" / "lib")  # deleted
+        forget()
+        assert agents.project(str(make_repo(tmp / "other", "web"))) == "other/web", "a missing disk frees nothing"
+        assert agents.project(str(make_repo(tmp / "other", "lib"))) == "lib", "a deleted folder frees its name"
+
+
+def test_labels_hold_under_threads_and_many_folders():
+    forget()
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp = Path(tmp)
+        dirs = [tmp / f"d{i}" / "web" for i in range(60)]
+        for d in dirs:
+            d.mkdir(parents=True)
+        seen, errors = [], []
+
+        def work(order):
+            try:
+                seen.append({str(d): agents.label(d) for d in order for _ in range(20)})
+            except Exception as e:  # noqa
+                errors.append(e)
+        threads = [threading.Thread(target=work, args=(dirs[i * 15:] + dirs[:i * 15],)) for i in range(4)]
+        class Slow(dict):
+            def __contains__(self, name):
+                time.sleep(0.0002)  # lets another thread in between a check and a change
+                return dict.__contains__(self, name)
+        with mock.patch.object(agents, "_labels", Slow()):
+            [t.start() for t in threads]
+            [t.join() for t in threads]
+        assert not errors and all(m == seen[0] for m in seen) and len(set(seen[0].values())) == 60, errors
+        forget()
+        many = [tmp / "many" / f"f{i}" for i in range(6000)]
+        for d in many:
+            d.mkdir(parents=True)
+            agents.label(d)
+        cpu = time.process_time()
+        for d in many:
+            agents.label(d)
+        cpu = time.process_time() - cpu
+        assert cpu < 0.5, cpu
+
+
+def test_a_path_of_the_start_folder_is_looked_up_once_per_record():
+    forget()
+    with tempfile.TemporaryDirectory() as tmp:
+        start = Path(tmp) / "start"
+        start.mkdir()
+        log = Path(tmp) / "t.jsonl"
+        log.write_text(compact({**call("Bash", "1", command=" ".join(f"{start}/d{i}/f" for i in range(15))), "cwd": str(start)}) + "\n")
+        calls = []
+        real = agents.project
+        with mock.patch.object(agents, "project", lambda c: calls.append(c) or real(c)):
+            assert agents.recent_projects(log) == [["start"]]
+        assert len(calls) == 1, calls

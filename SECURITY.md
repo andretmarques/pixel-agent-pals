@@ -4,7 +4,7 @@
 
 pixel-agent-pals serves a read-only web page from your computer. By default any device on your Wi-Fi can reach the server, and every address except the icon needs a random 128-bit key that is part of the link.
 
-Someone with the link can see your project names, what each agent is doing, and the last message of each agent. A session without a name shows the first sentence of its first request, which is also saved in the history on your computer. They cannot send anything to your agents, change files or read other files.
+Someone with the link can see your project names, what each agent is doing, and the last message of each agent. A session without a name shows the title Claude Code gave it, or the first sentence of its first request. The history on your computer keeps these names and the folder of each project; the folders are never sent to the page. They cannot send anything to your agents, change files or read other files.
 
 The connection is plain HTTP. On a network you don't trust, someone could read the traffic, including the key. Run `pixel-agent-pals start --local` there, and only your own computer can open the studio.
 
