@@ -14,7 +14,7 @@ if __name__ == "__main__":  # a time zone where it is two seconds past midnight,
     os.environ["TZ"] = time.strftime("XXX%H:%M:%S", time.gmtime(time.time() - 2))
     time.tzset()
     assert time.localtime()[3:5] == (0, 0), "the time zone took effect"
-    # shortcut: such a test is caught if it starts in the first minute, and the whole suite takes 8 to 40 seconds; a slower suite needs a faked clock
+    # shortcut: such a test is caught only if it starts before 00:01, about 58 seconds into the run, however long the whole suite takes; a test that starts later needs a faked clock
 
 LISTING = agents.listing  # other tests replace it
 
