@@ -1122,6 +1122,21 @@ def test_a_log_nobody_has_changed_for_a_day_is_forgotten():
         assert log not in agents._followed
 
 
+def test_a_long_whole_log_nobody_lists_is_forgotten_after_a_day():
+    with tempfile.TemporaryDirectory() as tmp, mock.patch.object(agents, "PIECE", 1000), mock.patch.object(agents, "READ", 3000):
+        root = use_root(tmp)
+        transcript(root, "-x-app", "long", [text("x" * 300) for _ in range(60)])
+        log = root / "projects" / "-x-app" / "long.jsonl"
+        agents.listing = lambda: [{"sessionId": "long", "cwd": str(tmp), "name": "long", "status": "idle", "pid": 1}]
+        for _ in range(20):
+            agents.snapshot()
+        assert agents._followed[log].whole and agents._followed[log].offset == log.stat().st_size >= agents.READ
+        os.utime(log, (time.time() - 2 * agents.KEEP_SECONDS,) * 2)
+        agents.listing = lambda: []
+        agents.snapshot()
+        assert log not in agents._followed, "only a listed long log keeps its place"
+
+
 def test_a_notice_the_agent_quotes_does_not_finish_a_command():
     with tempfile.TemporaryDirectory() as tmp:
         root = use_root(tmp)

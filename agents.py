@@ -441,8 +441,8 @@ def follow(path):
     """What a log says about its background commands, checks and title: the launch times of the commands still running, oldest first,
     whether the newest check that has a result failed, and the title to show: the newest custom title, else the newest AI title,
     None when there is none; and whether the log was read to its end. A long one is read over several calls: until its end, nothing runs
-    and nothing failed, since a later line may say so. Only what is new is read. What was read is kept until the log is rewritten or has
-    not changed for a day."""
+    and nothing failed, since a later line may say so. Only what is new is read. What was read is kept until the log is rewritten, or until
+    it has not changed for a day, was read to its end, and is unlisted or under READ."""
     try:
         path.stat()  # a log that is gone gets no state
         state = _followed.setdefault(path, _Followed())
