@@ -129,9 +129,10 @@ function outline(src) {
   return el;
 }
 
+export const HALF = 21;   // half the width of a mascot, in art pixels
 /** x is the middle of the mascot, y is the floor under its feet. */
 export function drawMascot(c, x, y, family, pose, frame, blink) {
-  c.drawImage(mascot(family, pose, frame, blink), Math.round(x - 21), Math.round(y - 39));
+  c.drawImage(mascot(family, pose, frame, blink), Math.round(x - HALF), Math.round(y - 39));
 }
 /** The single-size version, for helpers where space is short. */
 export function drawMini(c, x, y, family, pose, frame) {

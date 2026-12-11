@@ -47,7 +47,7 @@ canvas { display: block; image-rendering: pixelated; }
 
 /* A bubble is anchored at its tail: left and top are the point just above the mascot's head. */
 .bubble { width: max-content; transform: translate(-50%, -100%); padding: 5px var(--s3) 13px; background: var(--paper); font-weight: 600; text-align: center; pointer-events: none;
-  clip-path: polygon(4px 0, calc(100% - 4px) 0, calc(100% - 4px) 4px, 100% 4px, 100% calc(100% - 12px), calc(100% - 4px) calc(100% - 12px), calc(100% - 4px) calc(100% - 8px), calc(50% + 8px) calc(100% - 8px), calc(50% + 8px) calc(100% - 4px), calc(50% + 4px) calc(100% - 4px), calc(50% + 4px) 100%, calc(50% - 4px) 100%, calc(50% - 4px) calc(100% - 8px), 4px calc(100% - 8px), 4px calc(100% - 12px), 0 calc(100% - 12px), 0 4px, 4px 4px); }
+  clip-path: polygon(4px 0, calc(100% - 4px) 0, calc(100% - 4px) 4px, 100% 4px, 100% calc(100% - 12px), calc(100% - 4px) calc(100% - 12px), calc(100% - 4px) calc(100% - 8px), calc(50% + var(--tail, 0px) + 8px) calc(100% - 8px), calc(50% + var(--tail, 0px) + 8px) calc(100% - 4px), calc(50% + var(--tail, 0px) + 4px) calc(100% - 4px), calc(50% + var(--tail, 0px) + 4px) 100%, calc(50% + var(--tail, 0px) - 4px) 100%, calc(50% + var(--tail, 0px) - 4px) calc(100% - 8px), 4px calc(100% - 8px), 4px calc(100% - 12px), 0 calc(100% - 12px), 0 4px, 4px 4px); }
 .bubble.one .clip { -webkit-line-clamp: 1; }
 .walking { visibility: hidden; }
 .ask { color: var(--needs); font-size: var(--text-sign); line-height: 1; font-weight: 700; }
