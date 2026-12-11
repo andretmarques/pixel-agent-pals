@@ -120,6 +120,8 @@ HEADLINES = [
     ("Read i.e./e.g. first", "Read i.e./e.g. first"),
     ("Open socket.io/KEY or a.vercel.app/KEY", "Open socket.io or a.vercel.app"),
     ("Open Shop.app/x or com.example.app/.Main now", "Open Shop.app or com.example.app now"),
+    ("Ask Mr.Smith/Jones and src/.env.example/x now", "Ask Mr.Smith and src/.env.example now"),
+    ("Open a.co/x（SECRET）@c.example/KEY now", "Open a.co（SECRET）c.example now"),
     ("Copy sites/example.com/a.php or ./example.com/a.php", "Copy sites/example.com/a.php or ./example.com/a.php"),
     ("Clone git@example.com:team/app.git from example.com", "Clone git@example.com:team/app.git from example.com"),
     ("Open https:///x/KEY now", "Open link now"),
