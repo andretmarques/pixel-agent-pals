@@ -404,40 +404,46 @@ def _title(value):
 LOOKERS = set("""grep egrep fgrep rg ag ack find fd ls tree cat bat head tail less more sed awk cut sort uniq wc diff cmp stat file du df echo printf cd pushd mkdir rmdir rm cp mv ln touch chmod
     chown tar zip unzip curl wget git gh which type command hash man open code vim nano test [ [[ for case select function export source . alias set unset read return exit kill pkill pgrep ps sleep
     wait date basename dirname realpath pwd pip pip3 brew apt apt-get""".split())
-INSTALLS = {"install", "i", "add", "remove", "uninstall"}
-BEFORE = re.compile(r"\w+=.*|-.*|[\d.]+[smhd]?|[!{]|if|then|else|elif|while|until|do|time|env|sudo|nice|nohup|exec|timeout|caffeinate|xargs|rtk")  # words that may stand before the program
-WRITTEN = re.compile(r"(?<!<)<<(?!<)-?\s*(['\"]?)([A-Za-z_]\w*)\1")  # <<EOF: the lines up to EOF are text
-QUOTES = re.compile(r"""'[^']*'|"(?:[^"\\]|\\.)*"|\\.|(?<!\S)#[^\n]*""", re.S)
-SHELL_C = re.compile(r"\b(?:ba|da|z)?sh\s+-\w*c\s*$")
+INSTALLS, BUILDERS = {"install", "i", "add", "remove", "uninstall", "pip"}, {"make", "mvn", "gradle", "gradlew"}  # npm install jest runs no check, make install does
+BEFORE = re.compile(r"\w+=.*|-.*|\d[\d.]*[smhd]?|[!{]|if|then|else|elif|while|until|do|time|env|sudo|nice|nohup|exec|timeout|caffeinate|xargs|rtk")  # words that may stand before the program
+WRITTEN = re.compile(r"(?<!<)<<(?!<)-?\s*(['\"]?)([A-Za-z_]\w*)\1")  # <<EOF: the lines up to EOF are text, unless a shell reads them
+SHELL = re.compile(r"(?:^|[\s;&|(/])(?:ba|da|z)?sh\b[^;&|]*$")
+SHELL_C = re.compile(r"\b(?:ba|da|z)?sh(?:\s+[\w+-]+)*\s+-\w*c\s*$")
+QUOTES = re.compile(r"""'[^']*'|"[^"\\]*(?:\\.[^"\\]*)*"|\\.|\$\(\([^()]*\)\)|(?<!\S)#[^\n]*""", re.S)
+COMMAND = 200_000  # characters of a command looked at
 
 
 def _runs_check(command):
     """Whether a shell command runs a test, build or linter, and doesn't only mention one."""
+    command = command[:COMMAND]
     if not CHECKS.search(command):
         return False
-    lines, end = [], None
-    for line in command.split("\n"):
+    lines, kept, end = command.split("\n"), [], None
+    last = {line.strip(): i for i, line in enumerate(lines)}  # where each line is seen last: a text needs its closing line
+    for i, line in enumerate(lines):
         if end is None:
-            lines.append(line)
-            end = (WRITTEN.search(line) or [None] * 3)[2]
+            kept.append(line)
+            end = next((m[2] for m in WRITTEN.finditer(line) if last.get(m[2], 0) > i and not SHELL.search(line, max(0, m.start() - 100), m.start())), None)
         elif line.strip() == end:
             end = None
-    command = "\n".join(lines)
+    command = "\n".join(kept)
 
     def plain(m):
         """A quoted text as one word, unless it is a command itself."""
         inner = m[0][1:-1]
-        if m[0][0] in "\\#":
+        if m[0][0] in "\\#$":
             return " " if m[0] == "\\\n" or m[0][0] == "#" else "_"
-        if SHELL_C.search(command, max(0, m.start() - 20), m.start()):
+        if SHELL_C.search(command, max(0, m.start() - 60), m.start()):
             return f"\n{inner}\n"
         if m[0][0] == '"' and "$(" in inner:
             return "_" + inner[inner.index("$("):]
         return "_" if re.search(r"[\s;&|()`]", inner) else inner
     for part in re.split(r"[;&|(\n`]", QUOTES.sub(plain, command)):
-        words = re.sub(r"[<>]+\s*\S*", " ", part).replace(")", " ").split()
-        words = list(itertools.dropwhile(BEFORE.fullmatch, words))
-        if words and words[0].rsplit("/", 1)[-1] not in LOOKERS and not INSTALLS.intersection(words[1:4]) and CHECKS.search(" ".join(words)):
+        words = list(itertools.dropwhile(BEFORE.fullmatch, re.sub(r"[<>]+\s*\S*", " ", part).replace(")", " ").split()))
+        if words[1:2] == ["-m"]:  # python3 -m pytest
+            words = words[2:]
+        name = words[0].rsplit("/", 1)[-1] if words else ""
+        if name not in LOOKERS and (name in BUILDERS or not INSTALLS.intersection(words[1:2])) and CHECKS.search(" ".join(words)):
             return True
     return False
 

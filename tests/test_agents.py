@@ -1143,12 +1143,16 @@ MENTIONS = [
     "cat > notes.md <<'EOF'\npytest\nnpm test\nEOF\nls", "python3 - <<-END\n\tprint('x')\n\tmake\n\tEND", "which pytest", "command -v pytest", "pip install pytest", "npm install --save-dev jest",
     "python3 -m pip install pytest", "brew install make", "for f in tests/*.py; do wc -l $f; done", "find . -name '*.py' | xargs grep -l pytest", "time sudo grep make /var/log/x", "node gen.js > build/out.txt 2>&1",
     "ps aux | grep vitest", "echo \"it's\" && grep 'make' x", "sed -n 1,5p tests/a.py", "echo a\\;make", "protest", "ls -la", "",
-    "/usr/bin/grep -rn pytest .", "cat $(pwd)/tests/test_a.py", "cd app && \\\n  grep -rn pytest .", "rtk grep -rn pytest ."]
+    "/usr/bin/grep -rn pytest .", "cat $(pwd)/tests/test_a.py", "cd app && \\\n  grep -rn pytest .", "rtk grep -rn pytest .",
+    ". tests/env.sh && echo hi", "timeout 1.5 cat tests/x", "uv pip install pytest", "uv add pytest", "echo $((1+1)) test", "git commit -m \"don't\" && cat <<EOF > x\nmake\nEOF",
+    "git commit -m \"$(cat <<'EOF'\nit's a \"build\"; make\n  EOF\n)\"", "ssh host <<EOF\nmake\nEOF"]
 RUNS = [
     "pytest", "npm test", "npm run build", "npm run test:unit -- --watch=false", "go test ./...", "make", "python3 -m pytest", "python3 tests/test_agents.py", "npx jest", "./gradlew build", "uv run pytest",
     "/opt/homebrew/bin/pytest -q", "'./my tools/../pytest'x; tsc", "cd app && pytest", "cd app; CI=1 NODE_ENV='a b' npm test", "(cd app && npm run lint)", "if ! npm test; then echo no; fi", "time make -j8", "timeout 60 pytest -x",
     "sudo make", "env CI=1 pytest", "npm \\\n  test", "pytest 2>&1 | tail -20", "grep -c x y || make", "ls tests && pytest", "bash -c \"cd app && npm test\"", "/bin/zsh -lc 'pytest -q'", "git ls-files '*.js' | xargs eslint",
-    "out=\"$(npm test 2>&1)\"; echo \"$out\"", "out=$(pytest -q)", "cat > t.py <<EOF\nx\nEOF\npytest t.py", "cat <<< hello && make", "\"pytest\" -q", "ls\npytest", "pytest & wait", "bash scripts/test.sh", "./build.sh", "cat <<< hello\nmake", "rtk npm test"]
+    "out=\"$(npm test 2>&1)\"; echo \"$out\"", "out=$(pytest -q)", "cat > t.py <<EOF\nx\nEOF\npytest t.py", "cat <<< hello && make", "\"pytest\" -q", "ls\npytest", "pytest & wait", "bash scripts/test.sh", "./build.sh", "cat <<< hello\nmake", "rtk npm test",
+    "pytest -k add", "go test -run remove ./...", "make install", "mvn clean install", "mvn install", "timeout 1.5 pytest", "echo 'use <<X'\nnpm test", "ls # see <<EOF\nmake", "cat <<< make\nmake", "echo $((1 << N))\npytest",
+    "bash <<EOF\nnpm test\nEOF", "bash -o pipefail -c 'npm test'", "bash -eo pipefail -c \"npm test | tail\"", "python3 -m unittest tests.test_a"]
 
 
 def test_a_check_counts_only_when_it_runs():
@@ -1156,16 +1160,13 @@ def test_a_check_counts_only_when_it_runs():
     assert [c for c in RUNS if not agents._runs_check(c)] == [], "these run one"
 
 
-def test_a_huge_command_is_read_in_step_with_its_length():
-    def seconds(make, n):
-        command = make(n) + " pytest"
-        start = time.process_time()
-        agents._runs_check(command)
-        return time.process_time() - start
-    for make in (lambda n: "'" + "a " * (n // 2), lambda n: '"' + "\\\"" * (n // 2), lambda n: "cat <<A\n" * (n // 8), lambda n: "sh -c '" * (n // 7), lambda n: 'sh -c "$(' * (n // 9), lambda n: "a;" * (n // 2),
-                 lambda n: "A=1 " * (n // 4), lambda n: "> " * (n // 2), lambda n: " " * n, lambda n: "-" * n, lambda n: "#" * n, lambda n: "\\\n" * (n // 2)):
-        small = min(seconds(make, 250_000) for _ in range(2))
-        assert seconds(make, 1_000_000) < max(8 * small, 0.5), make(20)
+def test_a_huge_command_is_read_quickly():
+    pieces = ("a ", "\\\"", "cat <<A\n", "sh -c '", 'sh -c "$(', "a;", "A=1 ", "> ", " ", "-", "#", "\\\n", "$((", "sh ", "sh -a", "<<A ", "A\n<<A", "(", "`", "'", '"', "'\"")
+    for piece in pieces:
+        for start in ("", "'", '"'):
+            with within(1):
+                agents._runs_check("make x " + start + piece * (2_000_000 // len(piece)) + "\nA")
+                agents._runs_check("# make\n" + start + piece * (2_000_000 // len(piece)))
 
 
 def test_pull_requests_it_opened():
