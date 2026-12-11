@@ -6,7 +6,7 @@ const PLATE = 6.5, BOARD = 19.5, SOUND = 5.5, CALL = 8;   // rem: name plate hei
 // Roomy first. When a screen such as a tablet can't hold every room, desks narrow and walls drop until it does,
 // so the rooms never scroll away from the front desk: [narrowest desk in rem, lowest wall in art pixels, pixel sizes, air under each row].
 const FITS = [[11.75, 66, [5, 4, 3], 20], [10.5, 56, [4, 3], 8], [10.5, 46, [3, 2], 6]];
-const HELPER = { big: 34, mini: 17 }, BESIDE = 24, PACE = 12, HALF = 21;   // floor each helper needs, room for a coordinator beside a thread in line, how far it paces at its board, and half the width of a mascot, in art pixels
+const HELPER = { big: 34, mini: 17 }, BESIDE = 24, PACE = 12;   // floor each helper needs, room for a coordinator beside a thread in line, and how far it paces at its board, in art pixels
 const EFFORTS = { low: 'Low', medium: 'Medium', high: 'High', xhigh: 'Extra high', max: 'Max' };
 
 const $ = (selector) => document.querySelector(selector);
@@ -206,7 +206,7 @@ function callSpots() {
   const { lobby, phone, board, from } = plan, line = queue().slice(0, plan.calls), visited = new Set([...visits.values()].map((v) => v.id));
   // A thread its coordinator stands with moves over, so the coordinator fits in front of it.
   const room = (a, spot) => (visited.has(a.id) ? { ...spot, x: spot.x + BESIDE, left: spot.left + BESIDE, width: spot.width - BESIDE } : spot);
-  if (phone) return line.map((a, k) => room(a, { x: 20, y: 18 + plan.note + 36 * (k + 1), left: 38, width: lobby.w - 42 }));
+  if (phone) return line.map((a, k) => room(a, { x: art.HALF, y: 18 + plan.note + 36 * (k + 1), left: art.HALF * 2, width: lobby.w - art.HALF * 2 - 4 }));
   // The space left after each coordinator's place is shared equally, so a visited thread's call is as wide as the others.
   const slot = Math.min(150, (lobby.w - board - 8 - from - BESIDE * line.filter((a) => visited.has(a.id)).length) / Math.max(1, line.length));
   let at = from;
@@ -241,7 +241,7 @@ function direct() {
   teamSeen = new Map([...here.values()].filter((a) => a.lead).map((a) => [a.id, a.state]));
 }
 
-/** Where a coordinator stands for its visit: beside the thread's chair, on the side toward the middle of the room, or just ahead of it in the line. */
+/** Where a coordinator stands for its visit: beside the thread's chair, on the side toward the middle of the room, or just ahead of it in the line. No spot, in a room too narrow to show both whole. */
 function visitSpot(lead, line, spots) {
   const visit = visits.get(lead.id);
   if (!visit) return null;
@@ -249,8 +249,8 @@ function visitSpot(lead, line, spots) {
     const i = z.agents.findIndex((a) => a.id === visit.id), k = line.indexOf(z.agents[i]);
     if (i < 0) continue;
     if (k >= 0) return { zone: 'lobby', x: spots[k].x - BESIDE, y: spots[k].y };
-    const { x, y } = z.seats[i];
-    return { zone: z.project, x: x + (x < z.w / 2 ? BESIDE : -BESIDE), y: y + 1 };
+    const { x, y } = z.seats[i], beside = keep(z, x + (x < z.w / 2 ? BESIDE : -BESIDE));
+    return Math.abs(beside - x) < art.HALF ? null : { zone: z.project, x: beside, y: y + 1 };
   }
   return null;
 }
@@ -299,6 +299,7 @@ function cast() {
     if (a.leaving && before) return leave(before, z, seat);
     if (before?.leaving) { Object.assign(before, { leaving: false, wave: 0, key: null }); fades.delete(z.project); }   // it started again: walk back to the seat
     const away = a.team && visitSpot(a, line, spots);
+    if (a.team && !away) visits.delete(a.id);   // a thread in a room too narrow for both stays unvisited
     const spot = away ? { x: away.x, y: away.y } : k >= 0 ? { x: spots[k].x, y: spots[k].y } : { x: a.team ? keep(z, seat.x + (before?.stroll ?? 0)) : seat.x, y: seat.y + 4 };
     const kind = away ? `visit:${visits.get(a.id).id}` : k >= 0 ? 'call' : 'seat';
     const actor = place(a.id, away ? away.zone : k >= 0 ? 'lobby' : z.project, spot, kind);
@@ -416,6 +417,7 @@ function labels() {
       if (meets()) bubble.style.top = `${bottom + bubble.offsetHeight}px`;
     }
   }
+  for (const a of everyone()) if (a.team && actors.has(a.id)) point(a.id, actors.get(a.id));   // after the bubbles took their final width
 
   const line = queue().slice(0, plan.calls), more = queue().length - line.length, spots = callSpots(), { lobby, phone, board, from } = plan;
   if (line.length) $('.queue').replaceChildren(...line.map((a, k) => {
@@ -552,10 +554,19 @@ function stroll(id, actor) {
   if (Math.round(x) === Math.round(actor.x)) return;
   actor.stroll = x - seat;
   actor.path = [{ zone: z.project, x, y: actor.y }];
+  point(id, actor);
+}
+
+/** Moves a coordinator's own bubble toward where it stands, as far as its place in the room allows; the tail points the rest of the way. */
+function point(id, actor) {
+  const bubble = [...document.querySelectorAll('.bubble:not(.ask)')].find((b) => b.dataset.for === id), z = plan.zones.find((r) => r.agents.some((a) => a.id === id)), i = z?.agents.findIndex((a) => a.id === id) ?? -1;   // the room of its board, wherever it stands
+  if (!bubble || i < 0) return;
+  const shift = ((actor.path.at(-1) ?? actor).x - z.seats[i].x) * plan.scale, air = Math.max(0, (parseFloat(bubble.style.maxWidth) - bubble.offsetWidth) / 2), box = Math.max(-air, Math.min(air, shift));
+  bubble.style.marginLeft = `${box}px`; bubble.style.setProperty('--tail', `${shift - box}px`);
 }
 
 /** Keeps a mascot, with its clipboard, inside its room. */
-const keep = (z, x) => Math.max(HALF, Math.min(z.w - HALF, x));
+const keep = (z, x) => Math.max(art.HALF, Math.min(z.w - art.HALF, x));
 
 /** A coordinator on a visit: it holds up a ticket for a new thread, and its clipboard otherwise. */
 function visitor(actor, family) {
@@ -765,7 +776,7 @@ function fillLead(a, note) {
   if (note) parts.push(el('p', 'asking', note));
   const visit = visits.get(a.id), thread = visit && everyone().find((t) => t.id === visit.id);
   if (thread && !note) parts.push(el('p', 'asking', `${visit.kind === 'ask' ? 'Standing with' : visit.kind === 'ticket' ? 'Handing a ticket to' : 'Looking in on'} ${thread.name}${visit.kind === 'ask' ? ', which needs you' : ''}`));
-  parts.push(el('p', 'note', 'It runs in the cloud, so this computer only sees the threads it started here. It walks over to them, and waits beside one that needs you.'));
+  parts.push(el('p', 'note', 'It runs in the cloud, so this computer only sees the threads it started here. When there\'s room, it walks over to them, and waits beside one that needs you.'));
   if (a.link) {
     const open = el('a', 'open', 'Open in Claude');
     open.href = a.link; open.target = '_blank'; open.rel = 'noopener';
