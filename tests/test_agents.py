@@ -1863,13 +1863,15 @@ def test_one_call_moves_a_thread_but_not_a_session():
         transcript(root, "-x", "busy", [spawned("session_01Lead")] + [call("Edit", str(i), file_path=f"{alpha}/f{i}") for i in range(9)])
         transcript(root, "-x", "short", [spawned("session_01Lead")] + look)
         transcript(root, "-x", "typed", [user("have a look")] + look)
-        os.utime(root / "projects/-x/short.jsonl", (time.time() - 60,) * 2)  # the coordinator's newest thread is the other one
+        # a thread without a room joins the coordinator's newest thread: were that this one, it would be in beta without the rule
+        os.utime(root / "projects/-x/short.jsonl", (time.time() - 60,) * 2)
         agents.listing = lambda: [{"sessionId": s, "cwd": str(outside), "name": s, "status": "busy"} for s in ("busy", "short", "typed")]
         agents._rooms.clear()
-        assert agents.room("inside", str(alpha), [["beta"]] * 4, "session_01Lead") == "alpha", "a thread started in a project moves like a session"
+        assert agents.room("inside", str(alpha), [["beta"]] * 4, "session_01Lead") == "alpha", "four calls do not move a thread started in a project"
+        assert agents.room("inside", str(alpha), [["beta"]] * 5, "session_01Lead") == "beta", "five do"
         for refresh in range(2):
             where = {a["id"]: r["project"] for r in agents.snapshot()["rooms"] for a in r["agents"]}
-            assert where == {"busy": "alpha", "short": "beta", "typed": "No project", "session_01Lead": "alpha"}, (refresh, where)
+            assert where == {"busy": "alpha", "short": "beta", "typed": "No project", "session_01Lead": "alpha"}, (refresh, where)  # one thread in each room: the coordinator takes the first by name
 
 
 def test_time_worked_follows_the_agent_between_projects():

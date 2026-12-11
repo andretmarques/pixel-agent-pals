@@ -580,7 +580,7 @@ def room(sid, cwd, projects, lead=None):
     best = max(count.values(), default=0)
     tied = sorted(p for p, n in count.items() if n == best)
     here = _rooms[sid][0] if sid in _rooms else project(cwd)
-    if best * 2 > len(projects) and best >= (1 if lead and project(cwd) in UNPLACED else MOVE):
+    if best * 2 > len(projects) and (best >= MOVE or lead and project(cwd) in UNPLACED):
         _rooms[sid] = [here if here in tied else tied[0], 0]
     kept = _rooms.setdefault(sid, [here, 0])
     kept[1] = time.time()
