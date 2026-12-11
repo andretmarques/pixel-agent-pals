@@ -101,7 +101,7 @@ function put(node, zone, x, y, w, h) {
 
 function pack(scale, [desk, wall] = FITS[0]) {
   const css = getComputedStyle(document.documentElement), rem = parseFloat(css.fontSize);
-  const top = standalone ? Math.ceil(parseFloat(css.getPropertyValue('--s6')) / scale) : 0;   // art pixels kept free above everything
+  const band = standalone ? Math.ceil(parseFloat(css.getPropertyValue('--s6')) / scale) : 0;   // art pixels kept free above everything
   const w = Math.ceil(document.documentElement.clientWidth / scale), phone = w < 180;
   const max = Math.max(1, Math.floor(w / Math.ceil((desk * rem) / scale))), front = Math.ceil((PLATE * rem) / scale);
   const rooms = data.rooms.map((room) => ({ ...room, cols: Math.min(room.agents.length, max) }));
@@ -136,7 +136,7 @@ function pack(scale, [desk, wall] = FITS[0]) {
   const calls = phone ? waiting : Math.min(waiting, Math.max(1, Math.floor(free() / call)));
   const note = phone && data.home.length ? Math.ceil((3 * rem) / scale) : 0;   // the "gone home" sign takes a line of its own on a phone
   const lobbyH = phone ? 20 + note + 36 * Math.max(1, waiting) + Math.ceil((7 * rem) / scale) : LOBBY;
-  return { scale, w, wall, phone, front, lineH, rows, board, hideBoard, from, calls, note, lobbyH, top, min: top + lobbyH + rows.reduce((sum, r) => sum + r.min, 0) };
+  return { scale, w, wall, phone, front, lineH, rows, board, hideBoard, from, calls, note, lobbyH, band, min: band + lobbyH + rows.reduce((sum, r) => sum + r.min, 0) };
 }
 
 function layout() {
@@ -154,10 +154,10 @@ function layout() {
     if (aside) { plan = aside; break fit; }
     if (plan.phone || plan.min <= full()) break;
   }
-  const { scale, w, front, lineH, rows, lobbyH, phone, top } = plan;
+  const { scale, w, front, lineH, rows, lobbyH, phone, band } = plan;
   const scrolls = phone || plan.min > full();
   const spare = scrolls ? (phone ? 44 : 20) : Math.floor((full() - plan.min) / Math.max(1, rows.length));
-  let y = top + (scrolls ? lobbyH : 0);
+  let y = band + (scrolls ? lobbyH : 0);
   const zones = [];
   rows.forEach((row) => {
     const floor = Math.min(Math.round(spare * 0.65), 2 * HELPER.big), wallH = Math.min(HIGH_WALL, plan.wall + spare - floor), h = row.min + spare;
@@ -186,7 +186,7 @@ function layout() {
   });
   const bottom = scrolls ? y : Math.ceil(innerHeight / scale);
   plan.h = bottom;
-  plan.lobby = { x: 0, y: scrolls ? top : y, w, h: scrolls ? lobbyH : bottom - y, wallH: phone ? 12 : zones.length ? 22 : bottom - 60, lobby: true };
+  plan.lobby = { x: 0, y: scrolls ? band : y, w, h: scrolls ? lobbyH : bottom - y, wallH: phone ? 12 : zones.length ? 22 : bottom - 60, lobby: true };
   plan.zones = zones;
   plan.low = spare < 34;
 
@@ -195,7 +195,7 @@ function layout() {
   canvas.style.width = `${w * scale}px`; canvas.style.height = `${plan.h * scale}px`;
   backdrop.width = w; backdrop.height = plan.h;
   const b = backdrop.getContext('2d');
-  art.beam(b, w, top);
+  art.beam(b, w, band);
   for (const z of [...zones, plan.lobby]) {
     b.save(); b.translate(z.x, z.y); b.beginPath(); b.rect(0, 0, z.w, z.h); b.clip();
     art.shell(b, z.w, z.h, z.wallH, z.lobby ? art.WALLS[4] : art.WALLS[z.wall]);
