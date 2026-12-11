@@ -931,6 +931,96 @@ def test_a_failed_check_keeps_its_cue_after_large_replies():
         assert agents._followed[log].offset == log.stat().st_size, "the next read starts where this one stopped"
 
 
+def test_a_large_log_is_read_over_several_refreshes():
+    with tempfile.TemporaryDirectory() as tmp, mock.patch.object(agents, "PIECE", 1000), mock.patch.object(agents, "READ", 3000):
+        root, now = use_root(tmp), time.time()
+        failed = {"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "b1", "content": "x", "is_error": True}]}}
+        title = {"type": "custom-title", "customTitle": "Tidy the shop"}
+        transcript(root, "-x-app", "long", [launch("t1", now - 60), call("Bash", "b1", command="pytest"), failed, title, *[text("x" * 300) for _ in range(60)]])
+        log = root / "projects" / "-x-app" / "long.jsonl"
+        size, at, seen = log.stat().st_size, [0], []
+        os.utime(log, (now - 2 * agents.KEEP_SECONDS,) * 2)  # also when nobody has changed it for a day
+        (root / "sessions" / "1.json").write_text(json.dumps({"sessionId": "long", "nameSource": "derived"}))
+        agents.listing = lambda: [{"sessionId": "long", "cwd": str(tmp), "name": "x", "status": "idle", "pid": 1}]
+        shown = lambda: next(a for s in [agents.snapshot()] for a in s["home"] + [a for r in s["rooms"] for a in r["agents"]])
+        while at[-1] < size:
+            a = shown()
+            at.append(agents._followed[log].offset if log in agents._followed else size)  # forgotten once it is read
+            seen.append((a["state"], a["trouble"], a["name"]))
+            assert 0 < at[-1] - at[-2] <= 4000, at
+            if len(at) == 3:  # its panel opens, which reads on once
+                agents.detail("long")
+                assert 0 < agents._followed[log].offset - at[-1] <= 4000, "the panel reads a piece of the log, not two"
+                at.append(agents._followed[log].offset)
+        a = shown()
+        seen.append((a["state"], a["trouble"], a["name"]))
+        assert min(b - a for a, b in zip(at, at[1:-1])) >= 3000, "every read but the last uses the whole limit"
+        assert len(at) > 5 and set(seen[:-2]) == {("Idle", False, "Tidy the shop")}, seen  # both were in the first read, but a later line could end or fix them
+        assert seen[-1] == ("Waiting", True, "Tidy the shop"), "read to its end, though the log did not change"
+        with mock.patch.object(agents, "follow", side_effect=AssertionError("read again")):
+            assert shown()["trouble"], "then the digest is kept"
+
+
+def test_a_refresh_that_reaches_the_limit_and_the_end_at_once_is_unfinished():
+    with tempfile.TemporaryDirectory() as tmp:
+        root, now = use_root(tmp), time.time()
+        failed = {"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "b1", "content": "x", "is_error": True}]}}
+        transcript(root, "-x-app", "edge", [launch("t1", now - 60), call("Bash", "b1", command="pytest"), failed])
+        log = root / "projects" / "-x-app" / "edge.jsonl"
+        agents.listing = lambda: [{"sessionId": "edge", "cwd": str(tmp), "name": "edge", "status": "idle", "pid": 1}]
+        shown = lambda: next(a for s in [agents.snapshot()] for a in s["home"] + [a for r in s["rooms"] for a in r["agents"]])
+        with mock.patch.object(agents, "READ", log.stat().st_size):  # the first read reaches the limit on the last byte
+            first = shown()
+            assert agents._followed[log].offset == log.stat().st_size, "the whole log was read"
+            assert (first["state"], first["trouble"]) == ("Idle", False), "a read that stops at the limit cannot know it reached the end"
+            second = shown()
+            assert (second["state"], second["trouble"]) == ("Waiting", True), "the next refresh finds nothing more"
+
+
+def test_a_long_log_keeps_its_place_when_its_digest_is_dropped():
+    starts, pieces = [], agents._pieces
+
+    def counted(path, state, *limit):
+        if path == log and not state.offset:
+            starts.append(path)
+        yield from pieces(path, state, *limit)
+
+    with tempfile.TemporaryDirectory() as tmp, mock.patch.object(agents, "PIECE", 1000), mock.patch.object(agents, "READ", 3000), \
+            mock.patch.object(agents, "KEPT", 1), mock.patch.object(agents, "_pieces", counted):  # two logs and a cache of one: each refresh drops a digest
+        root, now = use_root(tmp), time.time()
+        failed = {"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "b1", "content": "x", "is_error": True}]}}
+        transcript(root, "-x-app", "long", [launch("t1", now - 60), call("Bash", "b1", command="pytest"), failed, *[text("x" * 300) for _ in range(60)]])
+        transcript(root, "-x-app", "small", [text("hi")])
+        log = root / "projects" / "-x-app" / "long.jsonl"
+        for name in ("long", "small"):
+            os.utime(root / "projects" / "-x-app" / f"{name}.jsonl", (now - 2 * agents.KEEP_SECONDS,) * 2)  # nobody has changed them for a day
+        agents.listing = lambda: [{"sessionId": s, "cwd": str(tmp), "name": s, "status": "idle", "pid": 1} for s in ("long", "small")]
+        states = []
+        for _ in range(20):
+            s = agents.snapshot()
+            states.append(next(a for a in s["home"] + [a for r in s["rooms"] for a in r["agents"]] if a["name"] == "long")["state"])
+        assert "Waiting" in states and set(states[states.index("Waiting"):]) == {"Waiting"}, states
+        assert len(starts) == 1, f"read from its start {len(starts)} times"
+
+
+def test_a_log_read_halfway_goes_on_after_a_missed_listing():
+    with tempfile.TemporaryDirectory() as tmp, mock.patch.object(agents, "PIECE", 1000), mock.patch.object(agents, "READ", 3000):
+        root = use_root(tmp)
+        transcript(root, "-x-app", "half", [text("x" * 300) for _ in range(60)])
+        log = root / "projects" / "-x-app" / "half.jsonl"
+        listed = lambda: [{"sessionId": "half", "cwd": str(tmp), "name": "half", "status": "idle", "pid": 1}]
+        agents.listing = listed
+        agents.snapshot()
+        at = agents._followed[log].offset
+        assert 0 < at < log.stat().st_size, at
+        os.utime(log, (time.time() - 2 * agents.KEEP_SECONDS,) * 2)
+        agents.listing = lambda: []  # one listing without it, while its log is a day old
+        agents.snapshot()
+        agents.listing = listed
+        agents.snapshot()
+        assert log in agents._followed and agents._followed[log].offset > at, "it goes on from where it stopped"
+
+
 def test_only_the_newest_unanswered_checks_wait_for_a_result():
     with tempfile.TemporaryDirectory() as tmp:
         root = use_root(tmp)
@@ -1016,7 +1106,7 @@ def test_a_read_that_waited_for_another_does_not_start_over():
 def test_a_missing_log_leaves_no_state():
     with tempfile.TemporaryDirectory() as tmp:
         gone = Path(tmp) / "gone.jsonl"
-        assert agents.follow(gone) == ([], False, None) and gone not in agents._followed
+        assert agents.follow(gone) == ([], False, None, True) and gone not in agents._followed
 
 
 def test_a_log_nobody_has_changed_for_a_day_is_forgotten():
@@ -1030,6 +1120,49 @@ def test_a_log_nobody_has_changed_for_a_day_is_forgotten():
         agents.listing = lambda: []
         agents.snapshot()
         assert log not in agents._followed
+
+
+def test_a_long_whole_log_nobody_lists_for_a_day_keeps_its_place():
+    starts, pieces = [], agents._pieces
+
+    def counted(path, state, *limit):
+        if path == log and not state.offset:
+            starts.append(path)
+        yield from pieces(path, state, *limit)
+
+    with tempfile.TemporaryDirectory() as tmp, mock.patch.object(agents, "PIECE", 1000), mock.patch.object(agents, "READ", 3000), \
+            mock.patch.object(agents, "_pieces", counted):
+        root, now = use_root(tmp), time.time()
+        transcript(root, "-x-app", "long", [launch("t1", now - 60), call("Bash", "b1", command="pytest"), *[text("x" * 300) for _ in range(60)]])
+        log = root / "projects" / "-x-app" / "long.jsonl"
+        listed = lambda: [{"sessionId": "long", "cwd": str(tmp), "name": "long", "status": "idle", "pid": 1}]
+        shown = lambda: next(a for s in [agents.snapshot()] for a in s["home"] + [a for r in s["rooms"] for a in r["agents"]])["state"]
+        agents.listing = listed
+        for _ in range(20):
+            agents.snapshot()
+        assert agents._followed[log].whole and agents._followed[log].offset == log.stat().st_size >= agents.READ
+        os.utime(log, (time.time() - 2 * agents.KEEP_SECONDS,) * 2)
+        agents.listing = lambda: []
+        agents.snapshot()
+        assert log in agents._followed, "a long log keeps its place: a read from its start would take refreshes"
+        starts.clear()
+        agents.listing = listed
+        assert shown() == "Waiting", "listed again, it shows its running command at once"
+        assert not starts, "listed again, it is not read from its start"
+
+
+def test_a_half_read_log_that_is_deleted_is_forgotten_after_a_day():
+    with tempfile.TemporaryDirectory() as tmp, mock.patch.object(agents, "PIECE", 1000), mock.patch.object(agents, "READ", 3000):
+        root = use_root(tmp)
+        transcript(root, "-x-app", "half", [text("x" * 300) for _ in range(60)])
+        log = root / "projects" / "-x-app" / "half.jsonl"
+        agents.follow(log)
+        assert not agents._followed[log].whole
+        os.utime(log, (time.time() - 2 * agents.KEEP_SECONDS,) * 2)
+        log.unlink()
+        agents.listing = lambda: []
+        agents.snapshot()
+        assert log not in agents._followed, "a deleted log is forgotten, also when it was not read to its end"
 
 
 def test_a_notice_the_agent_quotes_does_not_finish_a_command():
