@@ -408,12 +408,11 @@ function labels() {
     if (cut()) card.classList.add('stack');
   }
   // A bubble that would reach up to the room's name keeps to one line, and if that's not enough, comes down over the head.
-  // Offsets leave out the transforms: a bubble hangs above its point, a sign is centered on it. A coordinator's bubble is checked at either end of its pacing.
+  // Offsets leave out the transforms: a bubble hangs above its point, a sign is centered on it.
   for (const sign of document.querySelectorAll('.rooms .sign')) {
     const left = sign.offsetLeft - sign.offsetWidth / 2 - 3, right = left + sign.offsetWidth + 6, bottom = sign.offsetTop + sign.offsetHeight;
     for (const bubble of sign.parentElement.querySelectorAll('.bubble:not(.ask)')) {
-      const lead = actors.get(bubble.dataset.for), reach = lead?.pace !== undefined && !still.matches ? PACE * s : 0;   // a coordinator's bubble can sit at either end of its pacing
-      const meets = () => bubble.offsetLeft - reach - bubble.offsetWidth / 2 < right && bubble.offsetLeft + reach + bubble.offsetWidth / 2 > left && bubble.offsetTop - bubble.offsetHeight < bottom;
+      const meets = () => bubble.offsetLeft - bubble.offsetWidth / 2 < right && bubble.offsetLeft + bubble.offsetWidth / 2 > left && bubble.offsetTop - bubble.offsetHeight < bottom;
       if (meets()) bubble.classList.add('one');
       if (meets()) bubble.style.top = `${bottom + bubble.offsetHeight}px`;
     }
