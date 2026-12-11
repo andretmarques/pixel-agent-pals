@@ -361,7 +361,7 @@ def recent_projects(path):
     return found
 
 
-EMPTY = {"turns": [], "plan": [], "model": None, "effort": None, "projects": [], "tasks": [], "pulls": [], "trouble": False, "title": None}
+EMPTY = {"turns": [], "plan": [], "model": None, "effort": None, "projects": [], "tasks": [], "pulls": [], "trouble": False, "title": None, "whole": True}
 STOPS = {"TaskStop", "KillShell", "KillBash"}
 TASK_ID = re.compile(r"<task-id>\s*([\w-]{1,80})\s*</task-id>")
 
@@ -391,6 +391,7 @@ _followed = {}  # log -> _Followed
 TITLES = {"custom-title": "customTitle", "ai-title": "aiTitle"}  # kind of record -> its key; the custom title is shown first
 FOLLOW = re.compile(b"|".join(re.escape(n) for n in (b"backgroundTaskId", b"<task-id>", b'"Bash"', *(f'"{n}"'.encode() for n in (*TITLES.values(), *STOPS)))))
 RESULT_ID = re.compile(rb'"tool_use_id"\s*:\s*"([^"\\]*)"')
+READ = 64 << 20  # bytes of one log read at a time, so a refresh does not wait for a whole large log
 WAITING = 50  # checks without a result kept per log, the newest ones: some never get one
 
 
@@ -438,7 +439,9 @@ def _note(state, rec):
 def follow(path):
     """What a log says about its background commands, checks and title: the launch times of the commands still running, oldest first,
     whether the newest check that has a result failed, and the title to show: the newest custom title, else the newest AI title,
-    None when there is none. Only what is new is read. What was read is kept until the log is rewritten or has not changed for a day."""
+    None when there is none; and whether the log was read to its end. A long one is read over several calls: until its end, nothing runs
+    and nothing failed, since a later line may say so. Only what is new is read. What was read is kept until the log is rewritten or has
+    not changed for a day."""
     try:
         path.stat()  # a log that is gone gets no state
         state = _followed.setdefault(path, _Followed())
@@ -448,6 +451,7 @@ def follow(path):
             if not state.offset:
                 with _naming:
                     _names.pop(path, None)  # read from its start: its first request may be another one now
+            start, whole = state.offset, True
             for piece in _pieces(path, state):
                 for line in piece.split(b"\n"):
                     if not (FOLLOW.search(line) or state.waiting and any(i.decode(errors="replace") in state.waiting for i in RESULT_ID.findall(line))):
@@ -458,9 +462,15 @@ def follow(path):
                         continue  # a line cut by a piece, or text quoted inside another record
                     if isinstance(rec, dict) and not rec.get("isSidechain"):
                         _note(state, rec)
-            return sorted(t for k, t in state.launched.items() if k not in state.finished and t), state.newest[1], next((state.titles[k] for k in TITLES if k in state.titles), None)
+                if state.offset - start >= READ:
+                    whole = False
+                    break
+            title = next((state.titles[k] for k in TITLES if k in state.titles), None)
+            if not whole:
+                return [], False, title, False
+            return sorted(t for k, t in state.launched.items() if k not in state.finished and t), state.newest[1], title, True
     except OSError:
-        return [], False, None
+        return [], False, None, True
 
 
 def digest(path, helper=False):
@@ -474,9 +484,9 @@ def digest(path, helper=False):
     plan = [r for r in _scan(path, [b"update_plan", b"TodoWrite"]) if any(u.get("name") in PLAN_TOOLS for u in _uses(r))]
     model, effort = next(((_message(r)["model"], r.get("effort")) for r in _scan(path, [b'"type":"assistant"'])
                           if r.get("type") == "assistant" and _message(r).get("model") not in (None, SYNTHETIC)), (None, None))
-    launches, failed, title = ([], False, None) if helper else follow(path)
+    launches, failed, title, whole = ([], False, None, True) if helper else follow(path)
     return {"turns": turns[::-1], "plan": plan[::-1], "model": model, "effort": effort, "projects": [] if helper else recent_projects(path),  # only a main agent has a room
-            "tasks": launches, "pulls": [] if helper else pull_requests(path), "trouble": failed, "title": title}
+            "tasks": launches, "pulls": [] if helper else pull_requests(path), "trouble": failed, "title": title, "whole": whole}
 
 
 def finished(turns):
@@ -531,7 +541,8 @@ def _cached(path, helper=False):
         return kept[1]
     seen = digest(path, helper)
     _digests.pop(path, None)
-    _digests[path] = (mtime, seen)
+    if seen["whole"]:  # else the next refresh reads on, also when the log does not change
+        _digests[path] = (mtime, seen)
     for old in list(_digests)[:-KEPT]:
         _digests.pop(old, None)
     return seen
@@ -844,11 +855,11 @@ def with_leads(rooms, known=None):
     return rooms
 
 
-def describe(agent, now, sessions, log=None):
+def describe(agent, now, sessions, log=None, seen=None):
     sid = agent["sessionId"]
     info = sessions.get(sid, {})
     log = log or transcript(sid)
-    seen = _cached(log)
+    seen = seen or _cached(log)
     state = STATES.get(agent.get("status") or agent.get("state") or "", "Idle")
     asked = question(seen["turns"])
     if asked and agent.get("pid"):  # a session that was closed mid-question waits for nobody
@@ -1107,8 +1118,9 @@ def snapshot():
     rooms, home, leads = {}, [], recent_leads(now)
     for agent in listing():
         log = transcript(agent["sessionId"])  # one search of the projects folder serves both
-        a = describe(agent, now, sessions, log)
-        where = room(a["id"], agent["cwd"], _cached(log)["projects"], a["lead"])
+        seen = _cached(log)
+        a = describe(agent, now, sessions, log, seen)
+        where = room(a["id"], agent["cwd"], seen["projects"], a["lead"])
         if where in UNPLACED and leads.get(a["lead"], {}).get("room"):  # a thread that names no project works for its coordinator's
             where = _rooms[a["id"]][0] = leads[a["lead"]]["room"]
         word = agent.get("status") or agent.get("state")

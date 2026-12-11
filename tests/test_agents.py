@@ -931,6 +931,30 @@ def test_a_failed_check_keeps_its_cue_after_large_replies():
         assert agents._followed[log].offset == log.stat().st_size, "the next read starts where this one stopped"
 
 
+def test_a_large_log_is_read_over_several_refreshes():
+    with tempfile.TemporaryDirectory() as tmp, mock.patch.object(agents, "PIECE", 1000), mock.patch.object(agents, "READ", 3000):
+        root, now = use_root(tmp), time.time()
+        failed = {"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "b1", "content": "x", "is_error": True}]}}
+        title = {"type": "custom-title", "customTitle": "Tidy the shop"}
+        transcript(root, "-x-app", "long", [launch("t1", now - 60), call("Bash", "b1", command="pytest"), failed, title, *[text("x" * 300) for _ in range(60)]])
+        log = root / "projects" / "-x-app" / "long.jsonl"
+        size, at, seen = log.stat().st_size, [0], []
+        (root / "sessions" / "1.json").write_text(json.dumps({"sessionId": "long", "nameSource": "derived"}))
+        agents.listing = lambda: [{"sessionId": "long", "cwd": str(tmp), "name": "x", "status": "idle", "pid": 1}]
+        while at[-1] < size:
+            a = agents.snapshot()["rooms"][0]["agents"][0]
+            at.append(agents._followed[log].offset)
+            seen.append((a["state"], a["trouble"], a["name"]))
+            assert 0 < at[-1] - at[-2] <= 4000, at
+        a = agents.snapshot()["rooms"][0]["agents"][0]
+        seen.append((a["state"], a["trouble"], a["name"]))
+        assert min(b - a for a, b in zip(at, at[1:-1])) >= 3000, "every read but the last uses the whole limit"
+        assert len(at) > 5 and set(seen[:-2]) == {("Idle", False, "Tidy the shop")}, seen  # both were in the first read, but a later line could end or fix them
+        assert seen[-1] == ("Waiting", True, "Tidy the shop"), "read to its end, though the log did not change"
+        with mock.patch.object(agents, "follow", side_effect=AssertionError("read again")):
+            assert agents.snapshot()["rooms"][0]["agents"][0]["trouble"], "then the digest is kept"
+
+
 def test_only_the_newest_unanswered_checks_wait_for_a_result():
     with tempfile.TemporaryDirectory() as tmp:
         root = use_root(tmp)
@@ -1016,7 +1040,7 @@ def test_a_read_that_waited_for_another_does_not_start_over():
 def test_a_missing_log_leaves_no_state():
     with tempfile.TemporaryDirectory() as tmp:
         gone = Path(tmp) / "gone.jsonl"
-        assert agents.follow(gone) == ([], False, None) and gone not in agents._followed
+        assert agents.follow(gone) == ([], False, None, True) and gone not in agents._followed
 
 
 def test_a_log_nobody_has_changed_for_a_day_is_forgotten():
