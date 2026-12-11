@@ -7,7 +7,7 @@ const PLATE = 6.5, BOARD = 19.5, SOUND = 5.5, CALL = 8;   // rem: name plate hei
 // so the rooms never scroll away from the front desk: [narrowest desk in rem, lowest wall in art pixels, pixel sizes, air under each row].
 const FITS = [[11.75, 66, [5, 4, 3], 20], [10.5, 56, [4, 3], 8], [10.5, 46, [3, 2], 6]];
 const HELPER = { big: 34, mini: 17 }, BESIDE = 24, PACE = 12;   // floor each helper needs, room for a coordinator beside a thread in line, and how far it paces at its board, in art pixels
-const EFFORTS = { low: 'Low', medium: 'Medium', high: 'High', xhigh: 'Extra\u00a0high', max: 'Max' };
+const EFFORTS = { low: 'Low', medium: 'Medium', high: 'High', xhigh: 'Extra high', max: 'Max' };
 
 const $ = (selector) => document.querySelector(selector);
 const still = matchMedia('(prefers-reduced-motion: reduce)');
