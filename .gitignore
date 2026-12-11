@@ -1,5 +1,4 @@
 .DS_Store
 ._*
 __pycache__/
-.claude/*
-!.claude/delivery.json
+.claude/

@@ -24,7 +24,7 @@ TURNS = 60  # records of conversation kept for the activity and the details pane
 HOME_SECONDS = 1800  # an idle agent with no helper goes home after this long
 CALLS = 20  # the newest tool calls that name a project decide the room
 LOOK_BACK = 400  # tool calls looked at to find them
-MOVE = 5  # calls in another project before an agent leaves the project it started in
+MOVE = 5  # calls in another project before an agent leaves the room it started in
 NAME = 60  # longest made-up name
 WAIT_SECONDS = 12 * 3600  # a background command older than this no longer counts: its notice that it finished may have been lost
 LEAD = "Project coordinator"
@@ -361,7 +361,7 @@ def recent_projects(path):
     return found
 
 
-EMPTY = {"turns": [], "plan": [], "model": None, "effort": None, "projects": [], "tasks": [], "pulls": [], "trouble": False, "title": None}
+EMPTY = {"turns": [], "plan": [], "model": None, "effort": None, "projects": [], "tasks": [], "pulls": [], "trouble": False, "title": None, "whole": True}
 STOPS = {"TaskStop", "KillShell", "KillBash"}
 TASK_ID = re.compile(r"<task-id>\s*([\w-]{1,80})\s*</task-id>")
 
@@ -385,12 +385,14 @@ class _Followed:
         self.launched, self.finished = {}, set()  # task id -> launch time, and task ids
         self.waiting, self.newest = {}, (0, False)  # check id -> number of its call, and (number, failed) of the newest check that has a result
         self.titles = {}  # kind of title record -> its newest readable title
+        self.whole = True  # whether the last read reached the end of the log
 
 
 _followed = {}  # log -> _Followed
 TITLES = {"custom-title": "customTitle", "ai-title": "aiTitle"}  # kind of record -> its key; the custom title is shown first
 FOLLOW = re.compile(b"|".join(re.escape(n) for n in (b"backgroundTaskId", b"<task-id>", b'"Bash"', *(f'"{n}"'.encode() for n in (*TITLES.values(), *STOPS)))))
 RESULT_ID = re.compile(rb'"tool_use_id"\s*:\s*"([^"\\]*)"')
+READ = 64 << 20  # bytes of one log read at a time, so a refresh does not wait for a whole large log
 WAITING = 50  # checks without a result kept per log, the newest ones: some never get one
 
 
@@ -398,6 +400,61 @@ def _title(value):
     """A title as the page shows it, cleaned as a request is, or None when it has nothing to read in it."""
     title = _fit(LOCATIONS.sub(_location, INVISIBLE.sub("", value[:PREFIX])))
     return title if any(c.isalnum() for c in title) else None
+
+
+# Programs that only look at files, move them, print, install or steer the shell: a check's name after one of them is only mentioned.
+LOOKERS = set("""grep egrep fgrep rg ag ack find fd ls tree cat bat head tail less more sed awk cut sort uniq wc diff cmp stat file du df echo printf cd pushd mkdir rmdir rm cp mv ln touch chmod
+    chown tar zip unzip curl wget git gh which type command hash man open code vim nano test [ [[ for case select function export source . alias set unset read return exit kill pkill pgrep ps sleep
+    wait date basename dirname realpath pwd pip pip3 brew apt apt-get""".split())
+INSTALLS, BUILDERS = {"install", "i", "add", "remove", "uninstall", "pip"}, {"make", "mvn", "gradle", "gradlew"}  # npm install jest runs no check, make install does
+BEFORE = re.compile(r"\w+=.*|-.*|\d[\d.]*[smhd]?|[!{]|if|then|else|elif|while|until|do|time|env|sudo|nice|nohup|exec|timeout|caffeinate|xargs|rtk")  # words that may stand before the program
+SHELL = re.compile(r"(?:^|[\s;&|(/])(?:ba|da|z)?sh(?!\S)[^;&|\n]*$")
+SHELL_C = re.compile(r"\b(?:ba|da|z)?sh(?:\s+[\w+-]+)*\s+-\w*c\s*$")
+QUOTES = re.compile(r"""'[^']*'|"[^"\\]*(?:\\.[^"\\]*)*"|\\.|\$\(\([^()]*\)\)|(?<!\S)#[^\n]*""", re.S)
+WRITTEN = re.compile(r'"[^"<$]*\$\([^"<)]*(?=<<)|' + QUOTES.pattern + r"|(?<!<)<<(?!<)-?\s*(['\"]?)([A-Za-z_]\w*)\1")  # <<EOF outside quotes or in "$(: the lines up to EOF are text, unless a shell reads them
+COMMAND = 200_000  # characters of a command looked at
+
+
+def _runs_check(command):
+    """Whether a shell command runs a test, build or linter, and doesn't only mention one."""
+    command = command[:COMMAND]
+    if not CHECKS.search(command):
+        return False
+    lines = command.split("\n")
+    last = {line.strip(): i for i, line in enumerate(lines)}  # where each line is seen last: a text needs its closing line
+    starts = list(itertools.accumulate((len(line) + 1 for line in lines), initial=0))
+    dropped, row, at, m, inside = set(), 0, 0, WRITTEN.search(command), False
+    while m:  # over the whole command at once: a quote may span lines
+        row, at = row + command.count("\n", at, m.start()), m.start()
+        if inside and m[0][0] == '"':  # the " that ends a "$( with a text in it
+            inside, m = False, WRITTEN.search(command, at + 1)
+        elif m[2] and last.get(m[2], -1) > row and not SHELL.search(command, max(0, at - 100), at):
+            end = next(j for j in range(row + 1, len(lines)) if lines[j].strip() == m[2])
+            dropped.update(range(row + 1, end + 1))
+            row, at = end + 1, starts[end + 1]
+            m = WRITTEN.search(command, at)
+        else:
+            inside, m = inside or (m[0][0] == '"' and m[0][-1] != '"'), WRITTEN.search(command, m.end())
+    command = "\n".join(line for i, line in enumerate(lines) if i not in dropped)
+
+    def plain(m):
+        """A quoted text as one word, unless it is a command itself."""
+        inner = m[0][1:-1]
+        if m[0][0] in "\\#$":
+            return " " if m[0] == "\\\n" or m[0][0] == "#" else "_"
+        if SHELL_C.search(command, max(0, m.start() - 60), m.start()):
+            return f"\n{inner}\n"
+        if m[0][0] == '"' and "$(" in inner:
+            return "_" + inner[inner.index("$("):]
+        return "_" if re.search(r"[\s;&|()`]", inner) else inner
+    for part in re.split(r"[;&|(\n`]", QUOTES.sub(plain, command)):
+        words = list(itertools.dropwhile(BEFORE.fullmatch, re.sub(r"[<>]+\s*\S*", " ", part).replace(")", " ").split()))
+        if words[1:2] == ["-m"] and re.fullmatch(r"(?:.*/)?python[\d.]*", words[0]):  # python3 -m pytest
+            words = words[2:]
+        name = words[0].rsplit("/", 1)[-1] if words else ""
+        if name not in LOOKERS and (name in BUILDERS or not INSTALLS.intersection(words[1:2])) and CHECKS.search(" ".join(words)):
+            return True
+    return False
 
 
 def _note(state, rec):
@@ -428,7 +485,7 @@ def _note(state, rec):
         inp = use["input"] if isinstance(use.get("input"), dict) else {}
         if use.get("name") in STOPS:
             state.finished.update(v for k, v in inp.items() if k in ("task_id", "shell_id", "bash_id") and isinstance(v, str))
-        if use.get("name") == "Bash" and isinstance(use.get("id"), str) and isinstance(inp.get("command"), str) and CHECKS.search(inp["command"]):
+        if use.get("name") == "Bash" and isinstance(use.get("id"), str) and isinstance(inp.get("command"), str) and _runs_check(inp["command"]):
             state.calls += 1
             state.waiting[use["id"]] = state.calls
             if len(state.waiting) > WAITING:
@@ -438,7 +495,9 @@ def _note(state, rec):
 def follow(path):
     """What a log says about its background commands, checks and title: the launch times of the commands still running, oldest first,
     whether the newest check that has a result failed, and the title to show: the newest custom title, else the newest AI title,
-    None when there is none. Only what is new is read. What was read is kept until the log is rewritten or has not changed for a day."""
+    None when there is none; and whether the log was read to its end. A long one is read over several calls: until its end, nothing runs
+    and nothing failed, since a later line may say so. Only what is new is read. What was read is kept until the log is rewritten, or until
+    nobody has changed it for a day and it is gone, or was read to its end and is under READ."""
     try:
         path.stat()  # a log that is gone gets no state
         state = _followed.setdefault(path, _Followed())
@@ -448,6 +507,7 @@ def follow(path):
             if not state.offset:
                 with _naming:
                     _names.pop(path, None)  # read from its start: its first request may be another one now
+            start, whole = state.offset, True
             for piece in _pieces(path, state):
                 for line in piece.split(b"\n"):
                     if not (FOLLOW.search(line) or state.waiting and any(i.decode(errors="replace") in state.waiting for i in RESULT_ID.findall(line))):
@@ -458,9 +518,16 @@ def follow(path):
                         continue  # a line cut by a piece, or text quoted inside another record
                     if isinstance(rec, dict) and not rec.get("isSidechain"):
                         _note(state, rec)
-            return sorted(t for k, t in state.launched.items() if k not in state.finished and t), state.newest[1], next((state.titles[k] for k in TITLES if k in state.titles), None)
+                if state.offset - start >= READ:
+                    whole = False
+                    break
+            title = next((state.titles[k] for k in TITLES if k in state.titles), None)
+            state.whole = whole
+            if not whole:
+                return [], False, title, False
+            return sorted(t for k, t in state.launched.items() if k not in state.finished and t), state.newest[1], title, True
     except OSError:
-        return [], False, None
+        return [], False, None, True
 
 
 def digest(path, helper=False):
@@ -474,9 +541,9 @@ def digest(path, helper=False):
     plan = [r for r in _scan(path, [b"update_plan", b"TodoWrite"]) if any(u.get("name") in PLAN_TOOLS for u in _uses(r))]
     model, effort = next(((_message(r)["model"], r.get("effort")) for r in _scan(path, [b'"type":"assistant"'])
                           if r.get("type") == "assistant" and _message(r).get("model") not in (None, SYNTHETIC)), (None, None))
-    launches, failed, title = ([], False, None) if helper else follow(path)
+    launches, failed, title, whole = ([], False, None, True) if helper else follow(path)
     return {"turns": turns[::-1], "plan": plan[::-1], "model": model, "effort": effort, "projects": [] if helper else recent_projects(path),  # only a main agent has a room
-            "tasks": launches, "pulls": [] if helper else pull_requests(path), "trouble": failed, "title": title}
+            "tasks": launches, "pulls": [] if helper else pull_requests(path), "trouble": failed, "title": title, "whole": whole}
 
 
 def finished(turns):
@@ -531,7 +598,8 @@ def _cached(path, helper=False):
         return kept[1]
     seen = digest(path, helper)
     _digests.pop(path, None)
-    _digests[path] = (mtime, seen)
+    if seen["whole"]:  # else the next refresh reads on, also when the log does not change
+        _digests[path] = (mtime, seen)
     for old in list(_digests)[:-KEPT]:
         _digests.pop(old, None)
     return seen
@@ -572,14 +640,15 @@ def subagents(session, now):
 _rooms = {}  # session id -> [room, last seen]: the room an agent had stays while no project has most of its calls
 
 
-def room(sid, cwd, projects):
+def room(sid, cwd, projects, lead=None):
     """The project most of the newest calls touched, calls being lists of the projects each named; else the room it had,
-    else where it started. Of several with the top count, the one it is in, else the first by name."""
+    else where it started. Of several with the top count, the one it is in, else the first by name. It takes MOVE calls to move, but
+    a thread with a coordinator that started outside any project moves at the first: many run for a minute or two."""
     count = collections.Counter(p for names in projects for p in names)
     best = max(count.values(), default=0)
     tied = sorted(p for p, n in count.items() if n == best)
     here = _rooms[sid][0] if sid in _rooms else project(cwd)
-    if best * 2 > len(projects) and (best >= MOVE or project(cwd) in ("No project", "Home folder")):
+    if best * 2 > len(projects) and (best >= MOVE or lead and project(cwd) in UNPLACED):
         _rooms[sid] = [here if here in tied else tied[0], 0]
     kept = _rooms.setdefault(sid, [here, 0])
     kept[1] = time.time()
@@ -843,11 +912,11 @@ def with_leads(rooms, known=None):
     return rooms
 
 
-def describe(agent, now, sessions, log=None):
+def describe(agent, now, sessions, log=None, seen=None):
     sid = agent["sessionId"]
     info = sessions.get(sid, {})
     log = log or transcript(sid)
-    seen = _cached(log)
+    seen = seen or _cached(log)
     state = STATES.get(agent.get("status") or agent.get("state") or "", "Idle")
     asked = question(seen["turns"])
     if asked and agent.get("pid"):  # a session that was closed mid-question waits for nobody
@@ -1106,8 +1175,9 @@ def snapshot():
     rooms, home, leads = {}, [], recent_leads(now)
     for agent in listing():
         log = transcript(agent["sessionId"])  # one search of the projects folder serves both
-        a = describe(agent, now, sessions, log)
-        where = room(a["id"], agent["cwd"], _cached(log)["projects"])
+        seen = _cached(log)
+        a = describe(agent, now, sessions, log, seen)
+        where = room(a["id"], agent["cwd"], seen["projects"], a["lead"])
         if where in UNPLACED and leads.get(a["lead"], {}).get("room"):  # a thread that names no project works for its coordinator's
             where = _rooms[a["id"]][0] = leads[a["lead"]]["room"]
         word = agent.get("status") or agent.get("state")
@@ -1118,7 +1188,9 @@ def snapshot():
             rooms.setdefault(where, []).append(a)
     for sid in [k for k, v in _rooms.items() if v[1] < now - KEEP_SECONDS]:  # not on one missed listing: the agent may be back
         del _rooms[sid]
-    for log in [p for p in list(_followed) if now - modified(p) > KEEP_SECONDS]:  # no change for a day: it is read again if it comes back
+    # A log nobody changed for a day is forgotten when it is gone, or was read to its end and is under READ: a longer one would be read
+    # from its start again over several refreshes if its agent came back. modified() is 0 for a log that is gone
+    for log in [p for p, f in list(_followed.items()) if now - modified(p) > KEEP_SECONDS and (not modified(p) or f.whole and f.offset < READ)]:
         _followed.pop(log, None)
     with_leads(rooms, leads)
     return {"now": now, "today": None, "tokens": None, "plan": plan(now), "home": sorted(home, key=lambda a: a["name"].lower()),
@@ -1131,9 +1203,10 @@ def detail(session_id):
     agent = next((a for a in listing() if a.get("sessionId") == session_id), None)
     if agent is None:
         return None
-    turns = _cached(transcript(session_id))["turns"]
+    log = transcript(session_id)
+    seen = _cached(log)  # once: each read of a long log moves on in it
     steps, message = [], None
-    for turn in reversed(turns):
+    for turn in reversed(seen["turns"]):
         if turn.get("type") != "assistant":
             continue
         for item in reversed(_items(turn)):
@@ -1141,4 +1214,4 @@ def detail(session_id):
                 steps.append(describe_tool(item))
             elif item.get("type") == "text" and message is None and isinstance(item.get("text"), str):
                 message = item["text"][:600]
-    return {**describe(agent, now, session_info()), "steps": steps, "message": message}
+    return {**describe(agent, now, session_info(), log, seen), "steps": steps, "message": message}
