@@ -106,12 +106,20 @@ HEADLINES = [
     ("Open example.com/abc_ or a.co/KEY(end) or (see a.co/KEY) now", "Open example.com or a.co or (see a.co) now"),
     ("Is it and/or, 24/7, 1.2.3.4/24, 10.0.0.0/8 or v1.2/v1.3", "Is it and/or, 24/7, 1.2.3.4/24, 10.0.0.0/8 or v1.2/v1.3"),
     ("Use Node.js/React and Next.JS/Vue in a.py/b.py", "Use Node.js/React and Next.JS/Vue in a.py/b.py"),
-    ("Fix main.go/util.go and lib.rs/main.rs", "Fix main.go/util.go and lib.rs/main.rs"),
-    ("Edit Cargo.toml/x and console.log/error", "Edit Cargo.toml/x and console.log/error"),
-    ("Use ASP.NET/Core, next.config.js/ts and docs.rs/x", "Use ASP.NET/Core, next.config.js/ts and docs.rs/x"),
-    ("Open docs.rs/KEY, bun.sh/KEY, a.pt/KEY or EXAMPLE.COM/KEY", "Open docs.rs/KEY, bun.sh/KEY, a.pt/KEY or EXAMPLE.COM/KEY"),
+    ("Fix main.go/util.go and lib.rs/main.rs", "Fix main.go and lib.rs"),
+    ("Edit Cargo.toml/x, console.log/error and os.path.join/split", "Edit Cargo.toml, console.log and os.path.join"),
+    ("Use ASP.NET/Core, next.config.js/ts and README.MD/x", "Use ASP.NET, next.config.js/ts and README.MD/x"),
+    ("Open docs.rs/KEY, bun.sh/KEY, a.pt/KEY or EXAMPLE.COM/KEY", "Open docs.rs, bun.sh, a.pt or EXAMPLE.COM"),
+    ("Open docs.example.sh/KEY or app.example.rs/KEY now", "Open docs.example.sh or app.example.rs now"),
+    ("Log in at user:p/ss@example.com/KEY or u:p?s#s@a.co/KEY", "Log in at example.com or a.co"),
+    ("Open a.co/login@SECRET.io/x or (u:a/b@example.com/KEY) now", "Open a.co or (example.com) now"),
+    ("Open me:pw@a.co/?n=x@corp.io/y or ab/cd@example.com/KEY", "Open a.co or ab/cd@example.com"),
+    ("Open .example.com/KEY, ...a.co/KEY or @example.com/KEY", "Open .example.com, ...a.co or example.com"),
+    ("请看（me@example.com/KEY）然后 a.co/KEY，u@c.example/KEY", "请看（example.com）然后 a.co，c.example"),
+    ("Edit main.py:42/x, example.md/KEY and [::1]:80/KEY", "Edit main.py:42/x, example.md/KEY and [::1]:80/KEY"),
+    ("Read i.e./e.g. first", "Read i.e./e.g. first"),
     ("Open socket.io/KEY or a.vercel.app/KEY", "Open socket.io or a.vercel.app"),
-    ("Open Shop.app/x or com.example.app/.Main now", "Open Shop.app/x or com.example.app now"),
+    ("Open Shop.app/x or com.example.app/.Main now", "Open Shop.app or com.example.app now"),
     ("Copy sites/example.com/a.php or ./example.com/a.php", "Copy sites/example.com/a.php or ./example.com/a.php"),
     ("Clone git@example.com:team/app.git from example.com", "Clone git@example.com:team/app.git from example.com"),
     ("Open https:///x/KEY now", "Open link now"),
@@ -341,7 +349,7 @@ def test_hostile_text_names_an_agent_quickly():
 
 def test_addresses_are_cleaned_in_linear_time():
     n = 100_000
-    for bomb in (("a.é" * n)[:n], ("a.e\u0301" * n)[:n], "!" * 200 + "@" + "a." * (n // 2), ("!a@" * n)[:n], ("a." * n)[:n] + "/", "a.co:" + "1" * n):
+    for bomb in (("a.é" * n)[:n], ("a.e\u0301" * n)[:n], "!" * 200 + "@" + "a." * (n // 2), ("!a@" * n)[:n], ("a." * n)[:n] + "/", "a.co:" + "1" * n, ("a:@" * n)[:n]):
         with within(1):
             agents.LOCATIONS.sub(agents._location, bomb)
 
@@ -349,10 +357,13 @@ def test_addresses_are_cleaned_in_linear_time():
 def test_bare_addresses_past_their_bounds_stay_whole():
     def clean(said):
         return agents.LOCATIONS.sub(agents._location, said)
-    glued, parts, login = "请看" + "a" * 54 + "example.com/KEY", "a." * 29 + "example/KEY", "Use " + "p" * 200 + "@example.com/KEY"
-    assert clean(glued) == glued[:-4] and clean(parts) == parts[:-4] and clean(login) == "Use example.com"
-    for longer in ("请看a" + glued[2:], "a." + parts, "Use p" + login[4:]):
+    glued, parts = "请看" + "a" * 54 + "example.com/KEY", "a." * 29 + "example/KEY"
+    user, password = "Use " + "p" * 200 + "@example.com/KEY", "Use u:" + "p" * 200 + "@example.com/KEY"
+    assert clean(glued) == glued[:-4] and clean(parts) == parts[:-4] and clean(user) == clean(password) == "Use example.com"
+    for longer in ("请看a" + glued[2:], "a." + parts):
         assert clean(longer) == longer, longer
+    for longer in ("Use p" + user[4:], "Use u:p" + password[6:]):  # the user name or password shows, the key does not
+        assert clean(longer) == longer[:-4], longer
 
 
 def test_today_lists_a_renamed_agent_once_under_its_newest_name():

@@ -684,15 +684,14 @@ MARKERS = re.compile(r"\[(?:Image #\d+|Pasted text #\d+(?: \+\d+ lines)?)\]|(?<!
 LINKS = re.compile(r"!?\[([^\]]{0,200})\]\([^)\s]*\)")  # a Markdown link shows its text
 MARKS = re.compile(r"^(?:\s|>|#+(?=\s)|[-*+•](?=\s)|\d{1,3}[.)](?=\s|$)|\[[ xX]\](?=\s|$)|__)*")  # a quote, heading, bullet, checkbox, number or bold at a line's start
 INVISIBLE = re.compile("[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f​﻿‪-‮⁦-⁩]")  # control characters, and marks that hide or reverse text; the joiner stays for emoji and Indic scripts
-FILES = "[cm]?js|jsx|tsx?|py|rb|go|rs|java|kt|swift|sh|md|txt|log|json|ya?ml|toml|lock|html|css"  # a three-part name with these endings is a file
-WEB = "com|org|net|edu|gov|io|dev|ai|co|uk|de|eu"  # a two-part name is a site only with one of these endings, or a port
+FILES = "js|jsx|ts|tsx|py|md|json|ya?ml|html|css"  # a name with one of these endings, in any case, is a file and no site
+ENDS = "\\s，。！？；：、（）「」『』《》【】—…"  # what ends an address
 # A web address without https:// or www.: it starts a word, holds no www. (the rule above has those), and has a site with a dot, localhost or an IP address, then more.
-# Labels, parts and the user name are capped, so each start does bounded work.
-SITE = (r"(?:(?<![\w.@/\\~-])|(?<=//))(?![\w-]*[wW]{3}\.)(?![(\[{<\"'`])(?=(?:[^\s/?#]{1,200}@)?"
-        r"(?:(?:(?:[\w-]{1,63}\.){2,29}(?!(?:" + FILES + r")\.?[/?#:])[^\W\d_]{2,24}\.?|[\w-]{1,63}\.(?:(?:" + WEB + r")\.?|[^\W\d_]{2,24}(?=:\d))|(?i:localhost))(?::\d+)?"
-        r"|\d{1,3}(?:\.\d{1,3}){3}(?::\d+|(?!/\d)))[/?#])")
+# The site is its own group, so a user name and password before it are left out whatever they hold. Labels, parts, the user name and the password are capped, so each start does bounded work.
+SITE = (r"(?:(?<![\w/\\~-])(?<![\w-]\.)|(?<=//))(?![\w-]*[wW]{3}\.)(?![(\[{<\"'`])(?=(?:[^" + ENDS + r"/?#:@]{0,200}(?::\S{0,200}?)?@)?"
+        r"(?P<site>(?:[\w-]{1,63}\.){1,29}(?!(?i:" + FILES + r")\.?[/?#:])[^\W\d_]{2,24}\.?|(?i:localhost)|\d{1,3}(?:\.\d{1,3}){3}(?!/\d))(?::\d+)?[/?#])")
 LOCATIONS = re.compile(  # shortcut: an unquoted folder name with a space is cut at the space, since prose cannot tell where it ends
-    r"(?:[a-zA-Z][a-zA-Z0-9+]{0,30}://|(?:(?<![/\\~])|(?<=//))(?=[wW]{3}\.[\w-]+\.\w)|" + SITE + r")(?P<address>[^\s，。！？；：、（）「」『』《》【】—…]+)"
+    r"(?:[a-zA-Z][a-zA-Z0-9+]{0,30}://|(?:(?<![/\\~])|(?<=//))(?=[wW]{3}\.[\w-]+\.\w)|" + SITE + r")(?P<address>[^" + ENDS + "]+)"
     r"|(?<!\w)(?P<q>[\"'])(?P<quoted>~(?:/[^/\"'\n]+)+|(?:/[^/\"'\n]+){2,})/?(?P=q)"  # a quoted folder name may hold spaces
     "|" + PATH.pattern + "/?")
 SENTENCE = re.compile(r"(?<!\.[^\W\d_])[.!?]+(?=\s|$)|[。！？।॥۔؟]+")  # not the dot of "e.g." or "U.S."
@@ -704,7 +703,7 @@ def _location(m):
     if m["address"]:  # only the site: the rest can hold a key
         address = m["address"].rstrip(")]}>\"'`.,;:!?*_")
         parts = re.split(r"[/?#\\]", address, maxsplit=1)
-        site = parts[0].rsplit("@", 1)[-1]
+        site = m["site"] or parts[0].rsplit("@", 1)[-1]
         site = re.sub(r"(?i)^www\.", "", re.match(r"\[[\da-fA-F:.]*\]|[\w.-]*", site)[0])
         tail = m["address"][len(address):]
         if len(parts) > 1:  # after a path the key can end in _ or *, or close a bracket it opened
