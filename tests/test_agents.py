@@ -282,19 +282,20 @@ def test_the_poller_survives_a_damaged_history():
 
 
 def test_total_does_not_drop_when_an_agent_stops():
-    with tempfile.TemporaryDirectory() as tmp:
+    with tempfile.TemporaryDirectory() as tmp, mock.patch.object(time, "time", return_value=NOON) as clock:
         root = use_root(tmp)
         agents._counted.clear()
         board.make_server("127.0.0.1", 0).server_close()
         transcript(root, "-x-app", "s1", [text("hi")])
-        (root / "sessions" / "1.json").write_text(json.dumps({"sessionId": "s1", "statusUpdatedAt": (time.time() - 100) * 1000}))
+        (root / "sessions" / "1.json").write_text(json.dumps({"sessionId": "s1", "statusUpdatedAt": (NOON - 100) * 1000}))
         agents.listing = lambda: [{"sessionId": "s1", "cwd": "/x/app", "name": "Alpha", "status": "busy"}]
         board.shared["previous"] = None
         board.refresh()
         running = board.shared["state"]["today"]["seconds"]
         assert running >= 100
+        clock.return_value = NOON + 10
         agents.listing = lambda: [{"sessionId": "s1", "cwd": "/x/app", "name": "Alpha", "status": "idle"}]
-        (root / "sessions" / "1.json").write_text(json.dumps({"sessionId": "s1", "statusUpdatedAt": time.time() * 1000}))
+        (root / "sessions" / "1.json").write_text(json.dumps({"sessionId": "s1", "statusUpdatedAt": (NOON + 10) * 1000}))
         board.refresh()
         assert board.shared["state"]["today"]["seconds"] >= running
         assert len(lines_of(agents.HISTORY)) == 1
@@ -1478,7 +1479,7 @@ def test_a_token_log_rewritten_shorter_is_counted_from_its_start():
 def test_the_newest_log_is_counted_first():
     with tempfile.TemporaryDirectory() as tmp:
         root = use_root(tmp)
-        now = time.time()
+        now = NOON
         midnight = time.mktime(time.localtime(now)[:3] + (0, 0, 0, 0, 0, -1))
         stamp = time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime(now))
         reply = lambda id, n: {"type": "assistant", "sessionId": "s1", "cwd": str(root), "timestamp": stamp,
@@ -1487,6 +1488,7 @@ def test_the_newest_log_is_counted_first():
             transcript(root, "-x-app", f"old{i}", [reply(f"o{i}-{j}", 10) for j in range(30)])
             os.utime(root / "projects" / "-x-app" / f"old{i}.jsonl", (midnight + 60 + i,) * 2)
         transcript(root, "-x-app", "new", [reply("n1", 1000)])
+        os.utime(root / "projects/-x-app/new.jsonl", (now,) * 2)
         agents._usage.clear()
         with mock.patch.object(agents, "USAGE_LIMIT", 2000):
             assert agents.tokens(now)["total"] >= 1001, "the newest log is read first, so a short budget reaches it"
