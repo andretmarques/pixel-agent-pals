@@ -1128,6 +1128,8 @@ def test_done_context_and_trouble():
         assert not trouble_of(test("t1", search), failed("t1")), "a search for a check's name is no check"
         assert trouble_of(test("t1"), failed("t1"), test("t2", search), failed("t2", False)), "nor does it fix one"
         assert trouble_of(test("t1", "cd app && CI=1 pytest -q"), failed("t1"))
+        pr = "git commit -m \"Fix\n\nCloses #27\" && git push && gh pr create --body \"$(cat <<'EOF'\nmake the build pass\nEOF\n)\""
+        assert trouble_of(test("t1"), failed("t1"), test("t2", pr), failed("t2", False)), "a commit and pull request don't fix a check"
         replies = [text(f"reply {i}") for i in range(80)]
         assert trouble_of(test("t1"), failed("t1"), *replies), "a failed check stays after 80 replies"
         assert not trouble_of(test("t1"), failed("t1"), *replies, test("t2"), failed("t2", False)), "a later passing check clears it"
@@ -1146,7 +1148,11 @@ MENTIONS = [
     "/usr/bin/grep -rn pytest .", "cat $(pwd)/tests/test_a.py", "cd app && \\\n  grep -rn pytest .", "rtk grep -rn pytest .",
     ". tests/env.sh && echo hi", "timeout 1.5 cat tests/x", "uv pip install pytest", "uv add pytest", "echo $((1+1)) test", "git commit -m \"don't\" && cat <<EOF > x\nmake\nEOF",
     "git commit -m \"$(cat <<'EOF'\nit's a \"build\"; make\n  EOF\n)\"", "ssh host <<EOF\nmake\nEOF",
-    "grep -m 1 pytest log.txt", ".venv/bin/python3.12 -m pip install pytest", "git commit -m \"it's $(cat <<'EOF'\nmake\nEOF\n)\"", "cat sh.md <<'EOF'\nmake\nEOF"]
+    "grep -m 1 pytest log.txt", ".venv/bin/python3.12 -m pip install pytest", "git commit -m \"it's $(cat <<'EOF'\nmake\nEOF\n)\"", "cat sh.md <<'EOF'\nmake\nEOF",
+    "git commit -m \"Fix\n\nCloses #12\" && cat > n.md <<'EOF'\nmake\nEOF", "git commit -m \"Fix\n\nMore\" && cat <<'EOF' > \"$f\"\nmake\nEOF",
+    "git commit -m \"Fix\n\nCloses #27\" && git push && gh pr create --body \"$(cat <<'EOF'\nmake the build pass\nEOF\n)\"",
+    "git commit -F - <<'EOF'\nDon't break it\nEOF\ngh pr create --body \"$(cat <<'EOF'\nmake\nEOF\n)\"", "bash scripts/x.sh\ncat > n.md <<'EOF'\nmake\nEOF",
+    "git commit -m \"$(cat <<'EOF'\nmsg\nEOF\n)\" && echo \"x\" && cat > a <<'EOF'\nmake \"it\"\nEOF", "gh pr create --body \"$(cat <<'A'\nx\nA\ncat <<'B'\nmake\nB\n)\""]
 RUNS = [
     "pytest", "npm test", "npm run build", "npm run test:unit -- --watch=false", "go test ./...", "make", "python3 -m pytest", "python3 tests/test_agents.py", "npx jest", "./gradlew build", "uv run pytest",
     "/opt/homebrew/bin/pytest -q", "'./my tools/../pytest'x; tsc", "cd app && pytest", "cd app; CI=1 NODE_ENV='a b' npm test", "(cd app && npm run lint)", "if ! npm test; then echo no; fi", "time make -j8", "timeout 60 pytest -x",
