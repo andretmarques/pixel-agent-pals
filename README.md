@@ -67,7 +67,7 @@ Tap an agent for its question, last message and recent steps. With Remote Contro
 
 ### Let finished agents go home
 
-An agent that has been idle for 30 minutes, with no helper at work, waves, walks out and frees its desk. It walks back in when it starts working again. The sign at the front desk counts who is home, and tapping it lists them and how long each has been idle. An agent that needs you never leaves. Neither does one that is waiting: its turn is over, but a background command or a helper it started is still running. It stays awake at its desk with a bubble saying what it waits on. A background command stops counting after 12 hours, in case Claude Code never noted that it finished. While the board reads a log over 64 MB from its start, which takes about 10 seconds per 64 MB, its agent can show as idle or gone home.
+An agent that has been idle for 30 minutes, with no helper at work, waves, walks out and frees its desk. It walks back in when it starts working again. The sign at the front desk counts who is home, and tapping it lists them and how long each has been idle. An agent that needs you never leaves. Neither does one that is waiting: its turn is over, but a background command or a helper it started is still running. It stays awake at its desk with a bubble saying what it waits on. A background command stops counting after 12 hours, in case Claude Code never noted that it finished. The board reads 64 MB of a log per refresh and refreshes every 10 seconds, so while it reads a longer log from its start, its agent can show as idle or gone home.
 
 ![The list of agents that went home, open beside the studio, with the sign 2 gone home at the front desk](docs/home.png)
 
