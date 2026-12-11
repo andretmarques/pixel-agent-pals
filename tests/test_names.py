@@ -88,21 +88,31 @@ HEADLINES = [
     ("Open https://h.example/KEY—then rest", "Open h.example—then rest"),
     ("Edit src/www.html, www.js and sites/www.h.example/a.php", "Edit src/www.html, www.js and sites/www.h.example/a.php"),
     ("Is it https://a.example/b? Then go", "Is it a.example?"),
-    ("See h.example/some/KEY and docs.h.example:8443/KEY", "See h.example and docs.h.example"),
+    ("See example.com/some/KEY and docs.h.example:8443/KEY", "See example.com and docs.h.example"),
     ("Open localhost:3000/KEY or 192.168.1.5:8787/?k=KEY", "Open localhost or 192.168.1.5"),
-    ("Try h.example?k=KEY or my-site.h.example#KEY now", "Try h.example or my-site.h.example now"),
-    ("See (h.example/KEY), then h.example/KEY. Then rest", "See (h.example), then h.example."),
-    ("请看h.example/KEY，然后修复登录页面 bücher.example/KEY", "请看h.example，然后修复登录页面 bücher.example"),
-    ("Log in at me@h.example/KEY or me:KEY@h.example/KEY now", "Log in at h.example or h.example now"),
-    ("Open _h.example/KEY_ or my_site.h.example/KEY", "Open _h.example_ or my_site.h.example"),
-    ("Open //h.example/KEY, h.example:12345/KEY or h.example./KEY", "Open //h.example, h.example or h.example."),
+    ("Try example.com?k=KEY or my-site.h.example#KEY now", "Try example.com or my-site.h.example now"),
+    ("See (example.com/KEY), then example.com/KEY. Then rest", "See (example.com), then example.com."),
+    ("请看example.com/KEY，然后修复登录页面 bücher.de/KEY", "请看example.com，然后修复登录页面 bücher.de"),
+    ("Log in at me@example.com/KEY or me:KEY@example.com/KEY now", "Log in at example.com or example.com now"),
+    ("Use user:p@ss@h.example.com/KEY or u:a@b@c@example.org/KEY now", "Use h.example.com or example.org now"),
+    ("Use user:p(ss@example.com/KEY or u:p,s'\"[<{@example.com/KEY", "Use example.com or example.com"),
+    ("See (me@example.com/KEY) or [example.com/KEY] or 'example.com/KEY'", "See (example.com) or [example.com] or 'example.com'"),
+    ("Open _example.com/KEY_ or my_site.h.example/KEY", "Open _example.com or my_site.h.example"),
+    ("Open //example.com/KEY, h.example:12345/KEY or example.com./KEY", "Open //example.com, h.example or example.com."),
     ("Open a.b.c.d.e.f.g.h.i.j.k.example/KEY now", "Open a.b.c.d.e.f.g.h.i.j.k.example now"),
     ("Open LOCALHOST/?k=KEY, 10.0.0.1/?k=KEY or 10.0.0.1/KEY", "Open LOCALHOST, 10.0.0.1 or 10.0.0.1"),
-    ("Open café.example/KEY, 網站.中国/KEY or docs.rs/KEY", "Open café.example, 網站.中国 or docs.rs"),
-    ("Is it and/or, 24/7, 1.2.3.4/24 or v1.2/v1.3", "Is it and/or, 24/7, 1.2.3.4/24 or v1.2/v1.3"),
+    ("Open café.h.example/KEY, 網站.公司.中国/KEY or url:example.com/KEY", "Open café.h.example, 網站.公司.中国 or url:example.com"),
+    ("Open example.com/abc_ or a.co/KEY(end) or (see a.co/KEY) now", "Open example.com or a.co or (see a.co) now"),
+    ("Is it and/or, 24/7, 1.2.3.4/24, 10.0.0.0/8 or v1.2/v1.3", "Is it and/or, 24/7, 1.2.3.4/24, 10.0.0.0/8 or v1.2/v1.3"),
     ("Use Node.js/React and Next.JS/Vue in a.py/b.py", "Use Node.js/React and Next.JS/Vue in a.py/b.py"),
-    ("Copy sites/h.example/a.php or ./h.example/a.php", "Copy sites/h.example/a.php or ./h.example/a.php"),
-    ("Clone git@h.example:team/app.git from h.example", "Clone git@h.example:team/app.git from h.example"),
+    ("Fix main.go/util.go and lib.rs/main.rs", "Fix main.go/util.go and lib.rs/main.rs"),
+    ("Edit Cargo.toml/x and console.log/error", "Edit Cargo.toml/x and console.log/error"),
+    ("Use ASP.NET/Core, next.config.js/ts and docs.rs/x", "Use ASP.NET/Core, next.config.js/ts and docs.rs/x"),
+    ("Open docs.rs/KEY, bun.sh/KEY, a.pt/KEY or EXAMPLE.COM/KEY", "Open docs.rs/KEY, bun.sh/KEY, a.pt/KEY or EXAMPLE.COM/KEY"),
+    ("Open socket.io/KEY or a.vercel.app/KEY", "Open socket.io or a.vercel.app"),
+    ("Open Shop.app/x or com.example.app/.Main now", "Open Shop.app/x or com.example.app now"),
+    ("Copy sites/example.com/a.php or ./example.com/a.php", "Copy sites/example.com/a.php or ./example.com/a.php"),
+    ("Clone git@example.com:team/app.git from example.com", "Clone git@example.com:team/app.git from example.com"),
     ("Open https:///x/KEY now", "Open link now"),
     ("Use e.g. the login page. Then stop", "Use e.g. the login page."),
     ("Ship to the U.S. market now. Then rest", "Ship to the U.S. market now."),
@@ -310,7 +320,7 @@ def test_an_idle_session_keeps_its_title_and_is_not_read_again():
 
 
 def test_hostile_text_names_an_agent_quickly():
-    pieces = ("/", "/a", "~/a ", "/a/ ", '"/a ', "'/", "[Image #", "[Image #1", "[Pasted text #1 +", ".", ". ", "!? ", "字", "x:/", "http://a/", "**", "- ", "1. ", "> ", "# ", "\n- ", "&a", "&amp;", "[", "[a](", "```\n", "\u200d", "https://a@", "https://a?", "e.g. ", "**/", "a.", "a.bc/", "a.bc:1", "1.1.1.1:1", "a-", "a.b-c", "localhost:")
+    pieces = ("/", "/a", "~/a ", "/a/ ", '"/a ', "'/", "[Image #", "[Image #1", "[Pasted text #1 +", ".", ". ", "!? ", "字", "x:/", "http://a/", "**", "- ", "1. ", "> ", "# ", "\n- ", "&a", "&amp;", "[", "[a](", "```\n", "\u200d", "https://a@", "https://a?", "e.g. ", "**/", "a.", "a.bc/", "a.bc:1", "1.1.1.1:1", "a-", "a.b-c", "localhost:", "a.é")
     with tempfile.TemporaryDirectory() as tmp:
         for i, piece in enumerate(pieces):
             bomb = piece * (900_000 // len(piece))
@@ -326,6 +336,22 @@ def test_hostile_text_names_an_agent_quickly():
             assert agents.follow(Path(tmp) / "t.jsonl")[2] == "x", "the newest custom title"
             assert parsed.call_count == 12_000, parsed.call_count  # each title line is parsed once, at the first read
             assert agents.follow(Path(tmp) / "t.jsonl")[2] == "x" and parsed.call_count == 12_000, "a second read parses no line"
+
+
+def test_addresses_are_cleaned_in_linear_time():
+    n = 100_000
+    for bomb in (("a.é" * n)[:n], ("a.e\u0301" * n)[:n], "!" * 200 + "@" + "a." * (n // 2), ("!a@" * n)[:n], ("a." * n)[:n] + "/"):
+        with within(1):
+            agents.LOCATIONS.sub(agents._location, bomb)
+
+
+def test_bare_addresses_past_their_bounds_stay_whole():
+    def clean(said):
+        return agents.LOCATIONS.sub(agents._location, said)
+    glued, parts, login = "请看" + "a" * 54 + "example.com/KEY", "a." * 29 + "example/KEY", "Use " + "p" * 200 + "@example.com/KEY"
+    assert clean(glued) == glued[:-4] and clean(parts) == parts[:-4] and clean(login) == "Use example.com"
+    for longer in ("请看a" + glued[2:], "a." + parts, "Use p" + login[4:]):
+        assert clean(longer) == longer, longer
 
 
 def test_today_lists_a_renamed_agent_once_under_its_newest_name():

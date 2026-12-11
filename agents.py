@@ -629,24 +629,32 @@ MARKERS = re.compile(r"\[(?:Image #\d+|Pasted text #\d+(?: \+\d+ lines)?)\]|(?<!
 LINKS = re.compile(r"!?\[([^\]]{0,200})\]\([^)\s]*\)")  # a Markdown link shows its text
 MARKS = re.compile(r"^(?:\s|>|#+(?=\s)|[-*+•](?=\s)|\d{1,3}[.)](?=\s|$)|\[[ xX]\](?=\s|$)|__)*")  # a quote, heading, bullet, checkbox, number or bold at a line's start
 INVISIBLE = re.compile("[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f​﻿‪-‮⁦-⁩]")  # control characters, and marks that hide or reverse text; the joiner stays for emoji and Indic scripts
-FILES = "js|jsx|ts|tsx|py|md|json|ya?ml|html|css"  # so a site that ends in .py or .md is taken for a file
-# A web address without https:// or www.: a site with a dot, localhost or an IP address, when more follows it. Not a file (Node.js/React) or a network (10.0.0.0/8).
-SITE = (r"(?:(?<![a-zA-Z0-9_./\\~-])|(?<=//))(?![a-zA-Z0-9_-]*[wW]{3}\.)(?=(?:[^\s/@?#\"'`()<>\[\]{},;]{1,200}@)?"
-        r"(?:(?:[\w-]{1,63}\.)+(?!(?i:" + FILES + r")[/?#:])[^\W\d_]{2,24}\.?(?::\d+)?|(?i:localhost)(?::\d+)?|\d{1,3}(?:\.\d{1,3}){3}(?::\d+|(?!/\d)))[/?#])")
+FILES = "[cm]?js|jsx|tsx?|py|rb|go|rs|java|kt|swift|sh|md|txt|log|json|ya?ml|toml|lock|html|css"  # a three-part name with these endings is a file
+WEB = "com|org|net|edu|gov|io|dev|ai|co|uk|de|eu"  # a two-part name is a site only with one of these endings, or a port
+# A web address without https:// or www.: it starts a word, holds no www. (the rule above has those), and has a site with a dot, localhost or an IP address, then more.
+# Labels, parts and the user name are capped, so each start does bounded work.
+SITE = (r"(?:(?<![\w.@/\\~-])|(?<=//))(?![\w-]*[wW]{3}\.)(?![(\[{<\"'`])(?=(?:[^\s/?#]{1,200}@)?"
+        r"(?:(?:(?:[\w-]{1,63}\.){2,29}(?!(?:" + FILES + r")\.?[/?#:])[^\W\d_]{2,24}\.?|[\w-]{1,63}\.(?:(?:" + WEB + r")\.?|[^\W\d_]{2,24}(?=:\d))|(?i:localhost))(?::\d{1,5})?"
+        r"|\d{1,3}(?:\.\d{1,3}){3}(?::\d{1,5}|(?!/\d)))[/?#])")
 LOCATIONS = re.compile(  # shortcut: an unquoted folder name with a space is cut at the space, since prose cannot tell where it ends
     r"(?:[a-zA-Z][a-zA-Z0-9+]{0,30}://|(?:(?<![/\\~])|(?<=//))(?=[wW]{3}\.[\w-]+\.\w)|" + SITE + r")(?P<address>[^\s，。！？；：、（）「」『』《》【】—…]+)"
     r"|(?<!\w)(?P<q>[\"'])(?P<quoted>~(?:/[^/\"'\n]+)+|(?:/[^/\"'\n]+){2,})/?(?P=q)"  # a quoted folder name may hold spaces
     "|" + PATH.pattern + "/?")
 SENTENCE = re.compile(r"(?<!\.[^\W\d_])[.!?]+(?=\s|$)|[。！？।॥۔؟]+")  # not the dot of "e.g." or "U.S."
 PREFIX, SENTENCE_MIN = 4000, 8  # characters of a request read; shortest sentence
+OPENS = {")": "(", "]": "[", "}": "{", ">": "<"}  # a closing bracket and the one that opens it
 
 
 def _location(m):
     if m["address"]:  # only the site: the rest can hold a key
         address = m["address"].rstrip(")]}>\"'`.,;:!?*_")
-        site = re.split(r"[/?#\\]", address, maxsplit=1)[0].rsplit("@", 1)[-1]
+        parts = re.split(r"[/?#\\]", address, maxsplit=1)
+        site = parts[0].rsplit("@", 1)[-1]
         site = re.sub(r"(?i)^www\.", "", re.match(r"\[[\da-fA-F:.]*\]|[\w.-]*", site)[0])
-        return (site or (m[0][:5].lower() == "file:" and re.split(r"[?#]", address)[0].rstrip("/").rsplit("/", 1)[-1]) or "link") + m["address"][len(address):]
+        tail = m["address"][len(address):]
+        if len(parts) > 1:  # after a path the key can end in _ or *, or close a bracket it opened
+            tail = "".join(c for c in tail if c not in "_*" and OPENS.get(c, "\n") not in address)
+        return (site or (m[0][:5].lower() == "file:" and re.split(r"[?#]", address)[0].rstrip("/").rsplit("/", 1)[-1]) or "link") + tail
     if m["quoted"]:
         return m["q"] + m["quoted"].rstrip("/").rsplit("/", 1)[-1] + m["q"]
     body = m[0].rstrip(".!")
