@@ -28,7 +28,7 @@ MOVE = 5  # calls in another project before an agent leaves the room it started 
 NAME = 60  # longest made-up name
 WAIT_SECONDS = 12 * 3600  # a background command older than this no longer counts: its notice that it finished may have been lost
 LEAD = "Project coordinator"
-LEAD_SECONDS = 2 * 3600  # a coordinator's board stays this long after its last thread on this computer changed
+LEAD_SECONDS = 2 * 3600  # a thread that names no project takes the room of its coordinator's newest thread that changed within this time
 UNPLACED = ("No project", "Home folder")  # a Claude project's coordinator runs in the cloud: only the threads it started run here
 ACTIVE_SECONDS = 120  # shortcut: a subagent counts as running if it wrote in the last 2 minutes, because many never record that they finished
 PLAN = DATA / "plan.json"  # written by `pixel-agent-pals statusline`, which Claude Code runs only if the person set it up
@@ -865,8 +865,8 @@ def thread_room(path):
 
 
 def recent_leads(now):
-    """Coordinators of threads whose logs changed in the last LEAD_SECONDS, running or ended: id -> the newest change, and the room
-    of its newest thread that worked in a project. A thread often runs for a minute or two, so its coordinator outlives it here."""
+    """Coordinators of threads whose logs changed in the last LEAD_SECONDS, running or ended: id -> {"room": the room of its newest
+    thread that worked in a project}, for placing a thread that names no project."""
     found, recent = {}, set()
     try:
         logs = sorted((modified(p), p) for p in PROJECTS.glob("*/*.jsonl"))
@@ -879,8 +879,7 @@ def recent_leads(now):
         lead = coordinator(path)
         if not lead:
             continue
-        seen = found.setdefault(lead, {"since": mtime, "room": None})
-        seen["since"] = max(seen["since"], mtime)
+        seen = found.setdefault(lead, {"room": None})
         where = thread_room(path)
         if where and where not in UNPLACED:
             seen["room"] = where  # newest last
@@ -889,19 +888,26 @@ def recent_leads(now):
     return found
 
 
-def with_leads(rooms, known=None):
+def replaced(logs):
+    """Claude project ids that a newer project of the same name replaced: every listed log of the old id last changed before any
+    of the new one's. A deleted project's logs stop, so two projects in use at once never replace each other."""
+    spans = {}
+    for log in logs:
+        lead = coordinator(log)  # fills lead_names
+        if lead and lead_names.get(lead):  # not a cloud session, and not a name that cleans to nothing
+            first, last = spans.get(lead, (float("inf"), 0))
+            spans[lead] = (min(first, modified(log)), max(last, modified(log)))
+    return {old for old, (_, last) in spans.items() for new, (first, _) in spans.items() if lead_names[old] == lead_names[new] and last < first}
+
+
+def with_leads(rooms):
     """Adds a desk for each Claude project coordinator, in the room where most of the threads it started sit, and seats its
-    threads there right after it. `rooms` maps a project to its agents, each with a `lead`. `known` (from recent_leads) adds a desk,
-    with no team, for a coordinator none of whose threads runs now. Changes `rooms` in place."""
-    known = known or {}
+    threads there right after it. `rooms` maps a project to its agents, each with a `lead`. Changes `rooms` in place."""
     teams = {}
     for where, people in sorted(rooms.items(), key=lambda r: r[0].lower()):
         for a in people:
             if a.get("lead"):
                 teams.setdefault(a["lead"], {}).setdefault(where, []).append(a)
-    for lead in known.keys() - teams.keys():
-        if known[lead]["room"]:  # with no thread here and no project known, a desk would only join unrelated sessions in "No project"
-            teams[lead] = {known[lead]["room"]: []}
     for lead, by_room in teams.items():
         where = max(by_room, key=lambda r: len(by_room[r]))  # the first by name of those with the most
         team = sorted((a for people in by_room.values() for a in people), key=lambda a: a["name"].lower())
@@ -909,7 +915,7 @@ def with_leads(rooms, known=None):
         rooms.setdefault(where, []).append({"id": lead, "name": LEAD, "family": "unknown", "model": lead_names.get(lead) or "In the cloud", "effort": None,
                              "state": "Waiting" if busy else "Idle", "activity": f"Waiting on {plural(len(busy), 'thread')}" if busy else "",
                              "done": False, "context": None, "trouble": False, "pulls": [],
-                             "progress": None, "since": known.get(lead, {}).get("since"), "link": f"https://claude.ai/code/project/{lead}" if lead.startswith("chan_") else f"https://claude.ai/code/{lead}", "subagents": [],
+                             "progress": None, "since": None, "link": f"https://claude.ai/code/project/{lead}" if lead.startswith("chan_") else f"https://claude.ai/code/{lead}", "subagents": [],
                              "lead": None, "team": [a["id"] for a in team]})
     for where, people in rooms.items():
         here = {a["id"] for a in people if a["team"]}
@@ -1189,8 +1195,11 @@ def snapshot():
         os.listdir(PROJECTS)  # raises when the system blocks this folder; a search would only find nothing
     sessions = session_info()
     rooms, home, leads = {}, [], recent_leads(now)
-    for agent in listing():
-        log = transcript(agent["sessionId"])  # one search of the projects folder serves both
+    listed = [(agent, transcript(agent["sessionId"])) for agent in listing()]  # one search of the projects folder serves both
+    gone = replaced([log for _, log in listed])
+    for agent, log in listed:
+        if coordinator(log) in gone:  # its project was deleted and made again: the threads leave with its board
+            continue
         seen = _cached(log)
         a = describe(agent, now, sessions, log, seen)
         where = room(a["id"], agent["cwd"], seen["projects"], a["lead"])
@@ -1208,7 +1217,7 @@ def snapshot():
     # from its start again over several refreshes if its agent came back. modified() is 0 for a log that is gone
     for log in [p for p, f in list(_followed.items()) if now - modified(p) > KEEP_SECONDS and (not modified(p) or f.whole and f.offset < READ)]:
         _followed.pop(log, None)
-    with_leads(rooms, leads)
+    with_leads(rooms)
     return {"now": now, "today": None, "tokens": None, "plan": plan(now), "home": sorted(home, key=lambda a: a["name"].lower()),
             "rooms": [{"project": name, "agents": rows} for name, rows in sorted(rooms.items(), key=lambda r: r[0].lower())]}
 
