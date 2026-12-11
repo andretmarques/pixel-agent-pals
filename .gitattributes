@@ -3,4 +3,3 @@ docs export-ignore
 _tools export-ignore
 tests export-ignore
 .github export-ignore
-.claude export-ignore

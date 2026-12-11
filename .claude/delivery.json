@@ -1,7 +1,0 @@
-{
-  "verify": "PYTHONDONTWRITEBYTECODE=1 python3 tests/test_agents.py && PYTHONDONTWRITEBYTECODE=1 /usr/bin/python3 tests/test_agents.py",
-  "base": "origin/main",
-  "rules": ["CLAUDE.md", "SECURITY.md"],
-  "highConsequence": ["install.sh", "pals.py", ".github/**", ".claude/delivery.json"],
-  "mergeGate": "gh pr merge {pr} --squash --delete-branch"
-}
