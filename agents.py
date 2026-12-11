@@ -406,10 +406,10 @@ LOOKERS = set("""grep egrep fgrep rg ag ack find fd ls tree cat bat head tail le
     wait date basename dirname realpath pwd pip pip3 brew apt apt-get""".split())
 INSTALLS, BUILDERS = {"install", "i", "add", "remove", "uninstall", "pip"}, {"make", "mvn", "gradle", "gradlew"}  # npm install jest runs no check, make install does
 BEFORE = re.compile(r"\w+=.*|-.*|\d[\d.]*[smhd]?|[!{]|if|then|else|elif|while|until|do|time|env|sudo|nice|nohup|exec|timeout|caffeinate|xargs|rtk")  # words that may stand before the program
-WRITTEN = re.compile(r"(?<!<)<<(?!<)-?\s*(['\"]?)([A-Za-z_]\w*)\1")  # <<EOF: the lines up to EOF are text, unless a shell reads them
-SHELL = re.compile(r"(?:^|[\s;&|(/])(?:ba|da|z)?sh\b[^;&|]*$")
+SHELL = re.compile(r"(?:^|[\s;&|(/])(?:ba|da|z)?sh(?!\S)[^;&|]*$")
 SHELL_C = re.compile(r"\b(?:ba|da|z)?sh(?:\s+[\w+-]+)*\s+-\w*c\s*$")
 QUOTES = re.compile(r"""'[^']*'|"[^"\\]*(?:\\.[^"\\]*)*"|\\.|\$\(\([^()]*\)\)|(?<!\S)#[^\n]*""", re.S)
+WRITTEN = re.compile(r'"[^"<$]*\$\([^"<)]*(?=<<)|' + QUOTES.pattern + r"|(?<!<)<<(?!<)-?\s*(['\"]?)([A-Za-z_]\w*)\1")  # <<EOF outside quotes or in "$(: the lines up to EOF are text, unless a shell reads them
 COMMAND = 200_000  # characters of a command looked at
 
 
@@ -440,7 +440,7 @@ def _runs_check(command):
         return "_" if re.search(r"[\s;&|()`]", inner) else inner
     for part in re.split(r"[;&|(\n`]", QUOTES.sub(plain, command)):
         words = list(itertools.dropwhile(BEFORE.fullmatch, re.sub(r"[<>]+\s*\S*", " ", part).replace(")", " ").split()))
-        if words[1:2] == ["-m"]:  # python3 -m pytest
+        if words[1:2] == ["-m"] and re.fullmatch(r"(?:.*/)?python[\d.]*", words[0]):  # python3 -m pytest
             words = words[2:]
         name = words[0].rsplit("/", 1)[-1] if words else ""
         if name not in LOOKERS and (name in BUILDERS or not INSTALLS.intersection(words[1:2])) and CHECKS.search(" ".join(words)):
