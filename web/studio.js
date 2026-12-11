@@ -206,7 +206,7 @@ function callSpots() {
   const { lobby, phone, board, from } = plan, line = queue().slice(0, plan.calls), visited = new Set([...visits.values()].map((v) => v.id));
   // A thread its coordinator stands with moves over, so the coordinator fits in front of it.
   const room = (a, spot) => (visited.has(a.id) ? { ...spot, x: spot.x + BESIDE, left: spot.left + BESIDE, width: spot.width - BESIDE } : spot);
-  if (phone) return line.map((a, k) => room(a, { x: art.HALF, y: 18 + plan.note + 36 * (k + 1), left: 38, width: lobby.w - 42 }));
+  if (phone) return line.map((a, k) => room(a, { x: art.HALF, y: 18 + plan.note + 36 * (k + 1), left: art.HALF * 2, width: lobby.w - art.HALF * 2 - 4 }));
   // The space left after each coordinator's place is shared equally, so a visited thread's call is as wide as the others.
   const slot = Math.min(150, (lobby.w - board - 8 - from - BESIDE * line.filter((a) => visited.has(a.id)).length) / Math.max(1, line.length));
   let at = from;
@@ -560,7 +560,7 @@ function stroll(id, actor) {
 
 /** Moves a coordinator's own bubble toward where it stands, as far as its place in the room allows; the tail points the rest of the way. */
 function point(id, actor) {
-  const bubble = [...document.querySelectorAll('.bubble:not(.ask)')].find((b) => b.dataset.for === id), z = plan.zones.find((r) => r.project === actor.zone), i = z?.agents.findIndex((a) => a.id === id) ?? -1;
+  const bubble = [...document.querySelectorAll('.bubble:not(.ask)')].find((b) => b.dataset.for === id), z = plan.zones.find((r) => r.agents.some((a) => a.id === id)), i = z?.agents.findIndex((a) => a.id === id) ?? -1;   // the room of its board, wherever it stands
   if (!bubble || i < 0) return;
   const shift = ((actor.path.at(-1) ?? actor).x - z.seats[i].x) * plan.scale, air = Math.max(0, (parseFloat(bubble.style.maxWidth) - bubble.offsetWidth) / 2), box = Math.max(-air, Math.min(air, shift));
   bubble.style.marginLeft = `${box}px`; bubble.style.setProperty('--tail', `${shift - box}px`);
@@ -777,7 +777,7 @@ function fillLead(a, note) {
   if (note) parts.push(el('p', 'asking', note));
   const visit = visits.get(a.id), thread = visit && everyone().find((t) => t.id === visit.id);
   if (thread && !note) parts.push(el('p', 'asking', `${visit.kind === 'ask' ? 'Standing with' : visit.kind === 'ticket' ? 'Handing a ticket to' : 'Looking in on'} ${thread.name}${visit.kind === 'ask' ? ', which needs you' : ''}`));
-  parts.push(el('p', 'note', 'It runs in the cloud, so this computer only sees the threads it started here. It walks over to them, and waits beside one that needs you.'));
+  parts.push(el('p', 'note', 'It runs in the cloud, so this computer only sees the threads it started here. When there\'s room, it walks over to them, and waits beside one that needs you.'));
   if (a.link) {
     const open = el('a', 'open', 'Open in Claude');
     open.href = a.link; open.target = '_blank'; open.rel = 'noopener';
