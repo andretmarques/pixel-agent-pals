@@ -432,7 +432,7 @@ def _runs_check(command):
             row, at = end + 1, starts[end + 1]
             m = WRITTEN.search(command, at)
         else:
-            inside, m = m[0][0] == '"' and m[0][-1] != '"', WRITTEN.search(command, m.end())
+            inside, m = inside or (m[0][0] == '"' and m[0][-1] != '"'), WRITTEN.search(command, m.end())
     command = "\n".join(line for i, line in enumerate(lines) if i not in dropped)
 
     def plain(m):

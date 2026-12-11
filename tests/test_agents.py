@@ -1152,7 +1152,8 @@ MENTIONS = [
     "git commit -m \"Fix\n\nCloses #12\" && cat > n.md <<'EOF'\nmake\nEOF", "git commit -m \"Fix\n\nMore\" && cat <<'EOF' > \"$f\"\nmake\nEOF",
     "git commit -m \"Fix\n\nCloses #27\" && git push && gh pr create --body \"$(cat <<'EOF'\nmake the build pass\nEOF\n)\"",
     "git commit -F - <<'EOF'\nDon't break it\nEOF\ngh pr create --body \"$(cat <<'EOF'\nmake\nEOF\n)\"", "bash scripts/x.sh\ncat > n.md <<'EOF'\nmake\nEOF",
-    "git commit -m \"$(cat <<'EOF'\nmsg\nEOF\n)\" && echo \"x\" && cat > a <<'EOF'\nmake \"it\"\nEOF", "gh pr create --body \"$(cat <<'A'\nx\nA\ncat <<'B'\nmake\nB\n)\""]
+    "git commit -m \"$(cat <<'EOF'\nmsg\nEOF\n)\" && echo \"x\" && cat > a <<'EOF'\nmake \"it\"\nEOF", "gh pr create --body \"$(cat <<'A'\nx\nA\ncat <<'B'\nmake\nB\n)\"",
+    "gh pr create --body \"$(cat <<'EOF'\nx\nEOF\n | sed 's/a/b/')\" && cat > n.md <<'EOF'\nmake \"it\"\nEOF"]
 RUNS = [
     "pytest", "npm test", "npm run build", "npm run test:unit -- --watch=false", "go test ./...", "make", "python3 -m pytest", "python3 tests/test_agents.py", "npx jest", "./gradlew build", "uv run pytest",
     "/opt/homebrew/bin/pytest -q", "'./my tools/../pytest'x; tsc", "cd app && pytest", "cd app; CI=1 NODE_ENV='a b' npm test", "(cd app && npm run lint)", "if ! npm test; then echo no; fi", "time make -j8", "timeout 60 pytest -x",
