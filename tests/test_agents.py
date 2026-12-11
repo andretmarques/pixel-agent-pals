@@ -1170,6 +1170,81 @@ def test_odd_records_do_not_stop_a_snapshot():
         assert (a["state"], a["trouble"]) == ("Waiting", True), "the background command and the failed check still count"
 
 
+DEEP = "[" * 200_000 + "]" * 200_000  # json.loads raises RecursionError for it, on every Python version
+
+
+def test_a_log_line_nested_too_deeply_is_skipped():
+    """Two logs with the same good lines, one with deep lines between them, read the same. The deep lines carry every word a reader looks for."""
+    with tempfile.TemporaryDirectory() as tmp:
+        root = use_root(tmp)
+        now = time.time()
+        stamp = time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime(now))
+        good = [named("Shop", "chan_01Shop"), spawned("session_01Lead"), user("fix it"), {"type": "ai-title", "aiTitle": "Fix the header"}, launch("t1", now - 60),
+                call("TodoWrite", "p1", todos=[{"content": "a", "status": "completed"}, {"content": "b", "status": "pending"}]),
+                call("Bash", "b1", command="gh pr create --fill"),
+                {"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "b1", "content": "https://github.com/me/app/pull/3"}]}},
+                {**text("Done."), "timestamp": stamp}]
+        good[-1]["message"].update(id="m1", usage={"input_tokens": 40, "output_tokens": 2})
+        deep = ['{"type":"attachment","x":"chan_01Other","deep":%s}' % DEEP,
+                '{"type":"user","type":"assistant","usage":{},"x":["tool_use","tool_result","Bash","TodoWrite","update_plan","/pull/","pr create",'
+                '"backgroundTaskId","<task-id>","aiTitle","customTitle","chan_01Other"],"deep":%s}' % DEEP]
+        transcript(root, "-x-app", "plain", good)
+        transcript(root, "-x-app", "other", good)
+        (root / "projects/-x-app/deep.jsonl").write_text("\n".join([  # the coordinator is looked for in the first 1,000,000 bytes only
+            deep[0], compact(good[0]), deep[1], compact(good[1]), *(line for rec in good[2:] for line in (deep[1], compact(rec))), deep[1]]) + "\n")
+        agents.listing = lambda: [{"sessionId": sid, "cwd": "/x/app", "name": "app-1", "status": "idle", "pid": 7} for sid in ("plain", "deep", "other")]
+        for sid in ("plain", "deep", "other"):
+            (root / "sessions" / f"{sid}.json").write_text(json.dumps({"sessionId": sid, "nameSource": "derived"}))
+        agents._usage.clear()
+        rows = {a["id"]: {**a, "id": None, "since": None, "link": None} for room in agents.snapshot()["rooms"] for a in room["agents"]}
+        assert rows.keys() >= {"plain", "deep", "other"}, "one log with such a line takes nobody off the board"
+        assert rows["deep"] == rows["plain"], (rows["deep"], rows["plain"])
+        assert rows["plain"]["name"] == "Fix the header" and rows["plain"]["state"] == "Waiting" and rows["plain"]["progress"] == [1, 2], rows["plain"]
+        logs = [root / f"projects/-x-app/{sid}.jsonl" for sid in ("plain", "deep")]
+        assert [agents.pull_requests(log) for log in logs] == [["https://github.com/me/app/pull/3"]] * 2
+        assert [agents.coordinator(log) for log in logs] == ["chan_01Shop"] * 2
+        assert agents.tokens(now)["total"] == 3 * 42, "the reply in each log counts"
+        (root / "projects/-x-app/first.jsonl").write_text("\n".join([deep[1], compact(user("Add a dark mode."))]) + "\n")
+        assert agents._first_request((root / "projects/-x-app/first.jsonl").read_bytes().split(b"\n")) == "Add a dark mode."
+
+
+def test_files_nested_too_deeply_count_as_damaged():
+    with tempfile.TemporaryDirectory() as tmp, mock.patch.object(agents, "PLAN", Path(tmp) / "plan.json"):
+        root = use_root(tmp)
+        (root / "sessions/a.json").write_text(DEEP)
+        (root / "sessions/b.json").write_text('{"sessionId": "b"}')
+        assert list(agents.session_info()) == ["b"]
+        agents.PLAN.write_text(DEEP)
+        assert agents.plan(100) is None
+        sub = root / "projects/-x-app/p1/subagents"
+        sub.mkdir(parents=True)
+        (sub / "agent-k.jsonl").write_text(compact(text("hi", model="claude-sonnet-5-5")) + "\n")
+        (sub / "agent-k.meta.json").write_text(DEEP)
+        assert [(s["name"], s["model"]) for s in agents.subagents("p1", time.time())] == [("Subagent", "Sonnet 5.5")]
+        folder = root / "shop"
+        folder.mkdir()
+        line = json.dumps({"at": NOON, "id": "a", "name": "A", "project": "pals", "family": "opus", "seconds": 5, "folder": str(folder)})
+        agents.HISTORY.write_text(f"{DEEP}\n{line}\n{DEEP}\n")
+        assert agents.label(folder) == "pals", "the good line still names the room"
+        assert agents.recap(agents.HISTORY, NOON)["seconds"] == 5
+
+
+def test_a_result_too_deep_to_write_back_is_skipped():
+    """Newer Pythons read text nested more deeply than they can write."""
+    with tempfile.TemporaryDirectory() as tmp:
+        root = use_root(tmp)
+        made = lambda id, content: {"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": id, "content": content}]}}
+        transcript(root, "-x-app", "s1", [call("Bash", "b1", command="gh pr create"), made("b1", "https://github.com/me/app/pull/3"), made("b2", ["deep", "/pull/"])])
+        real = json.dumps
+
+        def dumps(value, **kw):
+            if value == ["deep", "/pull/"]:
+                raise RecursionError
+            return real(value, **kw)
+        with mock.patch.object(json, "dumps", dumps):
+            assert agents.pull_requests(root / "projects/-x-app/s1.jsonl") == ["https://github.com/me/app/pull/3"]
+
+
 def test_tokens_today_count_each_reply_once():
     with tempfile.TemporaryDirectory() as tmp:
         root = use_root(tmp)
