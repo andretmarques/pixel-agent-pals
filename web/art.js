@@ -454,6 +454,9 @@ export function lightsOff(c, w, h, amount) {
   c.save(); c.globalAlpha = 0.62 * Math.min(1, amount); rect(c, 0, 0, w, h, '#150f24'); c.restore();
 }
 
+/** The wood above everything in a home-screen app. */
+export function beam(c, w, h) { rect(c, 0, 0, w, h, WOOD.deep); }
+
 /** The post between two rooms. */
 export function post(c, h) { rect(c, 0, 0, 2, h, '#6d4226'); rect(c, 0, 0, 1, h, '#d59a62'); }
 

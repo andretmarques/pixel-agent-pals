@@ -11,6 +11,7 @@ const EFFORTS = { low: 'Low', medium: 'Medium', high: 'High', xhigh: 'Extra high
 
 const $ = (selector) => document.querySelector(selector);
 const still = matchMedia('(prefers-reduced-motion: reduce)');
+const standalone = navigator.standalone === true;   // a home-screen app on an iPad or iPhone, where the system's gradient covers the top of the page
 const stage = $('.studio'), canvas = $('.studio > canvas'), ctx = canvas.getContext('2d'), panel = $('.panel');
 
 let data = { rooms: [], home: [], today: null }, clockSkew = 0, seen = '';
@@ -98,8 +99,9 @@ function put(node, zone, x, y, w, h) {
 
 /* ---------- Layout: rooms share rows, every row is as tall as the screen allows ---------- */
 
-function pack(scale, [desk, wall] = FITS[0]) {
-  const rem = parseFloat(getComputedStyle(document.documentElement).fontSize);
+function pack(scale, [desk, wall] = FITS[0], counted) {
+  const css = getComputedStyle(document.documentElement), rem = parseFloat(css.fontSize);
+  const band = standalone ? Math.ceil(parseFloat(css.getPropertyValue('--s6')) / scale) : 0;   // art pixels kept free above everything
   const w = Math.ceil(document.documentElement.clientWidth / scale), phone = w < 180;
   const max = Math.max(1, Math.floor(w / Math.ceil((desk * rem) / scale))), front = Math.ceil((PLATE * rem) / scale);
   const rooms = data.rooms.map((room) => ({ ...room, cols: Math.min(room.agents.length, max) }));
@@ -134,28 +136,34 @@ function pack(scale, [desk, wall] = FITS[0]) {
   const calls = phone ? waiting : Math.min(waiting, Math.max(1, Math.floor(free() / call)));
   const note = phone && data.home.length ? Math.ceil((3 * rem) / scale) : 0;   // the "gone home" sign takes a line of its own on a phone
   const lobbyH = phone ? 20 + note + 36 * Math.max(1, waiting) + Math.ceil((7 * rem) / scale) : LOBBY;
-  return { scale, w, wall, phone, front, lineH, rows, board, hideBoard, from, calls, note, lobbyH, min: lobbyH + rows.reduce((sum, r) => sum + r.min, 0) };
+  return { scale, w, wall, phone, front, lineH, rows, board, hideBoard, from, calls, note, lobbyH, band, min: (counted ? band : 0) + lobbyH + rows.reduce((sum, r) => sum + r.min, 0) };
 }
 
 function layout() {
   // The roomiest fit, with the largest pixels that leave each row some air, or else its smallest pixels if they fit at all.
   // Nothing fits: the tightest, and the page scrolls. A phone always scrolls, at the smallest roomy pixels.
   const full = () => Math.floor(innerHeight / plan.scale);
-  fit: for (const tier of FITS) {
-    let aside = null;   // a fit that leaves a waiting thread without its call: kept while smaller pixels of the tier are tried
-    for (const scale of tier[2]) {
-      plan = pack(scale, tier);
-      if (!(plan.phone ? scale === 3 : plan.min + plan.rows.length * tier[3] <= full())) continue;
-      if (plan.phone || plan.calls >= Math.min(2, queue().length)) break fit;
-      aside ??= plan;
+  // A home-screen app's band counts first. When it would cost the fit, the fit is chosen as in a browser tab and the band goes, unless the page scrolls anyway.
+  let counted;
+  for (counted of [true, false]) {
+    fit: for (const tier of FITS) {
+      let aside = null;   // a fit that leaves a waiting thread without its call: kept while smaller pixels of the tier are tried
+      for (const scale of tier[2]) {
+        plan = pack(scale, tier, counted);
+        if (!(plan.phone ? scale === 3 : plan.min + plan.rows.length * tier[3] <= full())) continue;
+        if (plan.phone || plan.calls >= Math.min(2, queue().length)) break fit;
+        aside ??= plan;
+      }
+      if (aside) { plan = aside; break fit; }
+      if (plan.phone || plan.min <= full()) break;
     }
-    if (aside) { plan = aside; break fit; }
-    if (plan.phone || plan.min <= full()) break;
+    if (!plan.band || plan.phone || plan.min <= full()) break;
   }
-  const { scale, w, front, lineH, rows, lobbyH, phone } = plan;
+  if (!counted && plan.min <= full()) plan.band = 0;
+  const { scale, w, front, lineH, rows, lobbyH, phone, band } = plan;
   const scrolls = phone || plan.min > full();
   const spare = scrolls ? (phone ? 44 : 20) : Math.floor((full() - plan.min) / Math.max(1, rows.length));
-  let y = scrolls ? lobbyH : 0;
+  let y = band + (scrolls ? lobbyH : 0);
   const zones = [];
   rows.forEach((row) => {
     const floor = Math.min(Math.round(spare * 0.65), 2 * HELPER.big), wallH = Math.min(HIGH_WALL, plan.wall + spare - floor), h = row.min + spare;
@@ -184,7 +192,7 @@ function layout() {
   });
   const bottom = scrolls ? y : Math.ceil(innerHeight / scale);
   plan.h = bottom;
-  plan.lobby = { x: 0, y: scrolls ? 0 : y, w, h: scrolls ? lobbyH : bottom - y, wallH: phone ? 12 : zones.length ? 22 : bottom - 60, lobby: true };
+  plan.lobby = { x: 0, y: scrolls ? band : y, w, h: scrolls ? lobbyH : bottom - y, wallH: phone ? 12 : zones.length ? 22 : bottom - 60, lobby: true };
   plan.zones = zones;
   plan.low = spare < 34;
 
@@ -193,6 +201,7 @@ function layout() {
   canvas.style.width = `${w * scale}px`; canvas.style.height = `${plan.h * scale}px`;
   backdrop.width = w; backdrop.height = plan.h;
   const b = backdrop.getContext('2d');
+  art.beam(b, w, band);
   for (const z of [...zones, plan.lobby]) {
     b.save(); b.translate(z.x, z.y); b.beginPath(); b.rect(0, 0, z.w, z.h); b.clip();
     art.shell(b, z.w, z.h, z.wallH, z.lobby ? art.WALLS[4] : art.WALLS[z.wall]);
