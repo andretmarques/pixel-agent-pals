@@ -442,7 +442,7 @@ def follow(path):
     whether the newest check that has a result failed, and the title to show: the newest custom title, else the newest AI title,
     None when there is none; and whether the log was read to its end. A long one is read over several calls: until its end, nothing runs
     and nothing failed, since a later line may say so. Only what is new is read. What was read is kept until the log is rewritten, or until
-    it has not changed for a day, was read to its end, and is unlisted or under READ."""
+    nobody has changed it for a day and it is gone, or was read to its end and is under READ."""
     try:
         path.stat()  # a log that is gone gets no state
         state = _followed.setdefault(path, _Followed())
@@ -1117,10 +1117,9 @@ def snapshot():
     if PROJECTS.exists():
         os.listdir(PROJECTS)  # raises when the system blocks this folder; a search would only find nothing
     sessions = session_info()
-    rooms, home, leads, listed = {}, [], recent_leads(now), set()
+    rooms, home, leads = {}, [], recent_leads(now)
     for agent in listing():
         log = transcript(agent["sessionId"])  # one search of the projects folder serves both
-        listed.add(log)
         seen = _cached(log)
         a = describe(agent, now, sessions, log, seen)
         where = room(a["id"], agent["cwd"], seen["projects"], a["lead"])
@@ -1134,9 +1133,9 @@ def snapshot():
             rooms.setdefault(where, []).append(a)
     for sid in [k for k, v in _rooms.items() if v[1] < now - KEEP_SECONDS]:  # not on one missed listing: the agent may be back
         del _rooms[sid]
-    # A log unchanged for a day is forgotten, and read from its start if it comes back. Kept: one whose last read stopped before its end, so
-    # the read goes on, and a listed one of READ or more, since the digest cache can drop its digest and a read from the start takes refreshes
-    for log in [p for p, f in list(_followed.items()) if f.whole and (p not in listed or f.offset < READ) and now - modified(p) > KEEP_SECONDS]:
+    # A log nobody changed for a day is forgotten when it is gone, or was read to its end and is under READ: a longer one would be read
+    # from its start again over several refreshes if its agent came back. modified() is 0 for a log that is gone
+    for log in [p for p, f in list(_followed.items()) if now - modified(p) > KEEP_SECONDS and (not modified(p) or f.whole and f.offset < READ)]:
         _followed.pop(log, None)
     with_leads(rooms, leads)
     return {"now": now, "today": None, "tokens": None, "plan": plan(now), "home": sorted(home, key=lambda a: a["name"].lower()),

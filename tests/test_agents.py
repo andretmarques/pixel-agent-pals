@@ -1122,19 +1122,47 @@ def test_a_log_nobody_has_changed_for_a_day_is_forgotten():
         assert log not in agents._followed
 
 
-def test_a_long_whole_log_nobody_lists_is_forgotten_after_a_day():
-    with tempfile.TemporaryDirectory() as tmp, mock.patch.object(agents, "PIECE", 1000), mock.patch.object(agents, "READ", 3000):
-        root = use_root(tmp)
-        transcript(root, "-x-app", "long", [text("x" * 300) for _ in range(60)])
+def test_a_long_whole_log_nobody_lists_for_a_day_keeps_its_place():
+    starts, pieces = [], agents._pieces
+
+    def counted(path, state, *limit):
+        if path == log and not state.offset:
+            starts.append(path)
+        yield from pieces(path, state, *limit)
+
+    with tempfile.TemporaryDirectory() as tmp, mock.patch.object(agents, "PIECE", 1000), mock.patch.object(agents, "READ", 3000), \
+            mock.patch.object(agents, "_pieces", counted):
+        root, now = use_root(tmp), time.time()
+        transcript(root, "-x-app", "long", [launch("t1", now - 60), call("Bash", "b1", command="pytest"), *[text("x" * 300) for _ in range(60)]])
         log = root / "projects" / "-x-app" / "long.jsonl"
-        agents.listing = lambda: [{"sessionId": "long", "cwd": str(tmp), "name": "long", "status": "idle", "pid": 1}]
+        listed = lambda: [{"sessionId": "long", "cwd": str(tmp), "name": "long", "status": "idle", "pid": 1}]
+        shown = lambda: next(a for s in [agents.snapshot()] for a in s["home"] + [a for r in s["rooms"] for a in r["agents"]])["state"]
+        agents.listing = listed
         for _ in range(20):
             agents.snapshot()
         assert agents._followed[log].whole and agents._followed[log].offset == log.stat().st_size >= agents.READ
         os.utime(log, (time.time() - 2 * agents.KEEP_SECONDS,) * 2)
         agents.listing = lambda: []
         agents.snapshot()
-        assert log not in agents._followed, "only a listed long log keeps its place"
+        assert log in agents._followed, "a long log keeps its place: a read from its start would take refreshes"
+        starts.clear()
+        agents.listing = listed
+        assert shown() == "Waiting", "listed again, it shows its running command at once"
+        assert not starts, "listed again, it is not read from its start"
+
+
+def test_a_half_read_log_that_is_deleted_is_forgotten_after_a_day():
+    with tempfile.TemporaryDirectory() as tmp, mock.patch.object(agents, "PIECE", 1000), mock.patch.object(agents, "READ", 3000):
+        root = use_root(tmp)
+        transcript(root, "-x-app", "half", [text("x" * 300) for _ in range(60)])
+        log = root / "projects" / "-x-app" / "half.jsonl"
+        agents.follow(log)
+        assert not agents._followed[log].whole
+        os.utime(log, (time.time() - 2 * agents.KEEP_SECONDS,) * 2)
+        log.unlink()
+        agents.listing = lambda: []
+        agents.snapshot()
+        assert log not in agents._followed, "a deleted log is forgotten, also when it was not read to its end"
 
 
 def test_a_notice_the_agent_quotes_does_not_finish_a_command():
