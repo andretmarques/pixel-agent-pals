@@ -7,7 +7,7 @@ from unittest import mock
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT), str(ROOT / "_tools")]
 import demo, pals, stamp
-from agents import HOME_SECONDS, LEAD_SECONDS, READ, WAIT_SECONDS
+from agents import HOME_SECONDS, READ, WAIT_SECONDS
 from server import POLL_SECONDS
 
 COMMANDS_ONLY_FOR_THE_LOGIN_SERVICE = {"serve"}
@@ -151,10 +151,8 @@ def code_numbers():
             "oldest Python": (r"Python (\d+\.\d+) or newer", f"{python[1]}.{python[2]}" if python else "?"),
             "port": (r"port instead of (\d+)", port),
             "hours a background command counts": (r"stops counting after (\d+) hours", WAIT_SECONDS // 3600),
-            "hours a coordinator's board stays": (r"board stays for (\d+) hours", LEAD_SECONDS // 3600),
             "megabytes of a log read per refresh": (r"reads (\d+) MB of a log per refresh", READ >> 20),
-            "seconds between refreshes": (r"refreshes every (\d+) seconds", POLL_SECONDS),
-            "hours the coordinator's panel says its board stays": (r"board stays for (\d+) hours", (re.search(r"board stays for (\d+) hours", pages) or [None, "?"])[1])}
+            "seconds between refreshes": (r"refreshes every (\d+) seconds", POLL_SECONDS)}
 
 
 # ---------- what the page receives ----------

@@ -1932,7 +1932,7 @@ def test_clones_of_one_repository_share_a_room():
         assert [agents.origin(d / ".git") for d in (first, plain)] == ["github.com/acme/pals", None]
 
 
-def test_a_coordinator_outlives_its_short_threads():
+def test_a_coordinator_has_a_desk_only_while_a_thread_is_in_a_room():
     with tempfile.TemporaryDirectory() as tmp:
         root = use_root(tmp)
         agents._rooms.clear()
@@ -1940,22 +1940,50 @@ def test_a_coordinator_outlives_its_short_threads():
         old_thread = [spawned("session_01Proj"), call("Edit", "e1", file_path=str(app / "board.py")), *(call("Read", f"r{i}", file_path=str(app / f"f{i}.py")) for i in range(6))]
         transcript(root, "-disk", "ended", old_thread)
         transcript(root, "-disk", "live", [spawned("session_01Proj"), text("checking")])
-        transcript(root, "-disk", "gone", [spawned("session_01Gone")])
-        transcript(root, "-disk", "nowhere", [spawned("session_01Nowhere"), text("named no project")])  # its desk would sit beside "Mine"
         transcript(root, "-disk", "mine", [user("hi")])
-        os.utime(root / "projects" / "-disk" / "gone.jsonl", (time.time() - agents.LEAD_SECONDS - 60,) * 2)
+        rooms_of = lambda s: {r["project"]: [(a["name"], a["team"]) for a in r["agents"]] for r in s["rooms"]}
         with mock.patch("os.path.ismount", lambda p: p == "/Volumes/Disk"):
             agents.listing = lambda: [{"sessionId": "mine", "cwd": "/Volumes/Disk", "name": "Mine", "status": "busy", "pid": 1}]
-            s = agents.snapshot()
-            rooms = {r["project"]: [(a["name"], a["team"]) for a in r["agents"]] for r in s["rooms"]}
-            assert rooms == {"No project": [("Mine", None)], "pals": [(agents.LEAD, [])]}, rooms
-            lead = s["rooms"][1]["agents"][0]
-            assert lead["id"] == "session_01Proj" and lead["since"] == (root / "projects" / "-disk" / "live.jsonl").stat().st_mtime, "its desk says when its last thread was here"
+            assert rooms_of(agents.snapshot()) == {"No project": [("Mine", None)]}, "a coordinator none of whose threads is listed has no desk"
             agents.listing = lambda: [{"sessionId": "live", "cwd": "/Volumes/Disk", "name": "Live", "status": "busy", "pid": 2}]
             s = agents.snapshot()
-            rooms = {r["project"]: [(a["name"], a["team"]) for a in r["agents"]] for r in s["rooms"]}
-            assert rooms == {"pals": [(agents.LEAD, ["live"]), ("Live", None)]}, ("a thread that names no project sits in its coordinator's room", rooms)
-        assert "board stays for 2 hours" in (Path(__file__).resolve().parents[1] / "web/studio.js").read_text() and agents.LEAD_SECONDS == 7200
+            assert rooms_of(s) == {"pals": [(agents.LEAD, ["live"]), ("Live", None)]}, "a thread that names no project sits in its coordinator's room"
+            assert s["rooms"][0]["agents"][0]["since"] is None
+            os.utime(root / "projects" / "-disk" / "live.jsonl", (time.time() - agents.HOME_SECONDS - 60,) * 2)
+            agents.listing = lambda: [{"sessionId": "live", "cwd": "/Volumes/Disk", "name": "Live", "status": "idle"}]
+            s = agents.snapshot()
+            assert [a["id"] for a in s["home"]] == ["live"] and rooms_of(s) == {}, "the board leaves with its last thread"
+
+
+def test_a_project_replaced_by_one_of_its_name_leaves_with_its_threads():
+    with tempfile.TemporaryDirectory() as tmp:
+        root = use_root(tmp)
+        agents._rooms.clear()
+        now = time.time()
+        rows = [("old1", "Site 002", "chan_01Old", -3600, True), ("old2", "Site 002", "chan_01Old", -4000, False), ("new1", "Site 002", "chan_01New", -60, False),
+                ("lib", "Library", "chan_01Lib", -5000, False), ("twinA1", "Twin", "chan_01TwinA", -300, False), ("twinB", "Twin", "chan_01TwinB", -200, False),
+                ("twinA2", "Twin", "chan_01TwinA", -100, False), ("blank1", "\u200b", "chan_01Blank1", -900, False), ("blank2", "\u200b\u200b", "chan_01Blank2", -30, False)]
+        for sid, name, chan, offset, _ in rows:
+            transcript(root, "-x-app", sid, [spawned("session_01S"), named(name, chan), text("on it")])
+            os.utime(root / "projects" / "-x-app" / f"{sid}.jsonl", (now + offset,) * 2)
+        listed = lambda skip: [{"sessionId": sid, "cwd": "/x/app", "name": sid, **({"status": "busy", "pid": 1} if busy else {"status": "idle"})}
+                               for sid, _, _, _, busy in rows if sid != skip]
+        desks = lambda s: {a["id"]: a["team"] for r in s["rooms"] for a in r["agents"] if a["team"] is not None}
+        shown = lambda s: {a["id"] for _, a in agents.people(s)}
+        agents.listing = lambda: listed("new1")
+        s = agents.snapshot()
+        assert desks(s)["chan_01Old"] == ["old1"] and "old2" in {a["id"] for a in s["home"]}, "before the name is taken again, the old project shows"
+        agents.listing = lambda: listed(None)
+        s = agents.snapshot()
+        assert "chan_01Old" not in desks(s) and not {"old1", "old2"} & shown(s), "the replaced project and its threads leave the rooms and home"
+        assert desks(s)["chan_01New"] == ["new1"] and [a["model"] for r in s["rooms"] for a in r["agents"] if a["team"] is not None].count("Site 002") == 1
+        assert {"chan_01TwinA", "chan_01TwinB", "chan_01Blank1", "chan_01Blank2"} <= desks(s).keys(), "projects in use at once keep their desks"
+        assert {"twinA1", "twinA2", "twinB", "blank1", "blank2", "new1"} <= shown(s) and "chan_01Lib" not in desks(s) and "lib" in {a["id"] for a in s["home"]}
+        before = (desks(s), shown(s))
+        for cache in (agents._leads, agents.lead_names, agents._rooms, agents._places):
+            cache.clear()
+        s = agents.snapshot()
+        assert (desks(s), shown(s)) == before, "a restart gives the same board"
 
 
 def seen(tmp, cwd, picks):
