@@ -1,5 +1,5 @@
 """Checks for the names of agents and rooms. Run with the others: python3 tests/test_agents.py"""
-import json, os, shutil, sys, tempfile, threading, time
+import json, os, random, re, shutil, sys, tempfile, threading, time
 from pathlib import Path
 from unittest import mock
 
@@ -112,7 +112,7 @@ HEADLINES = [
     ("Open docs.rs/KEY, bun.sh/KEY, a.pt/KEY or EXAMPLE.COM/KEY", "Open docs.rs, bun.sh, a.pt or EXAMPLE.COM"),
     ("Open docs.example.sh/KEY or app.example.rs/KEY now", "Open docs.example.sh or app.example.rs now"),
     ("Log in at user:p/ss@example.com/KEY or u:p?s#s@a.co/KEY", "Log in at example.com or a.co"),
-    ("Open a.co/login@SECRET.io/x or (u:a/b@example.com/KEY) now", "Open a.co or (example.com) now"),
+    ("Open a.co/login@corp.io/x or (u:a/b@example.com/KEY) now", "Open a.co or (example.com) now"),
     ("Open me:pw@a.co/?n=x@corp.io/y or ab/cd@example.com/KEY", "Open a.co or ab/cd@example.com"),
     ("Open .example.com/KEY, ...a.co/KEY or @example.com/KEY", "Open .example.com, ...a.co or example.com"),
     ("请看（me@example.com/KEY）然后 a.co/KEY，u@c.example/KEY", "请看（example.com）然后 a.co，c.example"),
@@ -121,7 +121,11 @@ HEADLINES = [
     ("Open socket.io/KEY or a.vercel.app/KEY", "Open socket.io or a.vercel.app"),
     ("Open Shop.app/x or com.example.app/.Main now", "Open Shop.app or com.example.app now"),
     ("Ask Mr.Smith/Jones and src/.env.example/x now", "Ask Mr.Smith and src/.env.example now"),
-    ("Open a.co/x（SECRET）@c.example/KEY now", "Open a.co（SECRET）c.example now"),
+    ("Open a.co/x（note）@c.example/KEY now", "Open a.co（note）c.example now"),
+    ("Set URL=https://a.co/login@corp.io/x or 请看https://b.co/@john.doe/post now", "Set URL=a.co or 请看b.co now"),
+    ("Open url:www.a.co/login@corp.io/x and log:/Users/me/x@corp.io/file now", "Open url:a.co and log:file now"),
+    ('Fix foo.bar/"/Users/me/Client one/c" or x:"/Users/me@b.co/a one/c" now', 'Fix foo.bar" or x:"c" now'),
+    ("Open localhost:3000/login@corp.io/x or example.com:8443/login@corp.io/x now", "Open localhost or example.com now"),
     ("Copy sites/example.com/a.php or ./example.com/a.php", "Copy sites/example.com/a.php or ./example.com/a.php"),
     ("Clone git@example.com:team/app.git from example.com", "Clone git@example.com:team/app.git from example.com"),
     ("Open https:///x/KEY now", "Open link now"),
@@ -353,18 +357,30 @@ def test_addresses_are_cleaned_in_linear_time():
     n = 100_000
     for bomb in (("a.é" * n)[:n], ("a.e\u0301" * n)[:n], "!" * 200 + "@" + "a." * (n // 2), ("!a@" * n)[:n], ("a." * n)[:n] + "/", "a.co:" + "1" * n, ("a:@" * n)[:n]):
         with within(1):
-            agents.LOCATIONS.sub(agents._location, bomb)
+            agents._shorten(bomb)
+
+
+def test_bare_addresses_show_no_word_the_first_step_hides():
+    def words(said):
+        return set(re.findall(r"[^\W_]+", said))
+    assert agents.LOCATIONS.sub(agents._location, "See example.com/KEY") == "See example.com/KEY", "the first step leaves bare addresses alone"
+    shapes = ["Set HOOK=https://a.co/x1@x2.abc/x now", "Link:https://a.co/@john.doe/x", "localhost#/Users/me/（two/Users/me/"]
+    pieces = ("a.co", "b.io", "/", "@", ":", "x", '"', "https://", "www.", "80", "/u/v", " ", "localhost")
+    rng = random.Random(26)
+    shapes += ["".join(rng.choice(pieces) for _ in range(rng.randint(2, 10))) for _ in range(20_000)]
+    with within(1):
+        for said in [said for said, _ in HEADLINES] + shapes:
+            assert words(agents._shorten(said)) <= words(agents.LOCATIONS.sub(agents._location, said)), said
 
 
 def test_bare_addresses_past_their_bounds_stay_whole():
-    def clean(said):
-        return agents.LOCATIONS.sub(agents._location, said)
+    clean = agents._shorten
     glued, parts = "请看" + "a" * 54 + "example.com/KEY", "a." * 29 + "example/KEY"
     user, password = "Use " + "p" * 200 + "@example.com/KEY", "Use u:" + "p" * 200 + "@example.com/KEY"
     assert clean(glued) == glued[:-4] and clean(parts) == parts[:-4] and clean(user) == clean(password) == "Use example.com"
     for longer in ("请看a" + glued[2:], "a." + parts):
         assert clean(longer) == longer, longer
-    for longer in ("Use p" + user[4:], "Use u:p" + password[6:]):  # the user name or password shows, the key does not
+    for longer in ("Use p" + user[4:], "Use u:p" + password[6:]):
         assert clean(longer) == longer[:-4], longer
 
 
