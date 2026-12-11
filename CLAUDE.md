@@ -10,10 +10,9 @@ Shows Claude Code agents as a pixel studio on any screen on the local network. W
 - [demo.py](demo.py): the made-up studio. It returns the same shape as `agents.py`; a test checks that.
 - [qr.py](qr.py): the QR code for the link.
 - `web/`: the page. `studio.css` holds the color and size tokens, `studio.js` layout, movement and refresh, `art.js` all pixel art and canvas colors, `scan.html` the page that opens after installing.
-- [install.sh](install.sh): install and update. `.gitattributes` keeps `docs/`, `tests/`, `_tools/`, `.github/` and `.claude/` out of the download.
+- [install.sh](install.sh): install and update. `.gitattributes` keeps `docs/`, `tests/`, `_tools/` and `.github/` out of the download.
 - `tests/`: `test_agents.py` runs every check, including those of `test_names.py` and `test_readme.py`, which fails when the README or its pictures fall behind the code. No packages.
 - `_tools/`: `pictures.py` makes every picture in `docs/` and records what they were made from in `docs/pictures.json`; `stamp.py` computes that record. Never edit those by hand.
-- [.claude/delivery.json](.claude/delivery.json): settings for the delivery workflow: the check command, the merge command, and the files whose change André approves. The rest of `.claude/` stays out of git.
 
 ## Run and check
 
@@ -35,3 +34,5 @@ Shows Claude Code agents as a pixel studio on any screen on the local network. W
 ## Status
 
 Open work lives in [GitHub issues](https://github.com/andretmarques/pixel-agent-pals/issues).
+
+Next: [the open issue labelled `next`](https://github.com/andretmarques/pixel-agent-pals/issues?q=is%3Aissue%20state%3Aopen%20label%3Anext). Exactly one open issue carries that label at a time, and the pull request that closes it moves the label to the issue that comes after it.
