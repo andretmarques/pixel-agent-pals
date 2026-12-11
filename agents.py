@@ -400,6 +400,48 @@ def _title(value):
     return title if any(c.isalnum() for c in title) else None
 
 
+# Programs that only look at files, move them, print, install or steer the shell: a check's name after one of them is only mentioned.
+LOOKERS = set("""grep egrep fgrep rg ag ack find fd ls tree cat bat head tail less more sed awk cut sort uniq wc diff cmp stat file du df echo printf cd pushd mkdir rmdir rm cp mv ln touch chmod
+    chown tar zip unzip curl wget git gh which type command hash man open code vim nano test [ [[ for case select function export source . alias set unset read return exit kill pkill pgrep ps sleep
+    wait date basename dirname realpath pwd pip pip3 brew apt apt-get""".split())
+INSTALLS = {"install", "i", "add", "remove", "uninstall"}
+BEFORE = re.compile(r"\w+=.*|-.*|[\d.]+[smhd]?|[!{]|if|then|else|elif|while|until|do|time|env|sudo|nice|nohup|exec|timeout|caffeinate|xargs|rtk")  # words that may stand before the program
+WRITTEN = re.compile(r"(?<!<)<<(?!<)-?\s*(['\"]?)([A-Za-z_]\w*)\1")  # <<EOF: the lines up to EOF are text
+QUOTES = re.compile(r"""'[^']*'|"(?:[^"\\]|\\.)*"|\\.|(?<!\S)#[^\n]*""", re.S)
+SHELL_C = re.compile(r"\b(?:ba|da|z)?sh\s+-\w*c\s*$")
+
+
+def _runs_check(command):
+    """Whether a shell command runs a test, build or linter, and doesn't only mention one."""
+    if not CHECKS.search(command):
+        return False
+    lines, end = [], None
+    for line in command.split("\n"):
+        if end is None:
+            lines.append(line)
+            end = (WRITTEN.search(line) or [None] * 3)[2]
+        elif line.strip() == end:
+            end = None
+    command = "\n".join(lines)
+
+    def plain(m):
+        """A quoted text as one word, unless it is a command itself."""
+        inner = m[0][1:-1]
+        if m[0][0] in "\\#":
+            return " " if m[0] == "\\\n" or m[0][0] == "#" else "_"
+        if SHELL_C.search(command, max(0, m.start() - 20), m.start()):
+            return f"\n{inner}\n"
+        if m[0][0] == '"' and "$(" in inner:
+            return "_" + inner[inner.index("$("):]
+        return "_" if re.search(r"[\s;&|()`]", inner) else inner
+    for part in re.split(r"[;&|(\n`]", QUOTES.sub(plain, command)):
+        words = re.sub(r"[<>]+\s*\S*", " ", part).replace(")", " ").split()
+        words = list(itertools.dropwhile(BEFORE.fullmatch, words))
+        if words and words[0].rsplit("/", 1)[-1] not in LOOKERS and not INSTALLS.intersection(words[1:4]) and CHECKS.search(" ".join(words)):
+            return True
+    return False
+
+
 def _note(state, rec):
     """Adds what one record says about background commands and checks."""
     result = rec.get("toolUseResult")
@@ -428,7 +470,7 @@ def _note(state, rec):
         inp = use["input"] if isinstance(use.get("input"), dict) else {}
         if use.get("name") in STOPS:
             state.finished.update(v for k, v in inp.items() if k in ("task_id", "shell_id", "bash_id") and isinstance(v, str))
-        if use.get("name") == "Bash" and isinstance(use.get("id"), str) and isinstance(inp.get("command"), str) and CHECKS.search(inp["command"]):
+        if use.get("name") == "Bash" and isinstance(use.get("id"), str) and isinstance(inp.get("command"), str) and _runs_check(inp["command"]):
             state.calls += 1
             state.waiting[use["id"]] = state.calls
             if len(state.waiting) > WAITING:
