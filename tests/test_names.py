@@ -195,7 +195,7 @@ def test_a_log_is_read_once_unless_a_title_may_still_come():
             opened.clear()
             assert name() == "Titled"
             assert b"".join(grown) == (json.dumps({"type": "ai-title", "aiTitle": "Titled"}) + "\n").encode(), "grown: only the new line is read"
-            looked = [who for p, who in opened if p == log and who in ("made_up_name", "first_request")]
+            looked = [who for p, who in opened if p == log and who == "first_request"]
             assert looked == [], "grown: the title comes from the new line, not from the log's start"
             opened.clear(), grown.clear()
             assert name() == "Titled" and log not in [p for p, _ in opened] and grown == []
@@ -213,6 +213,7 @@ def test_a_late_title_keeps_the_rules_of_an_early_one():
             (title("custom-title", "Mine"), "Mine"),
             (title("ai-title", "Theirs"), "Mine"),  # an AI title does not replace a custom one
             (title("custom-title", "​‮\x07"), "Mine"),  # nothing to read: the earlier one stays
+            (title("custom-title", "-" * 70 + " words past the cut"), "Mine"),  # nothing to read in the part that is shown
             (title("custom-title", 5), "Mine"),  # not text: the earlier one stays
             (title("custom-title", "See https://user:KEY@host.example/r?token=x"), "See host.example"),
             (title("custom-title", "Open /x/projects/beta now"), "Open beta now"),
@@ -243,6 +244,8 @@ def test_a_title_goes_when_the_log_is_rewritten_shorter():
         log = root / "projects" / "-x-app" / "shrink.jsonl"
         log.write_text(compact(user("Other words.")) + "\n")
         assert agents.snapshot()["rooms"][0]["agents"][0]["name"] == "Other words.", "the old title and the old request are gone"
+        log.write_text(compact(user("New.")) + "\n")
+        assert agents.snapshot()["rooms"][0]["agents"][0]["name"] == "New.", "a request that was found goes too"
 
 
 def test_an_idle_session_keeps_its_title_and_is_not_read_again():

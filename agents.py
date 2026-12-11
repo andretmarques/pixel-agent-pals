@@ -377,16 +377,16 @@ class _Followed:
 
 
 _followed = {}  # log -> _Followed
-FOLLOW = re.compile(b"|".join(re.escape(n) for n in (b"backgroundTaskId", b"<task-id>", b'"Bash"', b'"customTitle"', b'"aiTitle"', *(f'"{n}"'.encode() for n in STOPS))))
+TITLES = {"custom-title": "customTitle", "ai-title": "aiTitle"}  # kind of record -> its key; the custom title is shown first
+FOLLOW = re.compile(b"|".join(re.escape(n) for n in (b"backgroundTaskId", b"<task-id>", b'"Bash"', *(f'"{n}"'.encode() for n in (*TITLES.values(), *STOPS)))))
 RESULT_ID = re.compile(rb'"tool_use_id"\s*:\s*"([^"\\]*)"')
 WAITING = 50  # checks without a result kept per log, the newest ones: some never get one
-TITLES = {"custom-title": "customTitle", "ai-title": "aiTitle"}  # kind of record -> its key; the custom title is shown first
 
 
 def _title(value):
     """A title as the page shows it, cleaned as a request is, or None when it has nothing to read in it."""
-    title = LOCATIONS.sub(_location, INVISIBLE.sub("", value[:PREFIX]))
-    return _fit(title) if any(c.isalnum() for c in title) else None
+    title = _fit(LOCATIONS.sub(_location, INVISIBLE.sub("", value[:PREFIX])))
+    return title if any(c.isalnum() for c in title) else None
 
 
 def _note(state, rec):
