@@ -1115,10 +1115,12 @@ def snapshot():
     if PROJECTS.exists():
         os.listdir(PROJECTS)  # raises when the system blocks this folder; a search would only find nothing
     sessions = session_info()
-    rooms, home, leads = {}, [], recent_leads(now)
+    rooms, home, leads, half = {}, [], recent_leads(now), set()
     for agent in listing():
         log = transcript(agent["sessionId"])  # one search of the projects folder serves both
         seen = _cached(log)
+        if not seen["whole"]:
+            half.add(log)
         a = describe(agent, now, sessions, log, seen)
         where = room(a["id"], agent["cwd"], seen["projects"], a["lead"])
         if where in UNPLACED and leads.get(a["lead"], {}).get("room"):  # a thread that names no project works for its coordinator's
@@ -1131,7 +1133,7 @@ def snapshot():
             rooms.setdefault(where, []).append(a)
     for sid in [k for k, v in _rooms.items() if v[1] < now - KEEP_SECONDS]:  # not on one missed listing: the agent may be back
         del _rooms[sid]
-    for log in [p for p in list(_followed) if now - modified(p) > KEEP_SECONDS]:  # no change for a day: it is read again if it comes back
+    for log in [p for p in list(_followed) if p not in half and now - modified(p) > KEEP_SECONDS]:  # no change for a day: it is read again if it comes back. One read halfway goes on
         _followed.pop(log, None)
     with_leads(rooms, leads)
     return {"now": now, "today": None, "tokens": None, "plan": plan(now), "home": sorted(home, key=lambda a: a["name"].lower()),
@@ -1144,9 +1146,10 @@ def detail(session_id):
     agent = next((a for a in listing() if a.get("sessionId") == session_id), None)
     if agent is None:
         return None
-    turns = _cached(transcript(session_id))["turns"]
+    log = transcript(session_id)
+    seen = _cached(log)  # once: each read of a long log moves on in it
     steps, message = [], None
-    for turn in reversed(turns):
+    for turn in reversed(seen["turns"]):
         if turn.get("type") != "assistant":
             continue
         for item in reversed(_items(turn)):
@@ -1154,4 +1157,4 @@ def detail(session_id):
                 steps.append(describe_tool(item))
             elif item.get("type") == "text" and message is None and isinstance(item.get("text"), str):
                 message = item["text"][:600]
-    return {**describe(agent, now, session_info()), "steps": steps, "message": message}
+    return {**describe(agent, now, session_info(), log, seen), "steps": steps, "message": message}

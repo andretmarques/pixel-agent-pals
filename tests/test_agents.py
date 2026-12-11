@@ -939,20 +939,26 @@ def test_a_large_log_is_read_over_several_refreshes():
         transcript(root, "-x-app", "long", [launch("t1", now - 60), call("Bash", "b1", command="pytest"), failed, title, *[text("x" * 300) for _ in range(60)]])
         log = root / "projects" / "-x-app" / "long.jsonl"
         size, at, seen = log.stat().st_size, [0], []
+        os.utime(log, (now - 2 * agents.KEEP_SECONDS,) * 2)  # also when nobody has changed it for a day
         (root / "sessions" / "1.json").write_text(json.dumps({"sessionId": "long", "nameSource": "derived"}))
         agents.listing = lambda: [{"sessionId": "long", "cwd": str(tmp), "name": "x", "status": "idle", "pid": 1}]
+        shown = lambda: next(a for s in [agents.snapshot()] for a in s["home"] + [a for r in s["rooms"] for a in r["agents"]])
         while at[-1] < size:
-            a = agents.snapshot()["rooms"][0]["agents"][0]
-            at.append(agents._followed[log].offset)
+            a = shown()
+            at.append(agents._followed[log].offset if log in agents._followed else size)  # forgotten once it is read
             seen.append((a["state"], a["trouble"], a["name"]))
             assert 0 < at[-1] - at[-2] <= 4000, at
-        a = agents.snapshot()["rooms"][0]["agents"][0]
+            if len(at) == 3:  # its panel opens, which reads on once
+                agents.detail("long")
+                assert 0 < agents._followed[log].offset - at[-1] <= 4000, "the panel reads a piece of the log, not two"
+                at.append(agents._followed[log].offset)
+        a = shown()
         seen.append((a["state"], a["trouble"], a["name"]))
         assert min(b - a for a, b in zip(at, at[1:-1])) >= 3000, "every read but the last uses the whole limit"
         assert len(at) > 5 and set(seen[:-2]) == {("Idle", False, "Tidy the shop")}, seen  # both were in the first read, but a later line could end or fix them
         assert seen[-1] == ("Waiting", True, "Tidy the shop"), "read to its end, though the log did not change"
         with mock.patch.object(agents, "follow", side_effect=AssertionError("read again")):
-            assert agents.snapshot()["rooms"][0]["agents"][0]["trouble"], "then the digest is kept"
+            assert shown()["trouble"], "then the digest is kept"
 
 
 def test_only_the_newest_unanswered_checks_wait_for_a_result():
