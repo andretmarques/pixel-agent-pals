@@ -45,7 +45,7 @@ function el(tag, className, ...children) {
 }
 function effortMark(effort) {
   if (!EFFORTS[effort]) return '';
-  const level = Object.keys(EFFORTS).indexOf(effort), mark = el('span', 'effort');
+  const level = Object.keys(EFFORTS).indexOf(effort), mark = el('span', 'effort brief');
   mark.innerHTML = `<svg viewBox="0 0 14 10" shape-rendering="crispEdges" aria-hidden="true">${[0, 1, 2, 3, 4].map((i) => `<path class="${i <= level ? 'on' : 'off'}" d="M${i * 3} ${8 - 2 * i}h2v${2 + 2 * i}h-2z"/>`).join('')}</svg>`;
   mark.append(EFFORTS[effort], el('span', 'hidden', ' effort'));
   return mark;
@@ -54,15 +54,16 @@ function modelMark({ model }) {
   const [name, ...version] = model.split(' ');
   return el('span', '', name, el('span', 'version', ` ${version.join(' ')}`));
 }
-const minutes = (m) => m < 60 ? `${m} min` : m < 1440 ? `${Math.floor(m / 60)}h ${m % 60}m` : `${Math.floor(m / 1440)}d ${Math.floor((m % 1440) / 60)}h`;
+const JUST_NOW = 'just\u00a0now';   // the space never breaks, so a narrow plate shows a time whole or not at all
+const minutes = (m) => m < 60 ? `${m}\u00a0min` : m < 1440 ? `${Math.floor(m / 60)}h ${m % 60}m` : `${Math.floor(m / 1440)}d ${Math.floor((m % 1440) / 60)}h`;
 const worked = (seconds) => seconds < 60 ? '<1 min' : seconds < 3600 ? minutes(Math.floor(seconds / 60)) : `${Math.floor(seconds / 3600)}h ${Math.floor(seconds / 60) % 60}m`;  // never days: a day's work is hours
 function ago(since) {
   if (!since) return '';
   const m = Math.max(0, Math.floor((Date.now() / 1000 + clockSkew - since) / 60));
-  return m < 1 ? 'just now' : minutes(m);
+  return m < 1 ? JUST_NOW : minutes(m);
 }
 const shownState = (a) => (a.done ? 'Done' : a.state);   // an idle agent whose last word was a result
-const stateLine = (a) => el('span', 'state', `${shownState(a)} ${ago(a.since)}`.trim());
+const stateLine = (a) => el('span', 'state brief', `${shownState(a).replace(' ', '\u00a0')} ${ago(a.since)}`.trim());
 function stepsMark(progress) {
   if (!progress) return '';
   const [done, total] = progress, mark = el('span', 'steps');
@@ -361,8 +362,8 @@ function plateFor(a) {
   if (!nodes.has(a.id)) { const b = el('button', 'plate'); b.type = 'button'; b.dataset.open = a.id; nodes.set(a.id, b); }
   const node = nodes.get(a.id);
   node.className = `plate ${stateClass(a)}`;
-  if (a.team) node.replaceChildren(el('span', 'name', a.name), el('span', 'line', el('span', 'to cut', a.model)), el('span', 'line', el('span', 'state', a.team.length ? a.state : 'Last here'), el('span', '', a.team.length ? plural(a.team.length, 'thread') : lastHere(a))));
-  else node.replaceChildren(el('span', 'name', a.name), el('span', 'line', modelMark(a), effortMark(a.effort)), el('span', 'line', stateLine(a), stepsMark(a.progress)));
+  if (a.team) node.replaceChildren(el('span', 'name', a.name), el('span', 'line', el('span', 'to cut', a.model)), a.team.length ? el('span', 'line brief', el('span', 'state', a.state), el('span', '', plural(a.team.length, 'thread'))) : el('span', 'line', el('span', 'state', 'Last here'), el('span', 'brief', lastHere(a))));
+  else node.replaceChildren(el('span', 'name', a.name), el('span', 'line', modelMark(a), effortMark(a.effort)), el('span', 'line brief', stateLine(a), stepsMark(a.progress)));
   return node;
 }
 
@@ -766,7 +767,7 @@ function pick(a, sub) {
 }
 
 /** How many threads a coordinator has here, or when its last one was. */
-const lastHere = (a) => ago(a.since) === 'just now' ? 'just now' : `${ago(a.since)} ago`;
+const lastHere = (a) => ago(a.since) === JUST_NOW ? JUST_NOW : `${ago(a.since)} ago`;
 
 /** A Claude project's coordinator: where it runs, and the threads it started on this computer. */
 function fillLead(a, note) {
