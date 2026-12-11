@@ -2,7 +2,7 @@
 
 Every test uses a temporary folder, so the real ~/.claude and the real key are never read, and no service is installed.
 """
-import contextlib, http.client, json, mmap, os, plistlib, signal, subprocess, sys, tempfile, threading, time
+import contextlib, http.client, json, mmap, os, plistlib, re, signal, subprocess, sys, tempfile, threading, time
 from pathlib import Path
 from unittest import mock
 
@@ -54,10 +54,23 @@ def snap(*rows, now=NOON):
     return {"now": now, "rooms": [{"project": p, "agents": v} for p, v in rooms.items()], "home": [], "today": None}
 
 
+def slowdown():
+    """How many times longer this machine takes than the one the limits were set on, for plain text work that never calls agents,
+    so a slower agents.py cannot raise it."""
+    text, best = "x y\n" * 50_000, float("inf")
+    for _ in range(3):  # the fastest of three runs, since noise only lengthens a run
+        start = time.process_time()
+        re.sub(r"\s+", " ", text).split("\n")
+        best = min(best, time.process_time() - start)
+    return best * 250  # 250 runs took 1 s of processor time on an Apple M6 with Python 3.9.6 and 3.15.2, at commit 7b45377
+
+
 @contextlib.contextmanager
 def within(seconds):
     """Fails once the block has used this much of the process's own processor time, so other programs cannot fail it and runaway
-    work is stopped. Blocks do not nest."""
+    work is stopped. A machine slower than the one the limits were set on gets that much longer, and no machine gets less.
+    Blocks do not nest."""
+    seconds *= max(1, slowdown())
     def stop(*_):
         raise SystemExit(f"still busy after {seconds} s of processor time")  # no `except Exception` in the code under test can hide it
     before = signal.signal(signal.SIGPROF, stop)
