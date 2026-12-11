@@ -10,9 +10,11 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import agents, demo, pals, qr
 import server as board
 
-if __name__ == "__main__":  # a time zone where it is two seconds past midnight, so a test that needs an older day fails on every run
+if __name__ == "__main__":  # a time zone where it is two seconds past midnight, so a test that needs an older day fails at any hour
     os.environ["TZ"] = time.strftime("XXX%H:%M:%S", time.gmtime(time.time() - 2))
     time.tzset()
+    assert time.localtime()[3:5] == (0, 0), "the time zone took effect"
+    # shortcut: such a test is caught if it starts in the first minute, and the whole suite takes 8 to 40 seconds; a slower suite needs a faked clock
 
 LISTING = agents.listing  # other tests replace it
 
