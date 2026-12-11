@@ -10,6 +10,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import agents, demo, pals, qr
 import server as board
 
+if __name__ == "__main__":  # a time zone where it is two seconds past midnight, so a test that needs an older day fails on every run
+    os.environ["TZ"] = time.strftime("XXX%H:%M:%S", time.gmtime(time.time() - 2))
+    time.tzset()
+
 LISTING = agents.listing  # other tests replace it
 
 
