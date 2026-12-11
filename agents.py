@@ -350,7 +350,7 @@ def recent_projects(path):
     return found
 
 
-EMPTY = {"turns": [], "plan": [], "model": None, "effort": None, "projects": [], "tasks": [], "pulls": [], "trouble": False}
+EMPTY = {"turns": [], "plan": [], "model": None, "effort": None, "projects": [], "tasks": [], "pulls": [], "trouble": False, "title": None}
 STOPS = {"TaskStop", "KillShell", "KillBash"}
 TASK_ID = re.compile(r"<task-id>\s*([\w-]{1,80})\s*</task-id>")
 
@@ -373,12 +373,20 @@ class _Followed:
         self.offset = self.calls = 0  # bytes read, and calls of a check
         self.launched, self.finished = {}, set()  # task id -> launch time, and task ids
         self.waiting, self.newest = {}, (0, False)  # check id -> number of its call, and (number, failed) of the newest check that has a result
+        self.titles = {}  # kind of title record -> its newest readable title
 
 
 _followed = {}  # log -> _Followed
-FOLLOW = re.compile(b"|".join(re.escape(n) for n in (b"backgroundTaskId", b"<task-id>", b'"Bash"', *(f'"{n}"'.encode() for n in STOPS))))
+FOLLOW = re.compile(b"|".join(re.escape(n) for n in (b"backgroundTaskId", b"<task-id>", b'"Bash"', b'"customTitle"', b'"aiTitle"', *(f'"{n}"'.encode() for n in STOPS))))
 RESULT_ID = re.compile(rb'"tool_use_id"\s*:\s*"([^"\\]*)"')
 WAITING = 50  # checks without a result kept per log, the newest ones: some never get one
+TITLES = {"custom-title": "customTitle", "ai-title": "aiTitle"}  # kind of record -> its key; the custom title is shown first
+
+
+def _title(value):
+    """A title as the page shows it, cleaned as a request is, or None when it has nothing to read in it."""
+    title = LOCATIONS.sub(_location, INVISIBLE.sub("", value[:PREFIX]))
+    return _fit(title) if any(c.isalnum() for c in title) else None
 
 
 def _note(state, rec):
@@ -387,6 +395,10 @@ def _note(state, rec):
     if isinstance(result, dict) and isinstance(result.get("backgroundTaskId"), str):
         state.launched.setdefault(result["backgroundTaskId"], _when(rec))
     kind, notices = rec.get("type"), []
+    if isinstance(kind, str) and kind in TITLES and isinstance(rec.get(TITLES[kind]), str):
+        title = _title(rec[TITLES[kind]])
+        if title:  # nothing to read in it: the earlier title stays
+            state.titles[kind] = title
     if kind == "user":  # a notice the agent quotes in its own reply does not finish a command
         for i in _items(rec):
             tool = i.get("tool_use_id")
@@ -413,9 +425,9 @@ def _note(state, rec):
 
 
 def follow(path):
-    """What a log says about its background commands and checks: the launch times of the commands still running, oldest first, and
-    whether the newest check that has a result failed. Only what is new is read. What was read
-    is kept until the log is rewritten or has not changed for a day."""
+    """What a log says about its background commands, checks and title: the launch times of the commands still running, oldest first,
+    whether the newest check that has a result failed, and the title to show: the newest custom title, else the newest AI title,
+    None when there is none. Only what is new is read. What was read is kept until the log is rewritten or has not changed for a day."""
     try:
         path.stat()  # a log that is gone gets no state
         state = _followed.setdefault(path, _Followed())
@@ -432,9 +444,9 @@ def follow(path):
                         continue  # a line cut by a piece, or text quoted inside another record
                     if isinstance(rec, dict) and not rec.get("isSidechain"):
                         _note(state, rec)
-            return sorted(t for k, t in state.launched.items() if k not in state.finished and t), state.newest[1]
+            return sorted(t for k, t in state.launched.items() if k not in state.finished and t), state.newest[1], next((state.titles[k] for k in TITLES if k in state.titles), None)
     except OSError:
-        return [], False
+        return [], False, None
 
 
 def digest(path, helper=False):
@@ -448,9 +460,9 @@ def digest(path, helper=False):
     plan = [r for r in _scan(path, [b"update_plan", b"TodoWrite"]) if any(u.get("name") in PLAN_TOOLS for u in _uses(r))]
     model, effort = next(((_message(r)["model"], r.get("effort")) for r in _scan(path, [b'"type":"assistant"'])
                           if r.get("type") == "assistant" and _message(r).get("model") not in (None, SYNTHETIC)), (None, None))
-    launches, failed = ([], False) if helper else follow(path)
+    launches, failed, title = ([], False, None) if helper else follow(path)
     return {"turns": turns[::-1], "plan": plan[::-1], "model": model, "effort": effort, "projects": [] if helper else recent_projects(path),  # only a main agent has a room
-            "tasks": launches, "pulls": [] if helper else pull_requests(path), "trouble": failed}
+            "tasks": launches, "pulls": [] if helper else pull_requests(path), "trouble": failed, "title": title}
 
 
 def finished(turns):
@@ -631,34 +643,20 @@ def _headline(said):
 _names = {}  # path -> (size when read, name, final)
 
 
-def made_up_name(path):
-    """The name of a session Claude Code named after its folder: the newest title in its log (a custom one first), else the
-    first request. Only the first 1,000,000 bytes are read, again only when the log grew and the name may still change."""
+def first_request(path):
+    """The first request of a session, the name for one Claude Code did not give. Only the first 1,000,000 bytes are read. A found
+    request stays until the log gets smaller; without one, the log is looked at again when it grows, unless 1,000,000 bytes were read."""
     try:
         size = path.stat().st_size
         kept = _names.get(path)
-        if kept and (kept[2] or kept[0] == size):
+        if kept and (kept[0] == size or kept[2] and size >= kept[0]):
             return kept[1]
         with open(path, "rb") as f:
             lines = f.read(1_000_000).split(b"\n")
     except OSError:
         return None
-    titles = {}
-    for line in reversed(lines):
-        for kind, key in (("ai-title", "aiTitle"), ("custom-title", "customTitle")):
-            if kind not in titles and f'"{kind}"'.encode() in line:
-                try:
-                    rec = json.loads(line)
-                except ValueError:
-                    continue
-                if isinstance(rec, dict) and rec.get("type") == kind and isinstance(rec.get(key), str):
-                    title = LOCATIONS.sub(_location, INVISIBLE.sub("", rec[key][:PREFIX]))
-                    if any(c.isalnum() for c in title):
-                        titles[kind] = _fit(title)
-        if "custom-title" in titles:
-            break
-    name = titles.get("custom-title") or titles.get("ai-title") or _first_request(lines)
-    _names[path] = (size, name, size >= 1_000_000)
+    name = _first_request(lines)
+    _names[path] = (size, name, name is not None or size >= 1_000_000)
     return name
 
 
@@ -847,7 +845,7 @@ def describe(agent, now, sessions, log=None):
     points = progress(seen["plan"])
     name = agent.get("name")
     if info.get("nameSource") == "derived":
-        name = log and made_up_name(log)
+        name = seen["title"] or (log and first_request(log))
     return {"id": sid, "name": name or "Unnamed agent", "family": family(seen["model"]),
             "model": model_name(seen["model"]), "effort": seen["effort"], "state": state,
             "activity": doing, "done": state == "Idle" and finished(seen["turns"]), "context": context(seen["turns"]),

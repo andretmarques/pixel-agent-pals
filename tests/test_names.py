@@ -1,5 +1,5 @@
 """Checks for the names of agents and rooms. Run with the others: python3 tests/test_agents.py"""
-import json, os, shutil, tempfile, threading, time
+import json, os, shutil, sys, tempfile, threading, time
 from pathlib import Path
 from unittest import mock
 
@@ -152,36 +152,117 @@ def test_a_title_in_the_log_names_a_derived_agent():
             f.write(json.dumps(title("custom-title", "Renamed again")) + "\n" + json.dumps(title("ai-title", "Ignored")) + "\n")
         assert agents.snapshot()["rooms"][0]["agents"][0]["name"] == "Renamed again", "every later title counts"
         beyond = [ask, {"type": "progress", "pad": "x" * 1_100_000}, title("ai-title", "Too late")]
-        assert first_name(tmp, beyond, sid="far") == "Please add a dark mode to the page.", "only the first 1,000,000 bytes are read"
+        assert first_name(tmp, beyond, sid="far") == "Too late", "a title past 1,000,000 bytes counts"
+        with (root / "projects" / "-x-app" / "far.jsonl").open("a") as f:
+            f.write(json.dumps(title("custom-title", "Newest")) + "\n")
+        assert agents.detail("far")["name"] == "Newest", "the details panel shows the newest title too"
+
+
+def late(log, *records):
+    with log.open("a") as f:
+        for record in records:
+            f.write(json.dumps(record) + "\n")
 
 
 def test_a_log_is_read_once_unless_a_title_may_still_come():
-    reads = []
+    opened, grown = [], []
+    real_pieces = agents._pieces
+
+    def spy(path, *a, **k):  # which function opened the log: a name lookup must not
+        opened.append((Path(path), sys._getframe(1).f_code.co_name))
+        return open(path, *a, **k)
+
+    def counted(path, state, *a):  # the bytes that the title read takes from the log
+        for piece in real_pieces(path, state, *a):
+            grown.append(piece)
+            yield piece
+    ask = user("Please add a dark mode to the page.")
+    with tempfile.TemporaryDirectory() as tmp:
+        root = use_root(tmp)
+        transcript(root, "-x-app", "grow", [ask])
+        (root / "sessions" / "grow.json").write_text(json.dumps({"sessionId": "grow", "nameSource": "derived"}))
+        agents.listing = lambda: [{"sessionId": "grow", "cwd": "/x/app", "name": "app-0b", "status": "busy"}]
+        log = root / "projects" / "-x-app" / "grow.jsonl"
+
+        def name():
+            return agents.snapshot()["rooms"][0]["agents"][0]["name"]
+        with mock.patch.object(agents, "open", spy, create=True), mock.patch.object(agents, "_pieces", counted):
+            assert name() == "Please add a dark mode to the page."
+            opened.clear(), grown.clear()
+            assert name() == "Please add a dark mode to the page."
+            assert log not in [p for p, _ in opened] and grown == [], "unchanged: the name is not looked for again"
+            late(log, {"type": "ai-title", "aiTitle": "Titled"})
+            opened.clear()
+            assert name() == "Titled"
+            assert b"".join(grown) == (json.dumps({"type": "ai-title", "aiTitle": "Titled"}) + "\n").encode(), "grown: only the new line is read"
+            looked = [who for p, who in opened if p == log and who in ("made_up_name", "first_request")]
+            assert looked == [], "grown: the title comes from the new line, not from the log's start"
+            opened.clear(), grown.clear()
+            assert name() == "Titled" and log not in [p for p, _ in opened] and grown == []
+
+
+def test_a_late_title_keeps_the_rules_of_an_early_one():
+    def title(kind, value):
+        return {"type": kind, ("aiTitle" if kind == "ai-title" else "customTitle"): value}
+    with tempfile.TemporaryDirectory() as tmp:
+        root = use_root(tmp)
+        first_name(tmp, [user("Please add a dark mode to the page.")], sid="late")
+        log = root / "projects" / "-x-app" / "late.jsonl"
+        steps = [
+            (title("ai-title", "Dark mode"), "Dark mode"),  # a later title replaces the request
+            (title("custom-title", "Mine"), "Mine"),
+            (title("ai-title", "Theirs"), "Mine"),  # an AI title does not replace a custom one
+            (title("custom-title", "​‮\x07"), "Mine"),  # nothing to read: the earlier one stays
+            (title("custom-title", 5), "Mine"),  # not text: the earlier one stays
+            (title("custom-title", "See https://user:KEY@host.example/r?token=x"), "See host.example"),
+            (title("custom-title", "Open /x/projects/beta now"), "Open beta now"),
+            (title("custom-title", "x " * 50), ("x " * 29).rstrip() + "…"),
+            (title("custom-title", "Ctrl\x07 and ​﻿zero-width"), "Ctrl and zero-width"),
+        ]
+        for record, want in steps:
+            late(log, record)
+            got = agents.snapshot()["rooms"][0]["agents"][0]["name"]
+            assert got == want and len(got) <= 60, (record, got)
+
+
+def test_a_quoted_or_sidechain_title_is_no_title():
+    with tempfile.TemporaryDirectory() as tmp:
+        root = use_root(tmp)
+        first_name(tmp, [user("Please add a dark mode to the page.")], sid="quoted")
+        log = root / "projects" / "-x-app" / "quoted.jsonl"
+        late(log, {"type": "ai-title", "aiTitle": "Sidechain", "isSidechain": True},
+             user(json.dumps({"type": "ai-title", "aiTitle": "Quoted by a person"})),
+             text(json.dumps({"type": "custom-title", "customTitle": "Quoted by the agent"})))
+        assert agents.snapshot()["rooms"][0]["agents"][0]["name"] == "Please add a dark mode to the page."
+
+
+def test_a_title_goes_when_the_log_is_rewritten_shorter():
+    with tempfile.TemporaryDirectory() as tmp:
+        root = use_root(tmp)
+        assert first_name(tmp, [user("Please add a dark mode to the page."), {"type": "ai-title", "aiTitle": "Old title"}], sid="shrink") == "Old title"
+        log = root / "projects" / "-x-app" / "shrink.jsonl"
+        log.write_text(compact(user("Other words.")) + "\n")
+        assert agents.snapshot()["rooms"][0]["agents"][0]["name"] == "Other words.", "the old title and the old request are gone"
+
+
+def test_an_idle_session_keeps_its_title_and_is_not_read_again():
+    opened = []
+    real_open = open
 
     def spy(path, *a, **k):
-        reads.append(path)
-        return open(path, *a, **k)
-    ask = compact(user("Please add a dark mode to the page.")) + "\n"
+        opened.append(Path(path))
+        return real_open(path, *a, **k)
     with tempfile.TemporaryDirectory() as tmp:
-        log = Path(tmp) / "a.jsonl"
+        root = use_root(tmp)
+        assert first_name(tmp, [user("Please add a dark mode to the page."), {"type": "ai-title", "aiTitle": "Kept title"}], sid="idle") == "Kept title"
+        log = root / "projects" / "-x-app" / "idle.jsonl"
+        old = time.time() - agents.KEEP_SECONDS - 60
+        os.utime(log, (old, old))
+        assert agents.snapshot()["rooms"][0]["agents"][0]["name"] == "Kept title"
+        assert log not in agents._followed, "the follow state of a day-old log is dropped"
         with mock.patch.object(agents, "open", spy, create=True):
-            log.write_text(ask)
-            assert [agents.made_up_name(log) for _ in range(3)] == ["Please add a dark mode to the page."] * 3 and len(reads) == 1, "unchanged: one read"
-            log.write_text(ask + json.dumps({"type": "ai-title", "aiTitle": "Titled"}) + "\n")
-            assert agents.made_up_name(log) == "Titled" and len(reads) == 2, "a bigger file is read again"
-            log.write_text(ask + json.dumps({"type": "custom-title", "customTitle": "Mine"}) + "\n")
-            assert [agents.made_up_name(log) for _ in range(2)] == ["Mine", "Mine"] and len(reads) == 3
-            with log.open("a") as f:
-                f.write(json.dumps({"type": "custom-title", "customTitle": "Renamed"}) + "\n")
-            assert agents.made_up_name(log) == "Renamed" and len(reads) == 4, "only a log of 1,000,000 bytes is final"
-            big = Path(tmp) / "big.jsonl"
-            big.write_text(ask + "x" * 1_100_000 + "\n")
-            reads.clear()
-            assert [agents.made_up_name(big) for _ in range(3)] == ["Please add a dark mode to the page."] * 3 and len(reads) == 1, "past 1,000,000 bytes: never again"
-            with big.open("a") as f:
-                f.write(json.dumps({"type": "ai-title", "aiTitle": "Late"}) + "\n")
-            assert agents.made_up_name(big) == "Please add a dark mode to the page." and len(reads) == 1
-            assert agents.made_up_name(Path(tmp) / "missing.jsonl") is None
+            assert agents.snapshot()["rooms"][0]["agents"][0]["name"] == "Kept title"
+        assert log not in opened, "the title is kept, so the log is not read again"
 
 
 def test_hostile_text_names_an_agent_quickly():
@@ -198,7 +279,9 @@ def test_hostile_text_names_an_agent_quickly():
         lines = "".join(json.dumps({"type": "custom-title" if i % 2 else "ai-title", "customTitle": "x", "aiTitle": "y" * 40}) + "\n" for i in range(12_000))
         (Path(tmp) / "t.jsonl").write_text(lines)
         with mock.patch.object(agents.json, "loads", wraps=json.loads) as parsed:
-            assert agents.made_up_name(Path(tmp) / "t.jsonl") and parsed.call_count <= 2, parsed.call_count
+            assert agents.follow(Path(tmp) / "t.jsonl")[2] == "x", "the newest custom title"
+            assert parsed.call_count == 12_000, parsed.call_count  # each title line is parsed once, at the first read
+            assert agents.follow(Path(tmp) / "t.jsonl")[2] == "x" and parsed.call_count == 12_000, "a second read parses no line"
 
 
 def test_today_lists_a_renamed_agent_once_under_its_newest_name():
