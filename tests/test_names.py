@@ -88,6 +88,17 @@ HEADLINES = [
     ("Open https://h.example/KEY—then rest", "Open h.example—then rest"),
     ("Edit src/www.html, www.js and sites/www.h.example/a.php", "Edit src/www.html, www.js and sites/www.h.example/a.php"),
     ("Is it https://a.example/b? Then go", "Is it a.example?"),
+    ("See h.example/some/KEY and docs.h.example:8443/KEY", "See h.example and docs.h.example"),
+    ("Open localhost:3000/KEY or 192.168.1.5:8787/?k=KEY", "Open localhost or 192.168.1.5"),
+    ("Try h.example?k=KEY or my-site.h.example#KEY now", "Try h.example or my-site.h.example now"),
+    ("See (h.example/KEY), then h.example/KEY. Then rest", "See (h.example), then h.example."),
+    ("请看h.example/KEY，然后修复登录页面 bücher.example/KEY", "请看h.example，然后修复登录页面 bücher.example"),
+    ("Log in at me@h.example/KEY now", "Log in at me@h.example now"),
+    ("Is it and/or, 24/7, 1.2.3.4/24 or v1.2/v1.3", "Is it and/or, 24/7, 1.2.3.4/24 or v1.2/v1.3"),
+    ("Use Node.js/React and Next.JS/Vue in a.py/b.py", "Use Node.js/React and Next.JS/Vue in a.py/b.py"),
+    ("Copy sites/h.example/a.php or ./h.example/a.php", "Copy sites/h.example/a.php or ./h.example/a.php"),
+    ("Clone git@h.example:team/app.git from h.example", "Clone git@h.example:team/app.git from h.example"),
+    ("Is it h.example? Then go", "Is it h.example?"),
     ("Open https:///x/KEY now", "Open link now"),
     ("Use e.g. the login page. Then stop", "Use e.g. the login page."),
     ("Ship to the U.S. market now. Then rest", "Ship to the U.S. market now."),
@@ -295,7 +306,7 @@ def test_an_idle_session_keeps_its_title_and_is_not_read_again():
 
 
 def test_hostile_text_names_an_agent_quickly():
-    pieces = ("/", "/a", "~/a ", "/a/ ", '"/a ', "'/", "[Image #", "[Image #1", "[Pasted text #1 +", ".", ". ", "!? ", "字", "x:/", "http://a/", "**", "- ", "1. ", "> ", "# ", "\n- ", "&a", "&amp;", "[", "[a](", "```\n", "\u200d", "https://a@", "https://a?", "e.g. ", "**/")
+    pieces = ("/", "/a", "~/a ", "/a/ ", '"/a ', "'/", "[Image #", "[Image #1", "[Pasted text #1 +", ".", ". ", "!? ", "字", "x:/", "http://a/", "**", "- ", "1. ", "> ", "# ", "\n- ", "&a", "&amp;", "[", "[a](", "```\n", "\u200d", "https://a@", "https://a?", "e.g. ", "**/", "a.", "a.bc/", "a.bc:1", "1.1.1.1:1", "a-", "a.b-c", "localhost:")
     with tempfile.TemporaryDirectory() as tmp:
         for i, piece in enumerate(pieces):
             bomb = piece * (900_000 // len(piece))

@@ -629,8 +629,12 @@ MARKERS = re.compile(r"\[(?:Image #\d+|Pasted text #\d+(?: \+\d+ lines)?)\]|(?<!
 LINKS = re.compile(r"!?\[([^\]]{0,200})\]\([^)\s]*\)")  # a Markdown link shows its text
 MARKS = re.compile(r"^(?:\s|>|#+(?=\s)|[-*+•](?=\s)|\d{1,3}[.)](?=\s|$)|\[[ xX]\](?=\s|$)|__)*")  # a quote, heading, bullet, checkbox, number or bold at a line's start
 INVISIBLE = re.compile("[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f​﻿‪-‮⁦-⁩]")  # control characters, and marks that hide or reverse text; the joiner stays for emoji and Indic scripts
+FILES = "js|jsx|mjs|ts|tsx|py|rb|rs|go|md|sh|css|scss|html|json|ya?ml|toml|txt|csv|xml|svg|png|jpg|pdf|php|vue|swift|java|kt|cpp|cs|sql|lock"
+# A web address without https:// or www.: a site with a dot, or localhost or an IP address with a port, when more follows it. Not a file: Node.js/React.
+SITE = (r"(?<![a-zA-Z0-9_./\\~-])(?![a-zA-Z0-9-]*[wW]{3}\.)(?=(?:(?:[a-zA-Z0-9-]{1,63}\.){1,9}(?!(?i:" + FILES + r")[/?#:])[a-zA-Z]{2,24}(?::\d{1,5})?"
+        r"|(?:localhost|\d{1,3}(?:\.\d{1,3}){3}):\d{1,5})[/?#])")
 LOCATIONS = re.compile(  # shortcut: an unquoted folder name with a space is cut at the space, since prose cannot tell where it ends
-    r"(?:[a-zA-Z][a-zA-Z0-9+]{0,30}://|(?:(?<![/\\~])|(?<=//))(?=[wW]{3}\.[\w-]+\.\w))(?P<address>[^\s，。！？；：、（）「」『』《》【】—…]+)"
+    r"(?:[a-zA-Z][a-zA-Z0-9+]{0,30}://|(?:(?<![/\\~])|(?<=//))(?=[wW]{3}\.[\w-]+\.\w)|" + SITE + r")(?P<address>[^\s，。！？；：、（）「」『』《》【】—…]+)"
     r"|(?<!\w)(?P<q>[\"'])(?P<quoted>~(?:/[^/\"'\n]+)+|(?:/[^/\"'\n]+){2,})/?(?P=q)"  # a quoted folder name may hold spaces
     "|" + PATH.pattern + "/?")
 SENTENCE = re.compile(r"(?<!\.[^\W\d_])[.!?]+(?=\s|$)|[。！？।॥۔؟]+")  # not the dot of "e.g." or "U.S."
