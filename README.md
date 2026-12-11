@@ -14,7 +14,7 @@ curl -fsSL https://raw.githubusercontent.com/andretmarques/pixel-agent-pals/main
 
 A page opens with a QR code. Scan it with a tablet or phone on the same network and open the link. On another computer, open the link the terminal prints. Any device with an up-to-date browser works, and you can use several at once.
 
-To keep the studio one tap away, add it to your Home Screen: Share, then Add to Home Screen on an iPad or iPhone, or the browser menu on Android. In the home-screen app on an iPad or iPhone, the studio keeps a thin band of wood above the first row, so the room titles clear the system's top gradient. The studio starts by itself whenever you log in to your computer.
+To keep the studio one tap away, add it to your Home Screen: Share, then Add to Home Screen on an iPad or iPhone, or the browser menu on Android. In the home-screen app on an iPad or iPhone, the studio keeps a thin band of wood above the first row whenever the rooms still fit one screen with it, so the room titles clear the system's top gradient. The studio starts by itself whenever you log in to your computer.
 
 <img src="docs/scan.png" alt="The page that opens after installing, with a QR code and two steps" width="640">
 

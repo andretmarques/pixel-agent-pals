@@ -99,7 +99,7 @@ function put(node, zone, x, y, w, h) {
 
 /* ---------- Layout: rooms share rows, every row is as tall as the screen allows ---------- */
 
-function pack(scale, [desk, wall] = FITS[0]) {
+function pack(scale, [desk, wall] = FITS[0], counted) {
   const css = getComputedStyle(document.documentElement), rem = parseFloat(css.fontSize);
   const band = standalone ? Math.ceil(parseFloat(css.getPropertyValue('--s6')) / scale) : 0;   // art pixels kept free above everything
   const w = Math.ceil(document.documentElement.clientWidth / scale), phone = w < 180;
@@ -136,24 +136,30 @@ function pack(scale, [desk, wall] = FITS[0]) {
   const calls = phone ? waiting : Math.min(waiting, Math.max(1, Math.floor(free() / call)));
   const note = phone && data.home.length ? Math.ceil((3 * rem) / scale) : 0;   // the "gone home" sign takes a line of its own on a phone
   const lobbyH = phone ? 20 + note + 36 * Math.max(1, waiting) + Math.ceil((7 * rem) / scale) : LOBBY;
-  return { scale, w, wall, phone, front, lineH, rows, board, hideBoard, from, calls, note, lobbyH, band, min: band + lobbyH + rows.reduce((sum, r) => sum + r.min, 0) };
+  return { scale, w, wall, phone, front, lineH, rows, board, hideBoard, from, calls, note, lobbyH, band, min: (counted ? band : 0) + lobbyH + rows.reduce((sum, r) => sum + r.min, 0) };
 }
 
 function layout() {
   // The roomiest fit, with the largest pixels that leave each row some air, or else its smallest pixels if they fit at all.
   // Nothing fits: the tightest, and the page scrolls. A phone always scrolls, at the smallest roomy pixels.
   const full = () => Math.floor(innerHeight / plan.scale);
-  fit: for (const tier of FITS) {
-    let aside = null;   // a fit that leaves a waiting thread without its call: kept while smaller pixels of the tier are tried
-    for (const scale of tier[2]) {
-      plan = pack(scale, tier);
-      if (!(plan.phone ? scale === 3 : plan.min + plan.rows.length * tier[3] <= full())) continue;
-      if (plan.phone || plan.calls >= Math.min(2, queue().length)) break fit;
-      aside ??= plan;
+  // A home-screen app's band counts first. When it would cost the fit, the fit is chosen as in a browser tab and the band goes, unless the page scrolls anyway.
+  let counted;
+  for (counted of [true, false]) {
+    fit: for (const tier of FITS) {
+      let aside = null;   // a fit that leaves a waiting thread without its call: kept while smaller pixels of the tier are tried
+      for (const scale of tier[2]) {
+        plan = pack(scale, tier, counted);
+        if (!(plan.phone ? scale === 3 : plan.min + plan.rows.length * tier[3] <= full())) continue;
+        if (plan.phone || plan.calls >= Math.min(2, queue().length)) break fit;
+        aside ??= plan;
+      }
+      if (aside) { plan = aside; break fit; }
+      if (plan.phone || plan.min <= full()) break;
     }
-    if (aside) { plan = aside; break fit; }
-    if (plan.phone || plan.min <= full()) break;
+    if (!plan.band || plan.phone || plan.min <= full()) break;
   }
+  if (!counted && plan.min <= full()) plan.band = 0;
   const { scale, w, front, lineH, rows, lobbyH, phone, band } = plan;
   const scrolls = phone || plan.min > full();
   const spare = scrolls ? (phone ? 44 : 20) : Math.floor((full() - plan.min) / Math.max(1, rows.length));
