@@ -634,8 +634,8 @@ WEB = "com|org|net|edu|gov|io|dev|ai|co|uk|de|eu"  # a two-part name is a site o
 # A web address without https:// or www.: it starts a word, holds no www. (the rule above has those), and has a site with a dot, localhost or an IP address, then more.
 # Labels, parts and the user name are capped, so each start does bounded work.
 SITE = (r"(?:(?<![\w.@/\\~-])|(?<=//))(?![\w-]*[wW]{3}\.)(?![(\[{<\"'`])(?=(?:[^\s/?#]{1,200}@)?"
-        r"(?:(?:(?:[\w-]{1,63}\.){2,29}(?!(?:" + FILES + r")\.?[/?#:])[^\W\d_]{2,24}\.?|[\w-]{1,63}\.(?:(?:" + WEB + r")\.?|[^\W\d_]{2,24}(?=:\d))|(?i:localhost))(?::\d{1,5})?"
-        r"|\d{1,3}(?:\.\d{1,3}){3}(?::\d{1,5}|(?!/\d)))[/?#])")
+        r"(?:(?:(?:[\w-]{1,63}\.){2,29}(?!(?:" + FILES + r")\.?[/?#:])[^\W\d_]{2,24}\.?|[\w-]{1,63}\.(?:(?:" + WEB + r")\.?|[^\W\d_]{2,24}(?=:\d))|(?i:localhost))(?::\d+)?"
+        r"|\d{1,3}(?:\.\d{1,3}){3}(?::\d+|(?!/\d)))[/?#])")
 LOCATIONS = re.compile(  # shortcut: an unquoted folder name with a space is cut at the space, since prose cannot tell where it ends
     r"(?:[a-zA-Z][a-zA-Z0-9+]{0,30}://|(?:(?<![/\\~])|(?<=//))(?=[wW]{3}\.[\w-]+\.\w)|" + SITE + r")(?P<address>[^\s，。！？；：、（）「」『』《》【】—…]+)"
     r"|(?<!\w)(?P<q>[\"'])(?P<quoted>~(?:/[^/\"'\n]+)+|(?:/[^/\"'\n]+){2,})/?(?P=q)"  # a quoted folder name may hold spaces

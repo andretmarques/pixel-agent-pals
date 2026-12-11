@@ -101,6 +101,7 @@ HEADLINES = [
     ("Open //example.com/KEY, h.example:12345/KEY or example.com./KEY", "Open //example.com, h.example or example.com."),
     ("Open a.b.c.d.e.f.g.h.i.j.k.example/KEY now", "Open a.b.c.d.e.f.g.h.i.j.k.example now"),
     ("Open LOCALHOST/?k=KEY, 10.0.0.1/?k=KEY or 10.0.0.1/KEY", "Open LOCALHOST, 10.0.0.1 or 10.0.0.1"),
+    ("Open h.example:123456/KEY, localhost:123456/KEY or 1.2.3.4:123456/KEY", "Open h.example, localhost or 1.2.3.4"),
     ("Open café.h.example/KEY, 網站.公司.中国/KEY or url:example.com/KEY", "Open café.h.example, 網站.公司.中国 or url:example.com"),
     ("Open example.com/abc_ or a.co/KEY(end) or (see a.co/KEY) now", "Open example.com or a.co or (see a.co) now"),
     ("Is it and/or, 24/7, 1.2.3.4/24, 10.0.0.0/8 or v1.2/v1.3", "Is it and/or, 24/7, 1.2.3.4/24, 10.0.0.0/8 or v1.2/v1.3"),
@@ -340,7 +341,7 @@ def test_hostile_text_names_an_agent_quickly():
 
 def test_addresses_are_cleaned_in_linear_time():
     n = 100_000
-    for bomb in (("a.é" * n)[:n], ("a.e\u0301" * n)[:n], "!" * 200 + "@" + "a." * (n // 2), ("!a@" * n)[:n], ("a." * n)[:n] + "/"):
+    for bomb in (("a.é" * n)[:n], ("a.e\u0301" * n)[:n], "!" * 200 + "@" + "a." * (n // 2), ("!a@" * n)[:n], ("a." * n)[:n] + "/", "a.co:" + "1" * n):
         with within(1):
             agents.LOCATIONS.sub(agents._location, bomb)
 
