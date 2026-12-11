@@ -318,11 +318,14 @@ PATHS, LOOKUPS, LONGEST = 20, 256, 512  # paths read per call, folders searched 
 
 
 def _strings(v):
-    if isinstance(v, str):
-        yield v
-    elif isinstance(v, (dict, list)):
-        for x in (v.values() if isinstance(v, dict) else v):
-            yield from _strings(x)
+    """Every text inside a value, in order. A loop, because a function that calls itself stops at about 1,000 levels."""
+    left = [v]
+    while left:
+        v = left.pop()
+        if isinstance(v, str):
+            yield v
+        elif isinstance(v, (dict, list)):
+            left.extend(reversed(list(v.values()) if isinstance(v, dict) else v))
 
 
 def _paths(inp):
@@ -501,7 +504,7 @@ def pull_requests(path):
             if item.get("type") == "tool_result":
                 try:
                     links = PULL.findall(json.dumps(item.get("content"))[:20_000])
-                except RecursionError:  # Python reads deeper nesting than it writes
+                except RecursionError:  # newer Pythons read deeper nesting than they write
                     continue
                 if links and isinstance(item.get("tool_use_id"), str):
                     results[item["tool_use_id"]] = links[0]

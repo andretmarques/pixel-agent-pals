@@ -1174,7 +1174,7 @@ DEEP = "[" * 200_000 + "]" * 200_000  # json.loads raises RecursionError for it,
 
 
 def test_a_log_line_nested_too_deeply_is_skipped():
-    """Two logs with the same good lines, one with deep lines between them, read the same. The deep lines carry every word a reader looks for."""
+    """Two logs with the same good lines, one with deep lines between them, read the same."""
     with tempfile.TemporaryDirectory() as tmp:
         root = use_root(tmp)
         now = time.time()
@@ -1185,13 +1185,11 @@ def test_a_log_line_nested_too_deeply_is_skipped():
                 {"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "b1", "content": "https://github.com/me/app/pull/3"}]}},
                 {**text("Done."), "timestamp": stamp}]
         good[-1]["message"].update(id="m1", usage={"input_tokens": 40, "output_tokens": 2})
-        deep = ['{"type":"attachment","x":"chan_01Other","deep":%s}' % DEEP,
-                '{"type":"user","type":"assistant","usage":{},"x":["tool_use","tool_result","Bash","TodoWrite","update_plan","/pull/","pr create",'
-                '"backgroundTaskId","<task-id>","aiTitle","customTitle","chan_01Other"],"deep":%s}' % DEEP]
+        twins = [compact({**rec, "deep": "@"}).replace('"@"', DEEP) for rec in good]  # each kind of line a reader looks for, too deep to read
         transcript(root, "-x-app", "plain", good)
         transcript(root, "-x-app", "other", good)
-        (root / "projects/-x-app/deep.jsonl").write_text("\n".join([  # the coordinator is looked for in the first 1,000,000 bytes only
-            deep[0], compact(good[0]), deep[1], compact(good[1]), *(line for rec in good[2:] for line in (deep[1], compact(rec))), deep[1]]) + "\n")
+        # A twin stands before its good line. The coordinator is looked for in the first 1,000,000 bytes only, so two twins fit before its note.
+        (root / "projects/-x-app/deep.jsonl").write_text("".join(f"{twin}\n{compact(rec)}\n" for twin, rec in zip(twins, good)))
         agents.listing = lambda: [{"sessionId": sid, "cwd": "/x/app", "name": "app-1", "status": "idle", "pid": 7} for sid in ("plain", "deep", "other")]
         for sid in ("plain", "deep", "other"):
             (root / "sessions" / f"{sid}.json").write_text(json.dumps({"sessionId": sid, "nameSource": "derived"}))
@@ -1204,7 +1202,7 @@ def test_a_log_line_nested_too_deeply_is_skipped():
         assert [agents.pull_requests(log) for log in logs] == [["https://github.com/me/app/pull/3"]] * 2
         assert [agents.coordinator(log) for log in logs] == ["chan_01Shop"] * 2
         assert agents.tokens(now)["total"] == 3 * 42, "the reply in each log counts"
-        (root / "projects/-x-app/first.jsonl").write_text("\n".join([deep[1], compact(user("Add a dark mode."))]) + "\n")
+        (root / "projects/-x-app/first.jsonl").write_text("\n".join([twins[2], compact(user("Add a dark mode."))]) + "\n")
         assert agents._first_request((root / "projects/-x-app/first.jsonl").read_bytes().split(b"\n")) == "Add a dark mode."
 
 
@@ -1214,6 +1212,12 @@ def test_files_nested_too_deeply_count_as_damaged():
         (root / "sessions/a.json").write_text(DEEP)
         (root / "sessions/b.json").write_text('{"sessionId": "b"}')
         assert list(agents.session_info()) == ["b"]
+        for broken in ('{"half": ', DEEP):
+            try:
+                assert not agents.parse(broken), "nothing is read from it"
+            except ValueError:
+                continue
+            raise AssertionError("damaged text raises ValueError, so every reader skips it")
         agents.PLAN.write_text(DEEP)
         assert agents.plan(100) is None
         sub = root / "projects/-x-app/p1/subagents"
@@ -1229,20 +1233,43 @@ def test_files_nested_too_deeply_count_as_damaged():
         assert agents.recap(agents.HISTORY, NOON)["seconds"] == 5
 
 
+def test_a_tool_call_nested_deeper_than_a_function_can_call_itself():
+    value = ["last"]
+    for n in range(5000):
+        value = [f"{n}", value]
+    assert list(agents._strings({"a": ["x", {"b": "y"}], "c": "z"})) == ["x", "y", "z"], "in the order they are written"
+    assert list(agents._strings(value)) == [*(f"{n}" for n in reversed(range(5000))), "last"]
+    with tempfile.TemporaryDirectory() as tmp:
+        root = use_root(tmp)
+        (root / "shop/.git").mkdir(parents=True)
+        line = compact(call("Edit", "e1", deep="@")).replace('"@"', "[" * 5000 + json.dumps(f"{root}/shop/a.py") + "]" * 5000)
+        transcript(root, "-x-app", "s1", [user("fix it")])
+        with (root / "projects/-x-app/s1.jsonl").open("a") as f:
+            f.write(line + "\n")
+        agents.listing = lambda: [{"sessionId": sid, "cwd": "/x/app", "name": sid, "status": "busy", "pid": 7} for sid in ("s1", "s2")]
+        assert {a["id"] for room in agents.snapshot()["rooms"] for a in room["agents"]} == {"s1", "s2"}
+        readable = sys.version_info >= (3, 12)  # older Pythons read about 990 levels and skip the line
+        assert agents.recent_projects(root / "projects/-x-app/s1.jsonl") == ([["shop"]] if readable else [])
+
+
 def test_a_result_too_deep_to_write_back_is_skipped():
-    """Newer Pythons read text nested more deeply than they can write."""
+    """Newer Pythons read text nested more deeply than they can write: on a Mac, 3.15 reads 120,000 levels and writes 104,000."""
     with tempfile.TemporaryDirectory() as tmp:
         root = use_root(tmp)
         made = lambda id, content: {"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": id, "content": content}]}}
+        log = root / "projects/-x-app/s1.jsonl"
         transcript(root, "-x-app", "s1", [call("Bash", "b1", command="gh pr create"), made("b1", "https://github.com/me/app/pull/3"), made("b2", ["deep", "/pull/"])])
+        with log.open("a") as f:
+            f.write(compact(made("b3", ["@", "/pull/"])).replace('"@"', "[" * 120_000 + "]" * 120_000) + "\n")
         real = json.dumps
 
-        def dumps(value, **kw):
+        def dumps(value, **kw):  # the same failure on every Python
             if value == ["deep", "/pull/"]:
                 raise RecursionError
             return real(value, **kw)
+        assert agents.pull_requests(log) == ["https://github.com/me/app/pull/3"]
         with mock.patch.object(json, "dumps", dumps):
-            assert agents.pull_requests(root / "projects/-x-app/s1.jsonl") == ["https://github.com/me/app/pull/3"]
+            assert agents.pull_requests(log) == ["https://github.com/me/app/pull/3"]
 
 
 def test_tokens_today_count_each_reply_once():
