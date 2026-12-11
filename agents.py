@@ -434,6 +434,8 @@ def follow(path):
         with state.lock:
             if path.stat().st_size < state.offset:  # rewritten shorter. Asked under the lock: another thread may have just read on
                 state.reset()
+            if not state.offset:
+                _names.pop(path, None)  # read from its start: its first request may be another one now
             for piece in _pieces(path, state):
                 for line in piece.split(b"\n"):
                     if not (FOLLOW.search(line) or state.waiting and any(i.decode(errors="replace") in state.waiting for i in RESULT_ID.findall(line))):
@@ -645,11 +647,11 @@ _names = {}  # path -> (size when read, name, final)
 
 def first_request(path):
     """The first request of a session, the name for one Claude Code did not give. Only the first 1,000,000 bytes are read. A found
-    request stays until the log gets smaller; without one, the log is looked at again when it grows, unless 1,000,000 bytes were read."""
+    request stays until `follow` reads the log from its start; without one, the log is looked at again when it grows, unless 1,000,000 bytes were read."""
     try:
         size = path.stat().st_size
         kept = _names.get(path)
-        if kept and (kept[0] == size or kept[2] and size >= kept[0]):
+        if kept and (kept[2] or kept[0] == size):
             return kept[1]
         with open(path, "rb") as f:
             lines = f.read(1_000_000).split(b"\n")

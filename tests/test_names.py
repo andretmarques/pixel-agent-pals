@@ -246,6 +246,11 @@ def test_a_title_goes_when_the_log_is_rewritten_shorter():
         assert agents.snapshot()["rooms"][0]["agents"][0]["name"] == "Other words.", "the old title and the old request are gone"
         log.write_text(compact(user("New.")) + "\n")
         assert agents.snapshot()["rooms"][0]["agents"][0]["name"] == "New.", "a request that was found goes too"
+        # The title hides the request, so the one remembered is older than the log that gets shorter.
+        log.write_text(compact(user("Please write the long guide.")) + "\n" + compact({"type": "ai-title", "aiTitle": "Guide"}) + "\n")
+        assert agents.snapshot()["rooms"][0]["agents"][0]["name"] == "Guide"
+        log.write_text(compact(user("Newest one.")) + "\n")
+        assert agents.snapshot()["rooms"][0]["agents"][0]["name"] == "Newest one.", "also when it is longer than the log the old request came from"
 
 
 def test_an_idle_session_keeps_its_title_and_is_not_read_again():
