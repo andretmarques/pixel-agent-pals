@@ -398,7 +398,7 @@ WAITING = 50  # checks without a result kept per log, the newest ones: some neve
 
 def _title(value):
     """A title as the page shows it, cleaned as a request is, or None when it has nothing to read in it."""
-    title = _fit(LOCATIONS.sub(_location, INVISIBLE.sub("", value[:PREFIX])))
+    title = _fit(_shorten(INVISIBLE.sub("", value[:PREFIX])))
     return title if any(c.isalnum() for c in title) else None
 
 
@@ -684,20 +684,36 @@ MARKERS = re.compile(r"\[(?:Image #\d+|Pasted text #\d+(?: \+\d+ lines)?)\]|(?<!
 LINKS = re.compile(r"!?\[([^\]]{0,200})\]\([^)\s]*\)")  # a Markdown link shows its text
 MARKS = re.compile(r"^(?:\s|>|#+(?=\s)|[-*+•](?=\s)|\d{1,3}[.)](?=\s|$)|\[[ xX]\](?=\s|$)|__)*")  # a quote, heading, bullet, checkbox, number or bold at a line's start
 INVISIBLE = re.compile("[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f​﻿‪-‮⁦-⁩]")  # control characters, and marks that hide or reverse text; the joiner stays for emoji and Indic scripts
+FILES = "js|jsx|ts|tsx|py|md|json|ya?ml|html|css"  # a name with one of these endings, in any case, is a file and no site
+ENDS = "\\s，。！？；：、（）「」『』《》【】—…"  # what ends an address
 LOCATIONS = re.compile(  # shortcut: an unquoted folder name with a space is cut at the space, since prose cannot tell where it ends
-    r"(?:[a-zA-Z][a-zA-Z0-9+]{0,30}://|(?:(?<![/\\~])|(?<=//))(?=[wW]{3}\.[\w-]+\.\w))(?P<address>[^\s，。！？；：、（）「」『』《》【】—…]+)"
+    r"(?:[a-zA-Z][a-zA-Z0-9+]{0,30}://|(?:(?<![/\\~])|(?<=//))(?=[wW]{3}\.[\w-]+\.\w))(?P<address>[^" + ENDS + "]+)"
     r"|(?<!\w)(?P<q>[\"'])(?P<quoted>~(?:/[^/\"'\n]+)+|(?:/[^/\"'\n]+){2,})/?(?P=q)"  # a quoted folder name may hold spaces
     "|" + PATH.pattern + "/?")
+# A web address without https:// or www., read in what LOCATIONS left: it starts a word and has a site with a dot, localhost or an IP address, then /, ? or #.
+# A user name and password before the site go with the match, and a port of digits before / is no password. Labels, parts, the user name and the password are capped, so each start does bounded work.
+BARE = re.compile(r"(?:(?<![\w/\\~-])(?<![\w-]\.)|(?<=//))(?![(\[{<\"'`])(?:[^" + ENDS + r"/?#:@]{0,200}(?::(?!\d+[/?#])\S{0,200}?)?@)?"
+                  r"(?=(?:(?:[\w-]{1,63}\.){1,29}(?!(?i:" + FILES + r")\.?[/?#:])[^\W\d_]{2,24}\.?|(?i:localhost)|\d{1,3}(?:\.\d{1,3}){3}(?!/\d))(?::\d+)?[/?#])(?P<address>[^" + ENDS + "]+)")
 SENTENCE = re.compile(r"(?<!\.[^\W\d_])[.!?]+(?=\s|$)|[。！？।॥۔؟]+")  # not the dot of "e.g." or "U.S."
 PREFIX, SENTENCE_MIN = 4000, 8  # characters of a request read; shortest sentence
+OPENS = {")": "(", "]": "[", "}": "{", ">": "<"}  # a closing bracket and the one that opens it
+
+
+def _shorten(said):
+    """Web addresses cut to their site and folder paths to their last part: those with a scheme, www. or a slash first, then bare ones."""
+    return BARE.sub(_location, LOCATIONS.sub(_location, said))
 
 
 def _location(m):
     if m["address"]:  # only the site: the rest can hold a key
         address = m["address"].rstrip(")]}>\"'`.,;:!?*_")
-        site = re.split(r"[/?#\\]", address, maxsplit=1)[0].rsplit("@", 1)[-1]
+        parts = re.split(r"[/?#\\]", address, maxsplit=1)
+        site = parts[0].rsplit("@", 1)[-1]
         site = re.sub(r"(?i)^www\.", "", re.match(r"\[[\da-fA-F:.]*\]|[\w.-]*", site)[0])
-        return (site or (m[0][:5].lower() == "file:" and re.split(r"[?#]", address)[0].rstrip("/").rsplit("/", 1)[-1]) or "link") + m["address"][len(address):]
+        tail = m["address"][len(address):]
+        if len(parts) > 1:  # after a path the key can end in _ or *, or close a bracket it opened
+            tail = "".join(c for c in tail if c not in "_*" and OPENS.get(c, "\n") not in address)
+        return (site or (m[0][:5].lower() == "file:" and re.split(r"[?#]", address)[0].rstrip("/").rsplit("/", 1)[-1]) or "link") + tail
     if m["quoted"]:
         return m["q"] + m["quoted"].rstrip("/").rsplit("/", 1)[-1] + m["q"]
     body = m[0].rstrip(".!")
@@ -721,7 +737,7 @@ def _headline(said):
             continue
         line = MARKS.sub("", line, 1).strip()
         if any(c.isalnum() for c in line):
-            line = LOCATIONS.sub(_location, line)
+            line = _shorten(line)
             return _fit(next((line[:m.end()] for m in SENTENCE.finditer(line) if m.end() >= SENTENCE_MIN), line))
     return ""
 
@@ -782,7 +798,7 @@ def _project_of(rec):
         text = part.get("text") if isinstance(part, dict) else part
         found = PROJECT.search(text) if isinstance(text, str) else None
         if found:
-            return " ".join(LOCATIONS.sub(_location, INVISIBLE.sub("", found[1])).split()), found[2]
+            return " ".join(_shorten(INVISIBLE.sub("", found[1])).split()), found[2]
     return None
 
 

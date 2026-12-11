@@ -1,5 +1,5 @@
 """Checks for the names of agents and rooms. Run with the others: python3 tests/test_agents.py"""
-import json, os, shutil, sys, tempfile, threading, time
+import json, os, random, re, shutil, sys, tempfile, threading, time
 from pathlib import Path
 from unittest import mock
 
@@ -88,6 +88,46 @@ HEADLINES = [
     ("Open https://h.example/KEY—then rest", "Open h.example—then rest"),
     ("Edit src/www.html, www.js and sites/www.h.example/a.php", "Edit src/www.html, www.js and sites/www.h.example/a.php"),
     ("Is it https://a.example/b? Then go", "Is it a.example?"),
+    ("See example.com/some/KEY and docs.h.example:8443/KEY", "See example.com and docs.h.example"),
+    ("Open localhost:3000/KEY or 192.168.1.5:8787/?k=KEY", "Open localhost or 192.168.1.5"),
+    ("Try example.com?k=KEY or my-site.h.example#KEY now", "Try example.com or my-site.h.example now"),
+    ("See (example.com/KEY), then example.com/KEY. Then rest", "See (example.com), then example.com."),
+    ("请看example.com/KEY，然后修复登录页面 bücher.de/KEY", "请看example.com，然后修复登录页面 bücher.de"),
+    ("Log in at me@example.com/KEY or me:KEY@example.com/KEY now", "Log in at example.com or example.com now"),
+    ("Use user:p@ss@h.example.com/KEY or u:a@b@c@example.org/KEY now", "Use h.example.com or example.org now"),
+    ("Use user:p(ss@example.com/KEY or u:p,s'\"[<{@example.com/KEY", "Use example.com or example.com"),
+    ("See (me@example.com/KEY) or [example.com/KEY] or 'example.com/KEY'", "See (example.com) or [example.com] or 'example.com'"),
+    ("Open _example.com/KEY_ or my_site.h.example/KEY", "Open _example.com or my_site.h.example"),
+    ("Open //example.com/KEY, h.example:12345/KEY or example.com./KEY", "Open //example.com, h.example or example.com."),
+    ("Open a.b.c.d.e.f.g.h.i.j.k.example/KEY now", "Open a.b.c.d.e.f.g.h.i.j.k.example now"),
+    ("Open LOCALHOST/?k=KEY, 10.0.0.1/?k=KEY or 10.0.0.1/KEY", "Open LOCALHOST, 10.0.0.1 or 10.0.0.1"),
+    ("Open h.example:123456/KEY, localhost:123456/KEY or 1.2.3.4:123456/KEY", "Open h.example, localhost or 1.2.3.4"),
+    ("Open café.h.example/KEY, 網站.公司.中国/KEY or url:example.com/KEY", "Open café.h.example, 網站.公司.中国 or url:example.com"),
+    ("Open example.com/abc_ or a.co/KEY(end) or (see a.co/KEY) now", "Open example.com or a.co or (see a.co) now"),
+    ("Is it and/or, 24/7, 1.2.3.4/24, 10.0.0.0/8 or v1.2/v1.3", "Is it and/or, 24/7, 1.2.3.4/24, 10.0.0.0/8 or v1.2/v1.3"),
+    ("Use Node.js/React and Next.JS/Vue in a.py/b.py", "Use Node.js/React and Next.JS/Vue in a.py/b.py"),
+    ("Fix main.go/util.go and lib.rs/main.rs", "Fix main.go and lib.rs"),
+    ("Edit Cargo.toml/x, console.log/error and os.path.join/split", "Edit Cargo.toml, console.log and os.path.join"),
+    ("Use ASP.NET/Core, next.config.js/ts and README.MD/x", "Use ASP.NET, next.config.js/ts and README.MD/x"),
+    ("Open docs.rs/KEY, bun.sh/KEY, a.pt/KEY or EXAMPLE.COM/KEY", "Open docs.rs, bun.sh, a.pt or EXAMPLE.COM"),
+    ("Open docs.example.sh/KEY or app.example.rs/KEY now", "Open docs.example.sh or app.example.rs now"),
+    ("Log in at user:p/ss@example.com/KEY or u:p?s#s@a.co/KEY", "Log in at example.com or a.co"),
+    ("Open a.co/login@corp.io/x or (u:a/b@example.com/KEY) now", "Open a.co or (example.com) now"),
+    ("Open me:pw@a.co/?n=x@corp.io/y or ab/cd@example.com/KEY", "Open a.co or ab/cd@example.com"),
+    ("Open .example.com/KEY, ...a.co/KEY or @example.com/KEY", "Open .example.com, ...a.co or example.com"),
+    ("请看（me@example.com/KEY）然后 a.co/KEY，u@c.example/KEY", "请看（example.com）然后 a.co，c.example"),
+    ("Edit main.py:42/x, example.md/KEY and [::1]:80/KEY", "Edit main.py:42/x, example.md/KEY and [::1]:80/KEY"),
+    ("Read i.e./e.g. first", "Read i.e./e.g. first"),
+    ("Open socket.io/KEY or a.vercel.app/KEY", "Open socket.io or a.vercel.app"),
+    ("Open Shop.app/x or com.example.app/.Main now", "Open Shop.app or com.example.app now"),
+    ("Ask Mr.Smith/Jones and src/.env.example/x now", "Ask Mr.Smith and src/.env.example now"),
+    ("Open a.co/x（note）@c.example/KEY now", "Open a.co（note）c.example now"),
+    ("Set URL=https://a.co/login@corp.io/x or 请看https://b.co/@john.doe/post now", "Set URL=a.co or 请看b.co now"),
+    ("Open url:www.a.co/login@corp.io/x and log:/Users/me/x@corp.io/file now", "Open url:a.co and log:file now"),
+    ('Fix foo.bar/"/Users/me/Client one/c" or x:"/Users/me@b.co/a one/c" now', 'Fix foo.bar" or x:"c" now'),
+    ("Open localhost:3000/login@corp.io/x or example.com:8443/login@corp.io/x now", "Open localhost or example.com now"),
+    ("Copy sites/example.com/a.php or ./example.com/a.php", "Copy sites/example.com/a.php or ./example.com/a.php"),
+    ("Clone git@example.com:team/app.git from example.com", "Clone git@example.com:team/app.git from example.com"),
     ("Open https:///x/KEY now", "Open link now"),
     ("Use e.g. the login page. Then stop", "Use e.g. the login page."),
     ("Ship to the U.S. market now. Then rest", "Ship to the U.S. market now."),
@@ -295,7 +335,7 @@ def test_an_idle_session_keeps_its_title_and_is_not_read_again():
 
 
 def test_hostile_text_names_an_agent_quickly():
-    pieces = ("/", "/a", "~/a ", "/a/ ", '"/a ', "'/", "[Image #", "[Image #1", "[Pasted text #1 +", ".", ". ", "!? ", "字", "x:/", "http://a/", "**", "- ", "1. ", "> ", "# ", "\n- ", "&a", "&amp;", "[", "[a](", "```\n", "\u200d", "https://a@", "https://a?", "e.g. ", "**/")
+    pieces = ("/", "/a", "~/a ", "/a/ ", '"/a ', "'/", "[Image #", "[Image #1", "[Pasted text #1 +", ".", ". ", "!? ", "字", "x:/", "http://a/", "**", "- ", "1. ", "> ", "# ", "\n- ", "&a", "&amp;", "[", "[a](", "```\n", "\u200d", "https://a@", "https://a?", "e.g. ", "**/", "a.", "a.bc/", "a.bc:1", "1.1.1.1:1", "a-", "a.b-c", "localhost:", "a.é")
     with tempfile.TemporaryDirectory() as tmp:
         for i, piece in enumerate(pieces):
             bomb = piece * (900_000 // len(piece))
@@ -311,6 +351,37 @@ def test_hostile_text_names_an_agent_quickly():
             assert agents.follow(Path(tmp) / "t.jsonl")[2] == "x", "the newest custom title"
             assert parsed.call_count == 12_000, parsed.call_count  # each title line is parsed once, at the first read
             assert agents.follow(Path(tmp) / "t.jsonl")[2] == "x" and parsed.call_count == 12_000, "a second read parses no line"
+
+
+def test_addresses_are_cleaned_in_linear_time():
+    n = 100_000
+    for bomb in (("a.é" * n)[:n], ("a.e\u0301" * n)[:n], "!" * 200 + "@" + "a." * (n // 2), ("!a@" * n)[:n], ("a." * n)[:n] + "/", "a.co:" + "1" * n, ("a:@" * n)[:n]):
+        with within(1):
+            agents._shorten(bomb)
+
+
+def test_bare_addresses_show_no_word_the_first_step_hides():
+    def words(said):
+        return set(re.findall(r"[^\W_]+", said))
+    assert agents.LOCATIONS.sub(agents._location, "See example.com/KEY") == "See example.com/KEY", "the first step leaves bare addresses alone"
+    shapes = ["Set HOOK=https://a.co/x1@x2.abc/x now", "Link:https://a.co/@john.doe/x", "localhost#/Users/me/（two/Users/me/"]
+    pieces = ("a.co", "b.io", "/", "@", ":", "x", '"', "https://", "www.", "80", "/u/v", " ", "localhost")
+    rng = random.Random(26)
+    shapes += ["".join(rng.choice(pieces) for _ in range(rng.randint(2, 10))) for _ in range(20_000)]
+    with within(1):
+        for said in [said for said, _ in HEADLINES] + shapes:
+            assert words(agents._shorten(said)) <= words(agents.LOCATIONS.sub(agents._location, said)), said
+
+
+def test_bare_addresses_past_their_bounds_stay_whole():
+    clean = agents._shorten
+    glued, parts = "请看" + "a" * 54 + "example.com/KEY", "a." * 29 + "example/KEY"
+    user, password = "Use " + "p" * 200 + "@example.com/KEY", "Use u:" + "p" * 200 + "@example.com/KEY"
+    assert clean(glued) == glued[:-4] and clean(parts) == parts[:-4] and clean(user) == clean(password) == "Use example.com"
+    for longer in ("请看a" + glued[2:], "a." + parts):
+        assert clean(longer) == longer, longer
+    for longer in ("Use p" + user[4:], "Use u:p" + password[6:]):
+        assert clean(longer) == longer[:-4], longer
 
 
 def test_today_lists_a_renamed_agent_once_under_its_newest_name():
