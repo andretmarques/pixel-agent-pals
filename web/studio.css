@@ -43,10 +43,10 @@ canvas { display: block; image-rendering: pixelated; }
 .steps { display: flex; align-items: center; gap: 2px; }
 .steps i { width: 0.5rem; height: 0.625rem; background: var(--off); } .steps i.done { background: var(--working); }
 .steps span { margin-left: var(--s1); }
-.plate .brief { flex-wrap: wrap; min-width: min-content; max-height: 1.25em; overflow: hidden; white-space: normal; }   /* one row: what doesn't fit wraps out of sight, whole words from the end; em, not rem, because a row is 1.25 times the line's own size, which is smaller on a narrow plate */
+.plate .brief { flex-wrap: wrap; min-width: min-content; max-height: calc(1.25 * var(--text-small)); overflow: hidden; white-space: normal; }   /* one row (the body's line height is 1.25); what wraps is out of sight */
 .plate .state.brief { flex: 1 1 0; }   /* gives its time away before the step count has to go */
 .plate .effort { justify-content: flex-end; min-width: 1.3125rem; }   /* the bars stay when the word goes */
-@container (max-width: 12rem) { .line { gap: 2px; font-size: var(--text-tight); } .version, .steps i { display: none; } .steps span { margin: 0; } }
+@container (max-width: 12rem) { .line { gap: 2px; font-size: var(--text-tight); } .version, .steps i { display: none; } .steps span { margin: 0; } .plate .brief { max-height: calc(1.25 * var(--text-tight)); } }
 
 /* A bubble is anchored at its tail: left and top are the point just above the mascot's head; --tail moves the tail from the middle of the box. */
 .bubble { --tip: calc(50% + var(--tail, 0px)); width: max-content; transform: translate(-50%, -100%); padding: 5px var(--s3) 13px; background: var(--paper); font-weight: 600; text-align: center; pointer-events: none;
