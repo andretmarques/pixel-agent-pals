@@ -1828,7 +1828,10 @@ def test_the_room_is_the_project_most_calls_touched():
         assert room_after(tmp, a, [a] * 16 + [b] * 4) == "alpha", "four calls elsewhere do not move it"
         assert room_after(tmp, a, [a] * 5 + [b] * 5 + [c] * 2) == "alpha", "no project with more than half: the start folder"
         assert room_after(tmp, a, [b] * 5 + [a] * 2) == "beta", "five calls do"
-        assert room_after(tmp, outside, [b]) == "beta", "one call is enough from outside any project"
+        for cwd, name in ((outside, "No project"), (Path.home(), "Home folder")):
+            assert room_after(tmp, cwd, [b] * 4) == name, "four calls do not move a session started outside any project"
+            assert room_after(tmp, cwd, [b] * 5) == "beta" and agents.room("s", str(cwd), []) == "beta", "five do, and it stays"
+        assert room_after(tmp, outside, [b] * 5 + [a] * 5) == "No project", "five of ten is not more than half"
         assert room_after(tmp, outside, []) == "No project", "no calls: what it is today"
         assert room_after(tmp, plain, [plain] * 15 + [b] * 5) == "plain", "a project folder without git stays"
         assert room_after(tmp, plain, [plain] * 6 + [b] * 14) == "beta", "and moves with enough calls elsewhere"
@@ -1849,6 +1852,24 @@ def test_the_room_is_the_project_most_calls_touched():
         agents._rooms.clear()
         agents.listing = lambda: [{"sessionId": s, "cwd": str(a), "name": s, "status": "busy"} for s in ("s1", "s2")]
         assert [(r["project"], [x["id"] for x in r["agents"]]) for r in agents.snapshot()["rooms"]] == [("alpha", ["s2"]), ("beta", ["s1"])], "through snapshot"
+
+
+def test_one_call_moves_a_thread_but_not_a_session():
+    with tempfile.TemporaryDirectory() as tmp:
+        root, outside = use_root(tmp), Path(tmp) / "scratch-workspaces" / "9"
+        outside.mkdir(parents=True)
+        alpha, beta = (make_repo(tmp, n) for n in ("alpha", "beta"))
+        look = [call("Read", "r", file_path=str(beta / "notes.md"))]
+        transcript(root, "-x", "busy", [spawned("session_01Lead")] + [call("Edit", str(i), file_path=f"{alpha}/f{i}") for i in range(9)])
+        transcript(root, "-x", "short", [spawned("session_01Lead")] + look)
+        transcript(root, "-x", "typed", [user("have a look")] + look)
+        os.utime(root / "projects/-x/short.jsonl", (time.time() - 60,) * 2)  # the coordinator's newest thread is the other one
+        agents.listing = lambda: [{"sessionId": s, "cwd": str(outside), "name": s, "status": "busy"} for s in ("busy", "short", "typed")]
+        agents._rooms.clear()
+        assert agents.room("inside", str(alpha), [["beta"]] * 4, "session_01Lead") == "alpha", "a thread started in a project moves like a session"
+        for refresh in range(2):
+            where = {a["id"]: r["project"] for r in agents.snapshot()["rooms"] for a in r["agents"]}
+            assert where == {"busy": "alpha", "short": "beta", "typed": "No project", "session_01Lead": "alpha"}, (refresh, where)
 
 
 def test_time_worked_follows_the_agent_between_projects():
