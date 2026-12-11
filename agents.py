@@ -41,6 +41,14 @@ PULL_MADE = re.compile(r"\bgh\s+pr\s+create\b|\bgh\s+api\b(?=.*\brepos/[^/\s]+/[
 PULLS = 5  # newest pull requests kept per agent
 
 
+def parse(text):
+    """The value in a file or a line of a log. Text nested too deeply to read counts as damaged, like any other: a ValueError."""
+    try:
+        return json.loads(text)
+    except RecursionError:
+        raise ValueError("nested too deeply") from None
+
+
 def family(model):
     found = re.search("|".join(FAMILIES), model or "")
     return found[0] if found else "unknown"
@@ -91,7 +99,7 @@ def _load():
     latest = {}
     for line in _history_lines(HISTORY):
         try:
-            e = json.loads(line)
+            e = parse(line)
             where, name = e.get("folder"), e.get("project")
         except (ValueError, AttributeError):
             continue
@@ -203,7 +211,7 @@ def _scan(path, want):
                 end = start - 1
                 if any(w in line for w in want):
                     try:
-                        rec = json.loads(line)
+                        rec = parse(line)
                     except ValueError:
                         continue  # a half-written last line, or text quoted inside another record
                     if isinstance(rec, dict):
@@ -310,11 +318,14 @@ PATHS, LOOKUPS, LONGEST = 20, 256, 512  # paths read per call, folders searched 
 
 
 def _strings(v):
-    if isinstance(v, str):
-        yield v
-    elif isinstance(v, (dict, list)):
-        for x in (v.values() if isinstance(v, dict) else v):
-            yield from _strings(x)
+    """Every text inside a value, in order. A loop, because a function that calls itself stops at about 1,000 levels."""
+    left = [v]
+    while left:
+        v = left.pop()
+        if isinstance(v, str):
+            yield v
+        elif isinstance(v, (dict, list)):
+            left.extend(reversed(list(v.values()) if isinstance(v, dict) else v))
 
 
 def _paths(inp):
@@ -442,7 +453,7 @@ def follow(path):
                     if not (FOLLOW.search(line) or state.waiting and any(i.decode(errors="replace") in state.waiting for i in RESULT_ID.findall(line))):
                         continue
                     try:
-                        rec = json.loads(line)
+                        rec = parse(line)
                     except ValueError:
                         continue  # a line cut by a piece, or text quoted inside another record
                     if isinstance(rec, dict) and not rec.get("isSidechain"):
@@ -491,7 +502,10 @@ def pull_requests(path):
     for rec in _scan(path, [b"/pull/", b"pr create", b"pull_request", b"/pulls"]):
         for item in _items(rec):
             if item.get("type") == "tool_result":
-                links = PULL.findall(json.dumps(item.get("content"))[:20_000])
+                try:
+                    links = PULL.findall(json.dumps(item.get("content"))[:20_000])
+                except RecursionError:  # newer Pythons read deeper nesting than they write
+                    continue
                 if links and isinstance(item.get("tool_use_id"), str):
                     results[item["tool_use_id"]] = links[0]
             elif item.get("type") == "tool_use" and isinstance(item.get("id"), str) and item["id"] in results:
@@ -542,7 +556,7 @@ def subagents(session, now):
         if now - mtime > ACTIVE_SECONDS:
             continue
         try:
-            meta = json.loads(log.with_suffix(".meta.json").read_text())
+            meta = parse(log.with_suffix(".meta.json").read_text())
         except (OSError, ValueError):
             meta = {}
         meta = meta if isinstance(meta, dict) else {}
@@ -670,7 +684,7 @@ def _first_request(lines):
         if b'"type":"user"' not in line:
             continue
         try:
-            rec = json.loads(line)
+            rec = parse(line)
         except ValueError:
             continue
         if not isinstance(rec, dict) or rec.get("type") != "user" or any(rec.get(k) for k in ("isSidechain", "isCompactSummary", "isVisibleInTranscriptOnly")):
@@ -720,13 +734,13 @@ def coordinator(path):
     for line in lines:
         if b'"type":"attachment"' in line and b"chan_" in line:
             try:
-                rec = json.loads(line)
+                rec = parse(line)
             except ValueError:
                 continue
             project = project or (_project_of(rec) if isinstance(rec, dict) and not rec.get("isSidechain") else None)
         elif not decided and b'"type":"user"' in line:
             try:
-                rec = json.loads(line)
+                rec = parse(line)
             except ValueError:
                 continue
             if not isinstance(rec, dict) or rec.get("type") != "user" or rec.get("isSidechain"):
@@ -881,7 +895,7 @@ def session_info():
     info = {}
     for f in SESSIONS.glob("*.json"):
         try:
-            data = json.loads(f.read_text())
+            data = parse(f.read_text())
         except (OSError, ValueError):
             continue
         if isinstance(data, dict) and isinstance(data.get("sessionId"), str):
@@ -973,7 +987,7 @@ def recap(history, now, rooms=()):
             row[3].append([int(max(start, midnight)), int(end)])
     for line in _history_lines(history):
         try:
-            e = json.loads(line)
+            e = parse(line)
             where, kind, sid, name = e.get("project", "No project"), e.get("family", "unknown"), e.get("id"), e.get("name")
             if not (all(isinstance(x, str) for x in (where, kind)) and all(x is None or isinstance(x, str) for x in (sid, name))
                     and _number(e["at"]) and _number(e["seconds"])):
@@ -1022,7 +1036,7 @@ def _read_usage(path, state, limit, day):
             if b'"usage"' not in line or b'"assistant"' not in line:
                 continue
             try:
-                rec = json.loads(line)
+                rec = parse(line)
             except ValueError:
                 continue
             if not isinstance(rec, dict):
@@ -1073,7 +1087,7 @@ def plan(now):
     """How much of the Claude plan's limits is used, as the status line last saw it: each limit's percentage and when it resets.
     None when the status line isn't set up, or every limit it saw has reset since."""
     try:
-        saved = json.loads(PLAN.read_text())
+        saved = parse(PLAN.read_text())
     except (OSError, ValueError):
         return None
     out = {}
