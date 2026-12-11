@@ -385,6 +385,7 @@ class _Followed:
         self.launched, self.finished = {}, set()  # task id -> launch time, and task ids
         self.waiting, self.newest = {}, (0, False)  # check id -> number of its call, and (number, failed) of the newest check that has a result
         self.titles = {}  # kind of title record -> its newest readable title
+        self.whole = True  # whether the last read reached the end of the log
 
 
 _followed = {}  # log -> _Followed
@@ -466,6 +467,7 @@ def follow(path):
                     whole = False
                     break
             title = next((state.titles[k] for k in TITLES if k in state.titles), None)
+            state.whole = whole
             if not whole:
                 return [], False, title, False
             return sorted(t for k, t in state.launched.items() if k not in state.finished and t), state.newest[1], title, True
@@ -1115,12 +1117,11 @@ def snapshot():
     if PROJECTS.exists():
         os.listdir(PROJECTS)  # raises when the system blocks this folder; a search would only find nothing
     sessions = session_info()
-    rooms, home, leads, half = {}, [], recent_leads(now), set()
+    rooms, home, leads, listed = {}, [], recent_leads(now), set()
     for agent in listing():
         log = transcript(agent["sessionId"])  # one search of the projects folder serves both
+        listed.add(log)
         seen = _cached(log)
-        if not seen["whole"]:
-            half.add(log)
         a = describe(agent, now, sessions, log, seen)
         where = room(a["id"], agent["cwd"], seen["projects"], a["lead"])
         if where in UNPLACED and leads.get(a["lead"], {}).get("room"):  # a thread that names no project works for its coordinator's
@@ -1133,7 +1134,9 @@ def snapshot():
             rooms.setdefault(where, []).append(a)
     for sid in [k for k, v in _rooms.items() if v[1] < now - KEEP_SECONDS]:  # not on one missed listing: the agent may be back
         del _rooms[sid]
-    for log in [p for p in list(_followed) if p not in half and now - modified(p) > KEEP_SECONDS]:  # no change for a day: it is read again if it comes back. One read halfway goes on
+    # A log unchanged for a day is forgotten, and read from its start if it comes back. Kept: one whose last read stopped before its end, so
+    # the read goes on, and a listed one of READ or more, since the digest cache can drop its digest and a read from the start takes refreshes
+    for log in [p for p, f in list(_followed.items()) if f.whole and (p not in listed or f.offset < READ) and now - modified(p) > KEEP_SECONDS]:
         _followed.pop(log, None)
     with_leads(rooms, leads)
     return {"now": now, "today": None, "tokens": None, "plan": plan(now), "home": sorted(home, key=lambda a: a["name"].lower()),
