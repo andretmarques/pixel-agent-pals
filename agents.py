@@ -24,7 +24,7 @@ TURNS = 60  # records of conversation kept for the activity and the details pane
 HOME_SECONDS = 1800  # an idle agent with no helper goes home after this long
 CALLS = 20  # the newest tool calls that name a project decide the room
 LOOK_BACK = 400  # tool calls looked at to find them
-MOVE = 5  # calls in another project before an agent leaves the project it started in
+MOVE = 5  # calls in another project before an agent leaves the room it started in
 NAME = 60  # longest made-up name
 WAIT_SECONDS = 12 * 3600  # a background command older than this no longer counts: its notice that it finished may have been lost
 LEAD = "Project coordinator"
@@ -572,14 +572,15 @@ def subagents(session, now):
 _rooms = {}  # session id -> [room, last seen]: the room an agent had stays while no project has most of its calls
 
 
-def room(sid, cwd, projects):
+def room(sid, cwd, projects, lead=None):
     """The project most of the newest calls touched, calls being lists of the projects each named; else the room it had,
-    else where it started. Of several with the top count, the one it is in, else the first by name."""
+    else where it started. Of several with the top count, the one it is in, else the first by name. It takes MOVE calls to move, but
+    a thread with a coordinator that started outside any project moves at the first: many run for a minute or two."""
     count = collections.Counter(p for names in projects for p in names)
     best = max(count.values(), default=0)
     tied = sorted(p for p, n in count.items() if n == best)
     here = _rooms[sid][0] if sid in _rooms else project(cwd)
-    if best * 2 > len(projects) and (best >= MOVE or project(cwd) in ("No project", "Home folder")):
+    if best * 2 > len(projects) and (best >= MOVE or lead and project(cwd) in UNPLACED):
         _rooms[sid] = [here if here in tied else tied[0], 0]
     kept = _rooms.setdefault(sid, [here, 0])
     kept[1] = time.time()
@@ -1107,7 +1108,7 @@ def snapshot():
     for agent in listing():
         log = transcript(agent["sessionId"])  # one search of the projects folder serves both
         a = describe(agent, now, sessions, log)
-        where = room(a["id"], agent["cwd"], _cached(log)["projects"])
+        where = room(a["id"], agent["cwd"], _cached(log)["projects"], a["lead"])
         if where in UNPLACED and leads.get(a["lead"], {}).get("room"):  # a thread that names no project works for its coordinator's
             where = _rooms[a["id"]][0] = leads[a["lead"]]["room"]
         word = agent.get("status") or agent.get("state")
