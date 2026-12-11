@@ -1016,7 +1016,7 @@ def test_a_read_that_waited_for_another_does_not_start_over():
 def test_a_missing_log_leaves_no_state():
     with tempfile.TemporaryDirectory() as tmp:
         gone = Path(tmp) / "gone.jsonl"
-        assert agents.follow(gone) == ([], False) and gone not in agents._followed
+        assert agents.follow(gone) == ([], False, None) and gone not in agents._followed
 
 
 def test_a_log_nobody_has_changed_for_a_day_is_forgotten():
