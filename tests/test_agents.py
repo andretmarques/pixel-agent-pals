@@ -1161,7 +1161,7 @@ RUNS = [
     "out=\"$(npm test 2>&1)\"; echo \"$out\"", "out=$(pytest -q)", "cat > t.py <<EOF\nx\nEOF\npytest t.py", "cat <<< hello && make", "\"pytest\" -q", "ls\npytest", "pytest & wait", "bash scripts/test.sh", "./build.sh", "cat <<< hello\nmake", "rtk npm test",
     "pytest -k add", "go test -run remove ./...", "make install", "mvn clean install", "mvn install", "timeout 1.5 pytest", "echo 'use <<X'\nnpm test", "ls # see <<EOF\nmake", "cat <<< make\nmake", "echo $((1 << N))\npytest",
     "bash <<EOF\nnpm test\nEOF", "bash -o pipefail -c 'npm test'", "bash -eo pipefail -c \"npm test | tail\"", "python3 -m unittest tests.test_a", "pytest -m smoke",
-    "echo '<<EOF'\nmake\nEOF", "ls # see <<EOF\nmake\nEOF", "echo $((1 << N))\npytest\nN"]
+    "echo '<<EOF'\nmake\nEOF", "ls # see <<EOF\nmake\nEOF", "echo $((1 << N))\npytest\nN", "cat <<EOF\nmake"]
 
 
 def test_a_check_counts_only_when_it_runs():
