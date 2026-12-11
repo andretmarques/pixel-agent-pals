@@ -10,6 +10,12 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import agents, demo, pals, qr
 import server as board
 
+if __name__ == "__main__":  # a time zone where it is two seconds past midnight, so a test that needs an older day fails at any hour
+    os.environ["TZ"] = time.strftime("XXX%H:%M:%S", time.gmtime(time.time() - 2))
+    time.tzset()
+    assert time.localtime()[3:5] == (0, 0), "the time zone took effect"
+    # shortcut: such a test is caught only if it starts before 00:01, about 58 seconds into the run, however long the whole suite takes; a test that starts later needs a faked clock
+
 LISTING = agents.listing  # other tests replace it
 
 
@@ -282,19 +288,20 @@ def test_the_poller_survives_a_damaged_history():
 
 
 def test_total_does_not_drop_when_an_agent_stops():
-    with tempfile.TemporaryDirectory() as tmp:
+    with tempfile.TemporaryDirectory() as tmp, mock.patch.object(time, "time", return_value=NOON) as clock:
         root = use_root(tmp)
         agents._counted.clear()
         board.make_server("127.0.0.1", 0).server_close()
         transcript(root, "-x-app", "s1", [text("hi")])
-        (root / "sessions" / "1.json").write_text(json.dumps({"sessionId": "s1", "statusUpdatedAt": (time.time() - 100) * 1000}))
+        (root / "sessions" / "1.json").write_text(json.dumps({"sessionId": "s1", "statusUpdatedAt": (NOON - 100) * 1000}))
         agents.listing = lambda: [{"sessionId": "s1", "cwd": "/x/app", "name": "Alpha", "status": "busy"}]
         board.shared["previous"] = None
         board.refresh()
         running = board.shared["state"]["today"]["seconds"]
         assert running >= 100
+        clock.return_value = NOON + 10
         agents.listing = lambda: [{"sessionId": "s1", "cwd": "/x/app", "name": "Alpha", "status": "idle"}]
-        (root / "sessions" / "1.json").write_text(json.dumps({"sessionId": "s1", "statusUpdatedAt": time.time() * 1000}))
+        (root / "sessions" / "1.json").write_text(json.dumps({"sessionId": "s1", "statusUpdatedAt": (NOON + 10) * 1000}))
         board.refresh()
         assert board.shared["state"]["today"]["seconds"] >= running
         assert len(lines_of(agents.HISTORY)) == 1
@@ -1257,12 +1264,58 @@ def test_done_context_and_trouble():
         assert not trouble_of(test("t1"), failed("t1"), test("t2"), failed("t2", False)), "fixed since"
         assert not trouble_of(test("t1", "ls -la"), failed("t1")), "only tests, builds and linters count"
         assert trouble_of(test("t1"), failed("t1"), test("t2", "ls"), failed("t2", False)), "another command doesn't fix a test"
+        search = "grep -rn pytest . | head"
+        assert not trouble_of(test("t1", search), failed("t1")), "a search for a check's name is no check"
+        assert trouble_of(test("t1"), failed("t1"), test("t2", search), failed("t2", False)), "nor does it fix one"
+        assert trouble_of(test("t1", "cd app && CI=1 pytest -q"), failed("t1"))
+        pr = "git commit -m \"Fix\n\nCloses #27\" && git push && gh pr create --body \"$(cat <<'EOF'\nmake the build pass\nEOF\n)\""
+        assert trouble_of(test("t1"), failed("t1"), test("t2", pr), failed("t2", False)), "a commit and pull request don't fix a check"
         replies = [text(f"reply {i}") for i in range(80)]
         assert trouble_of(test("t1"), failed("t1"), *replies), "a failed check stays after 80 replies"
         assert not trouble_of(test("t1"), failed("t1"), *replies, test("t2"), failed("t2", False)), "a later passing check clears it"
         odd = {"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": ["t9"], "content": "x", "is_error": True}]}}
         odd_call = {"type": "assistant", "message": {"content": [{"type": "tool_use", "id": ["t9"], "name": "Bash", "input": {"command": "pytest"}}]}}
         assert trouble_of(test("t1"), failed("t1"), odd_call, odd), "a list id is no id"
+
+
+MENTIONS = [
+    "grep -rn pytest .", "rg 'npm test' src | head", "git grep -n build", "find . -name tests -type d", "cat tests/test_agents.py | tail -5", "ls build", "cd tests",
+    "mkdir -p build && cd build", "rm -rf build", "echo running tests", "test -f package.json", "if [ -f build ]; then echo yes; fi", "[[ -d tests ]] || exit 1",
+    "git add -A && git commit -m 'Fix the build\n\nnpm test passes now'", 'git commit -m "$(cat <<\'EOF\'\nFix it\n\nRun the tests with make\nEOF\n)"', "# run the tests\nls", "ls  # then make",
+    "cat > notes.md <<'EOF'\npytest\nnpm test\nEOF\nls", "python3 - <<-END\n\tprint('x')\n\tmake\n\tEND", "which pytest", "command -v pytest", "pip install pytest", "npm install --save-dev jest",
+    "python3 -m pip install pytest", "brew install make", "for f in tests/*.py; do wc -l $f; done", "find . -name '*.py' | xargs grep -l pytest", "time sudo grep make /var/log/x", "node gen.js > build/out.txt 2>&1",
+    "ps aux | grep vitest", "echo \"it's\" && grep 'make' x", "sed -n 1,5p tests/a.py", "echo a\\;make", "protest", "ls -la", "",
+    "/usr/bin/grep -rn pytest .", "cat $(pwd)/tests/test_a.py", "cd app && \\\n  grep -rn pytest .", "rtk grep -rn pytest .",
+    ". tests/env.sh && echo hi", "timeout 1.5 cat tests/x", "uv pip install pytest", "uv add pytest", "echo $((1+1)) test", "git commit -m \"don't\" && cat <<EOF > x\nmake\nEOF",
+    "git commit -m \"$(cat <<'EOF'\nit's a \"build\"; make\n  EOF\n)\"", "ssh host <<EOF\nmake\nEOF",
+    "grep -m 1 pytest log.txt", ".venv/bin/python3.12 -m pip install pytest", "git commit -m \"it's $(cat <<'EOF'\nmake\nEOF\n)\"", "cat sh.md <<'EOF'\nmake\nEOF",
+    "git commit -m \"Fix\n\nCloses #12\" && cat > n.md <<'EOF'\nmake\nEOF", "git commit -m \"Fix\n\nMore\" && cat <<'EOF' > \"$f\"\nmake\nEOF",
+    "git commit -m \"Fix\n\nCloses #27\" && git push && gh pr create --body \"$(cat <<'EOF'\nmake the build pass\nEOF\n)\"",
+    "git commit -F - <<'EOF'\nDon't break it\nEOF\ngh pr create --body \"$(cat <<'EOF'\nmake\nEOF\n)\"", "bash scripts/x.sh\ncat > n.md <<'EOF'\nmake\nEOF",
+    "git commit -m \"$(cat <<'EOF'\nmsg\nEOF\n)\" && echo \"x\" && cat > a <<'EOF'\nmake \"it\"\nEOF", "gh pr create --body \"$(cat <<'A'\nx\nA\ncat <<'B'\nmake\nB\n)\"",
+    "gh pr create --body \"$(cat <<'EOF'\nx\nEOF\n | sed 's/a/b/')\" && cat > n.md <<'EOF'\nmake \"it\"\nEOF"]
+RUNS = [
+    "pytest", "npm test", "npm run build", "npm run test:unit -- --watch=false", "go test ./...", "make", "python3 -m pytest", "python3 tests/test_agents.py", "npx jest", "./gradlew build", "uv run pytest",
+    "/opt/homebrew/bin/pytest -q", "'./my tools/../pytest'x; tsc", "cd app && pytest", "cd app; CI=1 NODE_ENV='a b' npm test", "(cd app && npm run lint)", "if ! npm test; then echo no; fi", "time make -j8", "timeout 60 pytest -x",
+    "sudo make", "env CI=1 pytest", "npm \\\n  test", "pytest 2>&1 | tail -20", "grep -c x y || make", "ls tests && pytest", "bash -c \"cd app && npm test\"", "/bin/zsh -lc 'pytest -q'", "git ls-files '*.js' | xargs eslint",
+    "out=\"$(npm test 2>&1)\"; echo \"$out\"", "out=$(pytest -q)", "cat > t.py <<EOF\nx\nEOF\npytest t.py", "cat <<< hello && make", "\"pytest\" -q", "ls\npytest", "pytest & wait", "bash scripts/test.sh", "./build.sh", "cat <<< hello\nmake", "rtk npm test",
+    "pytest -k add", "go test -run remove ./...", "make install", "mvn clean install", "mvn install", "timeout 1.5 pytest", "echo 'use <<X'\nnpm test", "ls # see <<EOF\nmake", "cat <<< make\nmake", "echo $((1 << N))\npytest",
+    "bash <<EOF\nnpm test\nEOF", "bash -o pipefail -c 'npm test'", "bash -eo pipefail -c \"npm test | tail\"", "python3 -m unittest tests.test_a", "pytest -m smoke",
+    "echo '<<EOF'\nmake\nEOF", "ls # see <<EOF\nmake\nEOF", "echo $((1 << N))\npytest\nN", "cat <<EOF\nmake"]
+
+
+def test_a_check_counts_only_when_it_runs():
+    assert [c for c in MENTIONS if agents._runs_check(c)] == [], "these only mention a check"
+    assert [c for c in RUNS if not agents._runs_check(c)] == [], "these run one"
+
+
+def test_a_huge_command_is_read_quickly():
+    pieces = ("a ", "\\\"", "cat <<A\n", "sh -c '", 'sh -c "$(', "a;", "A=1 ", "> ", " ", "-", "#", "\\\n", "$((", "sh ", "sh -a", "<<A ", "A\n<<A", "(", "`", "'", '"', "'\"", "'<<A' ", '"a$(')
+    for piece in pieces:
+        for start in ("", "'", '"'):
+            with within(1):
+                agents._runs_check("make x " + start + piece * (2_000_000 // len(piece)) + "\nA")
+                agents._runs_check("# make\n" + start + piece * (2_000_000 // len(piece)))
 
 
 def test_pull_requests_it_opened():
@@ -1478,7 +1531,7 @@ def test_a_token_log_rewritten_shorter_is_counted_from_its_start():
 def test_the_newest_log_is_counted_first():
     with tempfile.TemporaryDirectory() as tmp:
         root = use_root(tmp)
-        now = time.time()
+        now = NOON
         midnight = time.mktime(time.localtime(now)[:3] + (0, 0, 0, 0, 0, -1))
         stamp = time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime(now))
         reply = lambda id, n: {"type": "assistant", "sessionId": "s1", "cwd": str(root), "timestamp": stamp,
@@ -1487,6 +1540,7 @@ def test_the_newest_log_is_counted_first():
             transcript(root, "-x-app", f"old{i}", [reply(f"o{i}-{j}", 10) for j in range(30)])
             os.utime(root / "projects" / "-x-app" / f"old{i}.jsonl", (midnight + 60 + i,) * 2)
         transcript(root, "-x-app", "new", [reply("n1", 1000)])
+        os.utime(root / "projects/-x-app/new.jsonl", (now,) * 2)
         agents._usage.clear()
         with mock.patch.object(agents, "USAGE_LIMIT", 2000):
             assert agents.tokens(now)["total"] >= 1001, "the newest log is read first, so a short budget reaches it"
