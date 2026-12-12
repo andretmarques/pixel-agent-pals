@@ -560,13 +560,18 @@ def plan(now):
     return out or None
 
 
+_listed = None  # the list the last snapshot read; None before the first one
+
+
 def snapshot():
     now = time.time()
     if PROJECTS.exists():
         os.listdir(PROJECTS)  # raises when the system blocks this folder; a search would only find nothing
     sessions = session_info()
     rooms, home, leads = {}, [], recent_leads(now)
-    listed = [(agent, transcript(agent["sessionId"])) for agent in listing()]  # one search of the projects folder serves both
+    global _listed
+    _listed = listing()  # a detail request reads this, so it starts no command of its own
+    listed = [(agent, transcript(agent["sessionId"])) for agent in _listed]  # one search of the projects folder serves both
     gone = replaced([log for _, log in listed])
     for agent, log in listed:
         if coordinator(log) in gone:  # its project was deleted and made again: the threads leave with its board
@@ -596,7 +601,7 @@ def snapshot():
 def detail(session_id):
     """The panel for one listed agent. The id is only matched, never turned into a path."""
     now = time.time()
-    agent = next((a for a in listing() if a.get("sessionId") == session_id), None)
+    agent = next((a for a in (listing() if _listed is None else _listed) if a.get("sessionId") == session_id), None)
     if agent is None:
         return None
     log = transcript(session_id)
