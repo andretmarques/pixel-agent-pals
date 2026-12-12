@@ -24,7 +24,7 @@ def test_a_made_up_name_becomes_the_first_request():
         assert first_name(tmp, [user("Add a dark mode. It should follow the system."), user("later")], sid="n1") == "Add a dark mode."
         assert first_name(tmp, [tool_only, {**user("hello?"), "isSidechain": True}, user(relay)], sid="n2") == "Fix the login page."
         cut = first_name(tmp, [user(long)], sid="n3")
-        assert cut == "Please tidy every single one of the long and winding…" and len(cut) <= 60, cut
+        assert cut == "Tidy every single one…" and len(cut) <= 24, cut
         for i, (want, raw) in enumerate([("/init", "<command-message>init is analyzing</command-message>\n<command-name>/init</command-name>\n<command-args></command-args>"),
                                          ("/review the login page", "<command-message>review</command-message><command-name>/review</command-name><command-args>the login page</command-args>"),
                                          ("Fix the page.", "<ide_opened_file>a file</ide_opened_file>\nFix the page. Now.")]):
@@ -166,13 +166,13 @@ def test_a_title_in_the_log_names_a_derived_agent():
                 ([ask, title("custom-title", "Mine"), title("ai-title", "Theirs")], "Mine"),
                 ([ask, title("ai-title", "Theirs"), title("custom-title", "Mine")], "Mine"),
                 ([ask, title("ai-title", "  A   spaced\n title ")], "A spaced title"),
-                ([ask, title("ai-title", "x " * 50)], ("x " * 29).rstrip() + "…"),
+                ([ask, title("ai-title", "x " * 50)], ("x " * 12).rstrip() + "…"),
                 ([ask, title("ai-title", "Open /x/projects/beta now")], "Open beta now"),
                 ([ask, title("ai-title", "See https://user:KEY@host.example/r?token=x")], "See host.example"),
-                ([ask, title("ai-title", "\u200b\u202e\x07"), title("ai-title", "   ")], "Please add a dark mode to the page."),
-                ([ask, title("ai-title", 5), title("ai-title", "   ")], "Please add a dark mode to the page."),
-                ([user(json.dumps(title("ai-title", "Fake"))), user("Real words.")], '{"type": "ai-title", "aiTitle": "Fake", "sessionId": "n1"}'),
-                ([{"type": "assistant", "aiTitle": "Not a title", "message": {"content": []}}, ask], "Please add a dark mode to the page."),
+                ([ask, title("ai-title", "\u200b\u202e\x07"), title("ai-title", "   ")], "Add a dark mode…"),
+                ([ask, title("ai-title", 5), title("ai-title", "   ")], "Add a dark mode…"),
+                ([user(json.dumps(title("ai-title", "Fake"))), user("Real words.")], '{"type": "ai-title"…'),
+                ([{"type": "assistant", "aiTitle": "Not a title", "message": {"content": []}}, ask], "Add a dark mode…"),
                 ([{**user("Meta words."), "isMeta": True}, {**user("Summary words."), "isCompactSummary": True},
                   {**user("Display words."), "isVisibleInTranscriptOnly": True}, user("Person words.")], "Person words."),
                 ([{**user('<relay from="coordinator">\n<note>\nFix the login page. Then rest.\n</note>\n</relay>'), "isMeta": True}, user("Later words.")], "Fix the login page."),
@@ -180,7 +180,7 @@ def test_a_title_in_the_log_names_a_derived_agent():
             assert first_name(tmp, records, sid=f"a{i}") == want, (i, records)
         assert first_name(tmp, [ask, title("ai-title", "Theirs")], source="user", sid="g1") == "app-0b", "a given name stays"
         log = root / "projects" / "-x-app" / "a0.jsonl"
-        assert first_name(tmp, [ask], sid="late") == "Please add a dark mode to the page."
+        assert first_name(tmp, [ask], sid="late") == "Add a dark mode…"
         late = root / "projects" / "-x-app" / "late.jsonl"
         with late.open("a") as f:
             f.write(json.dumps(title("ai-title", "Now titled")) + "\n")
@@ -227,9 +227,9 @@ def test_a_log_is_read_once_unless_a_title_may_still_come():
         def name():
             return agents.snapshot()["rooms"][0]["agents"][0]["name"]
         with mock.patch.object(agents, "open", spy, create=True), mock.patch.object(leads, "open", spy, create=True), mock.patch.object(agents, "_pieces", counted):
-            assert name() == "Please add a dark mode to the page."
+            assert name() == "Add a dark mode…"
             opened.clear(), grown.clear()
-            assert name() == "Please add a dark mode to the page."
+            assert name() == "Add a dark mode…"
             assert log not in [p for p, _ in opened] and grown == [], "unchanged: the name is not looked for again"
             late(log, {"type": "ai-title", "aiTitle": "Titled"})
             opened.clear()
@@ -250,6 +250,8 @@ def test_a_late_title_keeps_the_rules_of_an_early_one():
         log = root / "projects" / "-x-app" / "late.jsonl"
         steps = [
             (title("ai-title", "Dark mode"), "Dark mode"),  # a later title replaces the request
+            (title("ai-title", "Fix login token expiry bug"), "Fix login token expiry…"),
+            (title("ai-title", "-" * 24 + " words"), "Fix login token expiry…"),  # nothing to read in the shown part: the earlier title stays
             (title("custom-title", "Mine"), "Mine"),
             (title("ai-title", "Theirs"), "Mine"),  # an AI title does not replace a custom one
             (title("custom-title", "​‮\x07"), "Mine"),  # nothing to read: the earlier one stays
@@ -266,6 +268,54 @@ def test_a_late_title_keeps_the_rules_of_an_early_one():
             assert got == want and len(got) <= 60, (record, got)
 
 
+def test_a_derived_name_is_condensed():
+    CONDENSED = [
+        ("Can you fix the login bug where the token expires too early?", "Fix the login bug…"),
+        ("Please add a dark mode that follows the system setting.", "Add a dark mode…"),
+        ("I want you to refactor the payment service to use the new client", "Refactor the payment…"),
+        ("Hey Claude, could you please write the onboarding guide for new contributors", "Write the onboarding…"),
+        ("Let's implement search filters for the product list", "Implement search…"),
+        ("I'd like you to look at the flaky tests in CI, please", "Look at the flaky tests…"),
+        ("can you run npm test", "Run npm test"),
+        ("Can you make iOS builds faster?", "Make iOS builds faster"),
+        ("Work in /x/projects/beta and read the docs there first", "Work in beta and read…"),
+        ("See https://user:KEY@host.example/r?token=x and fix the login page", "See host.example…"),
+        ("Internationalization of the authentication flow", "Internationalization…"),
+        ("Supercalifragilisticexpialidocious", "Supercalifragilisticexp…"),
+        ("a" * 22 + "\u200d" + "b" * 10, "a" * 22 + "…"),
+        ("修复登录页面的布局，然后检查所有的按钮和链接是否正常工作", "修复登录页面的布局，然后检查所有的按钮和链接是…"),
+        ("Hi-res images look blurry on the retina display", "Hi-res images look…"),
+        ("Please.", "Please."),
+        ("Can you, please!", "Can you, please!"),
+        ("Fix the header", "Fix the header"),
+        ("-" * 24 + " words", ""),
+    ]
+    for said, want in CONDENSED:
+        got = agents._condense(agents._headline(said))
+        assert got == want and len(got) <= 24 and "KEY" not in got, (said, got)
+    assert agents._title("Fix login token expiry bug", True) == "Fix login token expiry…"
+    assert agents._title("Dark mode support", True) == "Dark mode support"
+    assert agents._title("-" * 30 + " fix it", True) is None
+
+
+def test_a_custom_title_is_not_condensed():
+    given = "Please keep this custom title exactly as it was typed, 60 ch"
+    assert len(given) == 60
+    with tempfile.TemporaryDirectory() as tmp:
+        assert first_name(tmp, [user("Please add a dark mode to the page."), {"type": "custom-title", "customTitle": given}], sid="c60") == given
+
+
+def test_requests_that_start_alike_keep_their_difference():
+    with tempfile.TemporaryDirectory() as tmp:
+        root = use_root(tmp)
+        asks = {"s1": "Can you please fix the login page so tokens refresh", "s2": "Can you please fix the signup form so tokens refresh"}
+        for sid, ask in asks.items():
+            transcript(root, "-x-app", sid, [user(ask)])
+            (root / "sessions" / f"{sid}.json").write_text(json.dumps({"sessionId": sid, "nameSource": "derived"}))
+        agents.listing = lambda: [{"sessionId": sid, "cwd": "/x/app", "name": f"app-{sid}", "status": "busy"} for sid in asks]
+        assert sorted(a["name"] for a in agents.snapshot()["rooms"][0]["agents"]) == ["Fix the login page…", "Fix the signup form…"]
+
+
 def test_a_quoted_or_sidechain_title_is_no_title():
     with tempfile.TemporaryDirectory() as tmp:
         root = use_root(tmp)
@@ -274,7 +324,7 @@ def test_a_quoted_or_sidechain_title_is_no_title():
         late(log, {"type": "ai-title", "aiTitle": "Sidechain", "isSidechain": True},
              user(json.dumps({"type": "ai-title", "aiTitle": "Quoted by a person"})),
              text(json.dumps({"type": "custom-title", "customTitle": "Quoted by the agent"})))
-        assert agents.snapshot()["rooms"][0]["agents"][0]["name"] == "Please add a dark mode to the page."
+        assert agents.snapshot()["rooms"][0]["agents"][0]["name"] == "Add a dark mode…"
 
 
 def test_a_title_goes_when_the_log_is_rewritten_shorter():

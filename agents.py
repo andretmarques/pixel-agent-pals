@@ -8,7 +8,7 @@ import calendar, collections, itertools, json, mmap, os, re, shutil, subprocess,
 from pathlib import Path
 
 from common import DATA, HISTORY_BYTES, SYNTHETIC, _items, _message, _number, _synthetic, _uses, modified, parse, plural
-from clean import LOCATIONS, PATH, QUOTED, _asked, _headline, _location, _shorten, _title
+from clean import LOCATIONS, PATH, QUOTED, _asked, _condense, _headline, _location, _shorten, _title
 from shell import _runs_check
 from turns import PLAN_TOOLS, activity, context, describe_tool, finished, progress, question
 from places import HISTORY, UNPLACED, _known, _labels, _loaded, _rooms, label, origin, project, repository, room
@@ -186,7 +186,7 @@ def _note(state, rec):
         state.launched.setdefault(result["backgroundTaskId"], _when(rec))
     kind, notices = rec.get("type"), []
     if isinstance(kind, str) and kind in TITLES and isinstance(rec.get(TITLES[kind]), str):
-        title = _title(rec[TITLES[kind]])
+        title = _title(rec[TITLES[kind]], kind == "ai-title")
         if title:  # nothing to read in it: the earlier title stays
             state.titles[kind] = title
     if kind == "user":  # a notice the agent quotes in its own reply does not finish a command
@@ -370,7 +370,7 @@ def _first_request(lines):
         said = "\n".join(i["text"] for i in _items(rec) if i.get("type") == "text" and isinstance(i.get("text"), str))
         if rec.get("isMeta") and not (said.lstrip().startswith("<relay") and "<note>" in said):  # a request from another session is flagged like Claude Code's own text
             continue
-        said = _headline(_asked(said))
+        said = _condense(_headline(_asked(said)))
         if said:
             return said
     return None
