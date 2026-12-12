@@ -88,6 +88,7 @@ def use_root(tmp):
     agents._labels.clear()
     agents._known.clear()
     agents._loaded[0] = False
+    agents._listed = None
     agents.PROJECTS = root / "projects"
     agents.SESSIONS = root / "sessions"
     agents.HISTORY = places.HISTORY = root / "history.jsonl"  # places reads it to name rooms after a restart, server reads agents.HISTORY
@@ -588,6 +589,6 @@ if __name__ == "__main__":
     for name, fn in [*globals().items(), *(item for m in others for item in vars(m).items())]:
         if name.startswith("test_") and callable(fn):
             agents._labels.clear(), agents._known.clear()  # room names outlive a test's folders
-            agents._loaded[0] = False
+            agents._loaded[0], agents._listed = False, None
             fn()
     print("ok")

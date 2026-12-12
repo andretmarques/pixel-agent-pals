@@ -70,6 +70,23 @@ def test_server_routes_and_key():
             server.server_close()
 
 
+def test_detail_reads_the_last_snapshots_list():
+    with tempfile.TemporaryDirectory() as tmp:
+        root = use_root(tmp)
+        transcript(root, "-x-app", "s1", [call("Bash", "b", command="x", description="Run tests")])
+        runs = []
+
+        def listed():
+            runs.append(1)
+            return [{"sessionId": "s1", "cwd": "/x/app", "name": "Alpha", "status": "busy"}]
+
+        agents.listing = listed
+        assert agents.detail("s1")["name"] == "Alpha" and len(runs) == 1, "no snapshot yet: the command runs, as before"
+        agents.snapshot()
+        agents.detail("s1")
+        assert agents.detail("nope") is None and len(runs) == 2, "after a snapshot a detail request starts no command"
+
+
 def test_poller_keeps_last_good_rooms_on_error():
     with tempfile.TemporaryDirectory() as tmp:
         root = use_root(tmp)
