@@ -280,14 +280,25 @@ def test_a_derived_name_is_condensed():
         ("Can you make iOS builds faster?", "Make iOS builds faster"),
         ("Work in /x/projects/beta and read the docs there first", "Work in beta and read…"),
         ("See https://user:KEY@host.example/r?token=x and fix the login page", "See host.example…"),
-        ("Internationalization of the authentication flow", "Internationalization…"),
-        ("Supercalifragilisticexpialidocious", "Supercalifragilisticexp…"),
-        ("a" * 22 + "\u200d" + "b" * 10, "a" * 22 + "…"),
-        ("修复登录页面的布局，然后检查所有的按钮和链接是否正常工作", "修复登录页面的布局，然后检查所有的按钮和链接是…"),
+        ("Internationalization of the authentication flow", "Internationaliz…"),  # a name cut to one word keeps 15 characters, so "…" fits its line
+        ("Supercalifragilisticexpialidocious", "Supercalifragil…"),
+        ("a" * 14 + "\u200d" + "b" * 10, "a" * 14 + "…"),
+        ("修复登录页面的布局，然后检查所有的按钮和链接是否正常工作", "修复登录页面的布局，然后检查所…"),
         ("Hi-res images look blurry on the retina display", "Hi-res images look…"),
         ("Please.", "Please."),
         ("Can you, please!", "Can you, please!"),
         ("Fix the header", "Fix the header"),
+        ("Fix the broken icon \U0001F469\u200d and the rest", "Fix the broken icon \U0001F469…"),  # no joiner before "…" at a space either
+        ("Would you like me to refactor it?", "Refactor it"),
+        ("Would you like to add a dark mode?", "Add a dark mode"),
+        ("Hi there, fix the login page", "Fix the login page"),
+        ("Can you check, then fix the login page", "Check, then fix…"),  # capitalised with a comma after the first word
+        ("Hello there is a crash on login", "There is a crash…"),  # "there" goes only before a comma, "!" or "." and a space
+        ("Hi there.py crashes", "there.py crashes"),
+        ("Containerization of the services", "Containerizatio…"),
+        ("Troubleshooting the flaky deploy pipeline", "Troubleshooting…"),  # 15 letters: the most a one-word name keeps whole
+        ("Internationalization", "Internationalization"),  # a whole one-word name is not cut
+        ("feature-branch-authentication", "feature-branch…"),
         ("-" * 24 + " words", ""),
     ]
     for said, want in CONDENSED:
@@ -295,6 +306,7 @@ def test_a_derived_name_is_condensed():
         assert got == want and len(got) <= 24 and "KEY" not in got, (said, got)
     assert agents._title("Fix login token expiry bug", True) == "Fix login token expiry…"
     assert agents._title("Dark mode support", True) == "Dark mode support"
+    assert agents._title("Internationalization", True) == "Internationalization"
     assert agents._title("-" * 30 + " fix it", True) is None
 
 

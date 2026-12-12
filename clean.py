@@ -102,8 +102,9 @@ def _headline(said):
     return ""
 
 
+LONG = 16  # longest name cut to one word: 15 letters and "…" fit one line of a 155 px desk name
 SHORT = 24  # longest condensed name: two lines of a 155 px desk name at 1.0625rem bold (390x844, and 12 agents at 1180x820)
-FILLER = re.compile(r"(?i)(?:(?:please|pls|kindly|(?:hi|hey|hello)(?: claude)?|(?:can|could|would|will) (?:you|we)|i(?:['’]d| would) like (?:you )?to"
+FILLER = re.compile(r"(?i)(?:(?:please|pls|kindly|(?:hi|hey|hello)(?: claude| there(?=[,!.]+(?:\s|$)))?|would you like (?:me )?to|(?:can|could|would|will) (?:you|we)|i(?:['’]d| would) like (?:you )?to"
                     r"|i (?:want|need) (?:you )?to|we need to|let['’]?s|help me|go ahead and)(?=[\s,!.:;]|$)[\s,!.:;]*)+")
 SMALL = set("a an the and or but nor for to of in on at by with from into about as so than that which who where when while if is are was be "
             "your my our its their this these those".split())  # words a cut name does not end on
@@ -111,20 +112,17 @@ SMALL = set("a an the and or but nor for to of in on at by with from into about 
 
 def _condense(said):
     """A derived name as a few whole words: a polite or asking opening dropped, then at most SHORT characters, cut after a whole word
-    that says something. Empty when nothing is left to read."""
+    that says something, or at LONG characters when one word is left. Empty when nothing is left to read."""
     rest = FILLER.match(said)
     rest = said[rest.end():] if rest else said
     if rest != said and any(c.isalnum() for c in rest):
         rest = rest.rstrip("?？")
-        first = rest.split(" ", 1)[0]
+        first = rest.split(" ", 1)[0].rstrip(",!.:;")
         said = rest[0].upper() + rest[1:] if first.isalpha() and first.islower() else rest
     if len(said) > SHORT:
         space = said.rfind(" ", 0, SHORT)
-        if space > 0:
-            words = said[:space].split(" ")
-            while len(words) > 1 and words[-1].rstrip(",;:").lower() in SMALL:
-                words.pop()
-            said = " ".join(words).rstrip(",;:-–—") + "…"
-        else:
-            said = said[:SHORT - 1].rstrip("‍") + "…"
+        words = said[:space].split(" ") if space > 0 else [said]
+        while len(words) > 1 and words[-1].rstrip(",;:").lower() in SMALL:
+            words.pop()
+        said = (" ".join(words) if len(words) > 1 else words[0][:LONG - 1]).rstrip(",;:-–—\u200d") + "…"
     return said if any(c.isalnum() for c in said) else ""
