@@ -6,7 +6,7 @@ Shows Claude Code agents as a pixel studio on any screen on the local network. W
 
 - [pals.py](pals.py): the `pixel-agent-pals` command, the login service (launchd or systemd), uninstall, and `statusline`, which saves the plan's limits from Claude Code's status line.
 - [server.py](server.py): key check, pages, JSON, and one snapshot every 10 seconds shared by all viewers.
-- [agents.py](agents.py): reads Claude Code's files into the snapshot, the detail, `follow`, `digest`, `tokens`, the plan, `first_request` and the recent projects and leads. It owns the folders, the plan and the read limits, and re-exports every name other files read as `agents.X`. A name that tests or another file replace on `agents` (the folders, `listing`, the read limits) stays in agents.py with every function that reads it. A test that replaces a name of another module patches that module.
+- [agents.py](agents.py): reads Claude Code's files into the snapshot, the detail, `follow`, `digest`, `tokens`, the plan, `first_request` and the recent projects and leads. It owns the folders, the plan and the read limits, and re-exports every name other files read as `agents.X`. A name that tests or another file replace on `agents` (the folders, `listing`, the read limits) stays in agents.py with every function that reads it. A test that replaces a name of another module patches that module. Exceptions: `HISTORY`, `_labels`, `_identity` and `open` also exist in places.py or leads.py, where tests set or patch them as well, and `project` and `repository` are patched on `agents` only for `recent_projects`, because places.py calls its own copies.
 - [common.py](common.py): what every reader shares: parse, a record's parts, numbers, plurals and the end of the history file.
 - [clean.py](clean.py): the one cleaning step for log text that reaches the page.
 - [shell.py](shell.py): whether a shell command runs a test, build or linter.
@@ -18,7 +18,7 @@ Shows Claude Code agents as a pixel studio on any screen on the local network. W
 - [qr.py](qr.py): the QR code for the link.
 - `web/`: the page. `studio.css` holds the color and size tokens, `studio.js` layout, movement and refresh, `art.js` all pixel art and canvas colors, `scan.html` the page that opens after installing.
 - [install.sh](install.sh): install and update. `.gitattributes` keeps `docs/`, `tests/`, `_tools/` and `.github/` out of the download.
-- `tests/`: `test_agents.py` holds the shared helpers and runs every `tests/test_*.py` beside it, including `test_readme.py`, which fails when the README or its pictures fall behind the code. Each other file covers one part: `test_turns`, `test_history`, `test_follow` (`follow` in agents.py), `test_tokens` (`tokens` in agents.py), `test_shell`, `test_leads`, `test_places`, `test_server`, `test_pals`, and `test_names` (clean.py and room names). No packages.
+- `tests/`: `test_agents.py` holds the shared helpers and runs every `tests/test_*.py` beside it, including `test_readme.py`, which fails when the README or its pictures fall behind the code. Each other file covers one part: `test_turns`, `test_history`, `test_follow` (`follow` in agents.py), `test_tokens` (`tokens` in agents.py), `test_shell`, `test_leads`, `test_places`, `test_server`, `test_pals`, and `test_names` (clean.py, room names, `snapshot` and `recent_projects`). No packages.
 - `_tools/`: `pictures.py` makes every picture in `docs/` and records what they were made from in `docs/pictures.json`; `stamp.py` computes that record. Never edit those by hand.
 
 ## Run and check
