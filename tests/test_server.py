@@ -1,0 +1,208 @@
+"""Checks for the server, the key, the QR code and the poller. Run with the others: python3 tests/test_agents.py"""
+import http.client, json, os, tempfile, threading
+
+import agents, qr
+import server as board
+from test_agents import call, row, text, transcript, use_root
+
+
+def test_the_poller_survives_a_damaged_history():
+    with tempfile.TemporaryDirectory() as tmp:
+        root = use_root(tmp)
+        board.make_server("127.0.0.1", 0).server_close()
+        transcript(root, "-x-app", "s1", [text("hi")])
+        agents.listing = lambda: [{"sessionId": "s1", "cwd": "/x/app", "name": "Alpha", "status": "idle"}]
+        agents.HISTORY.write_bytes(b'\xff\n{"at": 1, "project": [], "family": 7, "seconds": 1}\n')
+        board.shared["previous"] = None
+        board.refresh()
+        assert "error" not in board.shared["state"] and board.shared["state"]["today"]["seconds"] == 0
+        real, agents.recap = agents.recap, lambda *a: 1 / 0
+        try:
+            board.refresh()
+            assert board.shared["state"]["error"] == board.UNREADABLE and board.shared["state"]["rooms"], "the page keeps its rooms and shows the message"
+        finally:
+            agents.recap = real
+        board.refresh()
+        assert "error" not in board.shared["state"]
+
+
+def test_server_routes_and_key():
+    with tempfile.TemporaryDirectory() as tmp:
+        root = use_root(tmp)
+        for name, body in (("studio.html", b"<p>studio</p>"), ("studio.css", b"a{}"), ("studio.js", b"1"), ("art.js", b"2"), ("icon.png", b"png"), ("scan.html", b"{{reach}} {{link}} {{qr}}")):
+            (root / name).write_bytes(body)
+        transcript(root, "-x-app", "s1", [call("Bash", "b", command="x", description="Run tests")])
+        agents.listing = lambda: [{"sessionId": "s1", "cwd": "/x/app", "name": "Alpha", "status": "busy"}]
+        server = board.make_server("127.0.0.1", 0)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        port = server.server_address[1]
+        try:
+            key = (root / "key").read_text().strip()
+            board.refresh()
+
+            def get(path):
+                c = http.client.HTTPConnection("127.0.0.1", port, timeout=30)
+                c.request("GET", path)
+                r = c.getresponse()
+                body = r.read()
+                c.close()
+                return r.status, r.getheader("Cache-Control"), r.getheader("Location"), body
+
+            assert get("/icon.png")[0] == 200
+            assert get("/state.json")[0] == 404, "state needs the key"
+            assert get("/wrong-key/state.json")[0] == 404
+            assert get(f"/{key}")[2] == f"/{key}/"
+            status, cache, _, body = get(f"/{key}/")
+            assert (status, cache, body) == (200, "no-store", b"<p>studio</p>")
+            status, _, _, body = get(f"/{key}/state.json")
+            state = json.loads(body)
+            assert status == 200 and state["rooms"][0]["agents"][0]["activity"] == "Run tests"
+            assert get(f"/{key}/agent/s1.json")[0] == 200
+            assert get(f"/{key}/agent/nope.json")[0] == 404
+            assert get(f"/{key}/agent/../../x.json")[0] == 404
+            assert get(f"/{key}/key")[0] == 404
+            assert get(f"/{key}/../key")[0] == 404
+            assert get(f"/{key}/studio.css")[0] == 200 and get(f"/{key}/art.js")[0] == 200
+            assert get("/nothing")[0] == 404 and get("/scan")[0] == 404
+            assert get(f"/{key}/scan")[3].startswith(f"local http://localhost:0/{key}/ <svg".encode())
+        finally:
+            server.shutdown()
+            server.server_close()
+
+
+def test_poller_keeps_last_good_rooms_on_error():
+    with tempfile.TemporaryDirectory() as tmp:
+        root = use_root(tmp)
+        board.make_server("127.0.0.1", 0).server_close()  # creates the key in the temporary folder
+        transcript(root, "-x-app", "s1", [call("Bash", "b", command="x", description="Run tests")])
+        good = lambda: [{"sessionId": "s1", "cwd": "/x/app", "name": "Alpha", "status": "busy"}]
+
+        def broken():
+            raise OSError("claude not found")
+
+        agents.listing = good
+        board.refresh()
+        agents.listing = broken
+        board.refresh()
+        state = board.shared["state"]
+        assert state["error"] == board.UNREADABLE and state["rooms"][0]["agents"][0]["name"] == "Alpha"
+        agents.listing = good
+        board.refresh()
+        assert "error" not in board.shared["state"]
+
+
+def test_history_failure_keeps_the_page():
+    real, kept = (agents.snapshot, agents.record), dict(board.shared)
+    def full(*a):
+        raise OSError("disk full")
+    agents.snapshot, agents.record = (lambda: {"now": 1, "rooms": [], "today": None}), full
+    try:
+        board.refresh()
+        assert "error" not in board.shared["state"] and board.shared["previous"]["now"] == 1
+    finally:
+        agents.snapshot, agents.record = real
+        board.shared.clear(); board.shared.update(kept)
+
+
+def test_key_file_is_private_and_stable():
+    with tempfile.TemporaryDirectory() as tmp:
+        root = use_root(tmp)
+        board.make_server("127.0.0.1", 0).server_close()
+        first = (root / "key").read_text()
+        assert len(first.strip()) >= 16 and (root / "key").stat().st_mode & 0o777 == 0o600
+        board.make_server("127.0.0.1", 0).server_close()
+        assert (root / "key").read_text() == first, "an existing key is kept"
+
+
+def test_http_content_types_and_missing_files():
+    with tempfile.TemporaryDirectory() as tmp:
+        root = use_root(tmp)
+        (root / "studio.html").write_bytes(b"<p>studio</p>")
+        (root / "icon.png").write_bytes(b"png")
+        agents.listing = lambda: []
+        server = board.make_server("127.0.0.1", 0)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        port = server.server_address[1]
+        key = (root / "key").read_text().strip()
+
+        def get(path):
+            c = http.client.HTTPConnection("127.0.0.1", port, timeout=30)
+            c.request("GET", path)
+            r = c.getresponse()
+            body = r.read()
+            c.close()
+            return r.status, r.getheader("Content-Type"), body
+
+        try:
+            board.refresh()
+            assert get("/icon.png")[1] == "image/png"
+            assert get(f"/{key}/")[1].startswith("text/html")
+            assert get(f"/{key}/state.json")[1] == "application/json"
+            assert get(f"/{key}/studio.css")[0] == 404, "a missing static file is a 404, not a crash"
+            assert get(f"/{key}/agent/none.json")[0] == 404
+            assert get(f"/{key}/?x=1")[0] == 200, "a query string does not change the route"
+        finally:
+            server.shutdown()
+            server.server_close()
+
+
+def test_missing_claude_says_so():
+    real, kept = agents.snapshot, dict(board.shared)
+    def missing():
+        raise FileNotFoundError("claude")
+    agents.snapshot = missing
+    try:
+        board.refresh()
+        assert board.shared["state"]["error"] == board.NOT_FOUND
+    finally:
+        agents.snapshot = real
+        board.shared.clear(); board.shared.update(kept)
+
+
+def test_qr_code():
+    """The squares for a known link. The picture was read back by a real scanner when this was recorded."""
+    import hashlib
+    grid = qr.matrix("http://my-mac.local:7257/abcdefghijklmnopqrstuv/")
+    assert len(grid) == 37 and all(len(row) == 37 and None not in row for row in grid)
+    assert hashlib.sha256(str(grid).encode()).hexdigest()[:16] == "a56ffca57fdb430b"
+    try:
+        qr.matrix("x" * 107)
+        assert False, "a link that doesn't fit must not give a broken code"
+    except ValueError:
+        pass
+
+
+def test_start_does_not_wait_for_a_name_lookup():
+    with tempfile.TemporaryDirectory() as tmp:
+        use_root(tmp)
+        real = board.socket.getfqdn
+        def slow(*a):
+            raise AssertionError("looked up the computer's name")
+        board.socket.getfqdn = slow
+        try:
+            board.make_server("127.0.0.1", 0).server_close()
+        finally:
+            board.socket.getfqdn = real
+
+
+def test_key_is_never_empty():
+    with tempfile.TemporaryDirectory() as tmp:
+        use_root(tmp)
+        board.KEY_FILE.touch()
+        first = board.key()
+        assert len(first) >= 16 and board.key() == first and board.KEY_FILE.stat().st_mode & 0o777 == 0o600
+
+
+def test_blocked_folder_says_so():
+    with tempfile.TemporaryDirectory() as tmp:
+        use_root(tmp)
+        kept, listdir = dict(board.shared), os.listdir
+        def blocked(*a):
+            raise PermissionError(1, "Operation not permitted")
+        agents.os.listdir = blocked
+        try:
+            board.refresh()
+            assert board.shared["state"]["error"] == board.BLOCKED
+        finally:
+            agents.os.listdir = listdir
+            board.shared.clear(); board.shared.update(kept)

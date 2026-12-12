@@ -1,0 +1,96 @@
+"""The history file: record writes stretches of work, recap reads the day back."""
+import json, time
+
+from common import _history_lines, _number, parse
+from places import _labels
+
+
+SLEEP_SECONDS = 120  # two snapshots further apart than this mean the computer slept, or nothing could be read
+KEEP_SECONDS = 86400
+# agent id -> nothing before this moment counts again: that time is saved already, or the agent was not working.
+# shortcut: a restart forgets it, so a question answered just before one counts as work.
+_counted = {}
+
+
+def began(a):
+    """When the current stretch of work started: the later of the status change and the last time already counted."""
+    return max(filter(None, (a.get("since"), _counted.get(a["id"]))), default=None)
+
+
+def people(s):
+    """(project, agent) for everyone in a snapshot, at home or not."""
+    return [(r["project"], a) for r in s["rooms"] for a in r["agents"]] + [(a["project"], a) for a in s["home"]]
+
+
+def record(history, before, after, now):
+    """Appends one line per main agent whose stretch of work ended since the previous snapshot."""
+    def index(s):
+        return {a["id"]: (a, where) for where, a in people(s)}
+    new, lines = index(after), []
+    for sid, (a, where) in (index(before).items() if before else ()):
+        start = began(a)
+        if a["state"] != "Working" or not start:
+            continue
+        slept, (cur, there) = now - before["now"] > SLEEP_SECONDS, new.get(sid, (None, None))
+        moved = cur and (cur["since"] or 0) > (a["since"] or 0)
+        if not slept and cur and cur["state"] == "Working" and not moved and there == where:  # another room ends the stretch
+            continue
+        end = before["now"] if slept else min(max(cur["since"], before["now"]), now) if moved and cur["since"] > start else now
+        if end - start >= 1:
+            lines.append({"at": end, "id": sid, "name": a["name"], "project": where, "family": a["family"], "seconds": int(end - start),
+                          **({"folder": _labels[where]} if where in _labels else {})})  # so a restart finds the names again
+        _counted[sid] = now if slept else end
+    for sid, (a, _) in new.items():
+        if a["state"] != "Working" or not (a["since"] or sid in _counted):
+            _counted[sid] = now
+    for sid in [k for k, v in _counted.items() if k not in new and v < now - KEEP_SECONDS]:
+        del _counted[sid]
+    if lines:
+        with history.open("a") as f:
+            for line in lines:
+                f.write(json.dumps(line) + "\n")
+
+
+def recap(history, now, rooms=()):
+    """Seconds worked since midnight: the total, then by project and by agent, most first. Work still running counts."""
+    midnight = time.mktime(time.localtime(now)[:3] + (0, 0, 0, 0, 0, -1))
+    rows = {}  # (project, id) -> [name, family, seconds, spans]; old lines without an id group per project
+
+    def add(where, sid, name, kind, start, end):
+        secs = int(end - max(start, midnight))
+        if secs > 0:
+            row = rows.setdefault((where, sid), [name, kind, 0, []])
+            row[:2] = name, kind  # the latest name wins
+            row[2] += secs
+            row[3].append([int(max(start, midnight)), int(end)])
+    for line in _history_lines(history):
+        try:
+            e = parse(line)
+            where, kind, sid, name = e.get("project", "No project"), e.get("family", "unknown"), e.get("id"), e.get("name")
+            if not (all(isinstance(x, str) for x in (where, kind)) and all(x is None or isinstance(x, str) for x in (sid, name))
+                    and _number(e["at"]) and _number(e["seconds"])):
+                continue
+            add(where, sid if sid and name else None, name if sid and name else "Earlier work", kind, e["at"] - e["seconds"], e["at"])
+        except (ValueError, KeyError, TypeError, AttributeError):
+            continue
+    for room in rooms:
+        for a in room["agents"]:
+            if a["state"] == "Working" and began(a):
+                add(room["project"], a["id"], a["name"], a["family"], began(a), now)
+    projects = {}
+    for (where, _), (name, kind, secs, spans) in rows.items():
+        projects.setdefault(where, []).append({"name": name, "family": kind, "seconds": secs, "spans": merged(spans)})
+    out = [{"project": where, "seconds": sum(r["seconds"] for r in people), "agents": sorted(people, key=lambda r: -r["seconds"])} for where, people in projects.items()]
+    out.sort(key=lambda p: -p["seconds"])
+    return {"seconds": sum(p["seconds"] for p in out), "projects": out}
+
+
+def merged(spans, gap=60):
+    """Stretches of work in time order, those less than `gap` seconds apart joined, for the day's timeline."""
+    out = []
+    for start, end in sorted(spans):
+        if out and start - out[-1][1] <= gap:
+            out[-1][1] = max(out[-1][1], end)
+        else:
+            out.append([start, end])
+    return out
