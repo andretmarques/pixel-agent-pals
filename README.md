@@ -87,9 +87,9 @@ On a TV across the room, add `?tv` to the end of the link. When an agent asks a 
 
 ## Who's who
 
-The hat tells you the model, and the bars next to it on the desk show the effort level. Subagents show up as small helpers in front of the desk they work for. A project coordinator has no hat, because your computer can't see which model it uses.
+The hat tells you the model, and the bars next to it on the desk show the effort level. Subagents show up as small helpers in front of the desk they work for. A project coordinator is violet and wears a headset: it marks the role, since your computer can't see which model a coordinator uses.
 
-![Fable wears a wizard hat, Opus a crown, Sonnet a beret, Haiku a sprout, and any other model has no hat](docs/cast.png)
+![Fable wears a wizard hat, Opus a crown, Sonnet a beret, Haiku a sprout, any other model has no hat, and a project coordinator is violet with a headset](docs/cast.png)
 
 ## Commands
 

@@ -18,6 +18,7 @@ const COATS = {
   opus: { body: '#e08763', hi: '#f0a282', lo: '#bf6745', hat: '#f7cb55', trim: '#b3322b' },
   sonnet: { body: '#55b8ab', hi: '#7acfc3', lo: '#3b9589', hat: '#a63d5f', trim: '#c9587c' },
   haiku: { body: '#f0bf57', hi: '#fad583', lo: '#cf9932', hat: '#4f9a42', trim: '#7cc267' },
+  lead: { body: '#a58fd8', hi: '#bdaae8', lo: '#8470bb', hat: '#5d5670', trim: '#f5c84f' },
   unknown: { body: '#a3afaa', hi: '#bac4c0', lo: '#818e88', hat: '#818e88', trim: '#818e88' },
 };
 const HATS = {
@@ -25,7 +26,10 @@ const HATS = {
   opus: ['.A...AA...A.', '.AA.AAAA.AA.', '.AAAAAAAAAA.', '.AAaAAAAaAA.'],
   sonnet: ['......a.....', '..AAAAAAAAA.', '.AaAAAAAAAAA', 'AAAAAAAAAAAA'],
   haiku: ['.aa....aa...', '..aaA.Aaa...', '....AAA.....', '.....A......'],
+  lead: ['..AAAAAAAA..', 'AA........AA'],   // the band of a coordinator's headset
 };
+// Its ear cups and mic, from one column left of the body and its top row.
+const HEADSET = ['A............A', 'AA..........AA', 'AA..........AA', '.A............', '..AAa.........'];
 
 function rect(c, x, y, w, h, color) {
   c.fillStyle = color;
@@ -70,6 +74,7 @@ function paintMascot(family, pose, frame, blink) {
   rect(c, x, y, w, 1, coat.hi);
   rect(c, x, y + h - 1, w, 1, coat.lo);
   rect(c, x + w - 1, y + 1, 1, h - 1, coat.lo);
+  if (family === 'lead') stamp(c, HEADSET, x - 1, y, coat);
 
   const armY = y + (small ? 2 : 3);
   if (pose === 'wave') {
@@ -96,10 +101,12 @@ function paintMascot(family, pose, frame, blink) {
   if (pose === 'wave') rect(c, x + w / 2 - 1, eyeY + (small ? 1 : 2), 2, 1, INK);
 
   const hat = HATS[family];
-  if (hat) hat.forEach((row, r) => [...row].forEach((p, i) => {
-    if (p !== '.') rect(c, (small ? 4 : 4) + i, y - hat.length + r, 1, 1, p === 'A' ? coat.hat : coat.trim);
-  }));
+  if (hat) stamp(c, hat, 4, y - hat.length, coat);
   return el;
+}
+
+function stamp(c, rows, left, top, coat) {
+  rows.forEach((row, r) => [...row].forEach((p, i) => { if (p !== '.') rect(c, left + i, top + r, 1, 1, p === 'A' ? coat.hat : coat.trim); }));
 }
 
 /** Scale2x: doubles the art and rounds its stair steps, so big mascots keep the room's pixel size. */

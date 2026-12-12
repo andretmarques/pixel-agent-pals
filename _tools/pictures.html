@@ -36,10 +36,10 @@
   const front = scene.querySelector('.front'), f = front?.getContext('2d');
   if (front) { front.width = w; front.height = h; front.style.width = `${w * S}px`; }
   if (canvas) { canvas.width = w; canvas.height = h; canvas.style.width = `${w * S}px`; }
-  const names = [['fable', 'Fable', 'Wizard hat'], ['opus', 'Opus', 'Crown'], ['sonnet', 'Sonnet', 'Beret'], ['haiku', 'Haiku', 'Sprout'], ['unknown', 'Any other', 'Plain']];
+  const names = [['fable', 'Fable', 'Wizard hat'], ['opus', 'Opus', 'Crown'], ['sonnet', 'Sonnet', 'Beret'], ['haiku', 'Haiku', 'Sprout'], ['unknown', 'Any other', 'Plain'], ['lead', 'Coordinator', 'Headset']];
   const add = (className, style, html) => { const d = document.createElement('div'); d.className = className; d.style.cssText = style; d.innerHTML = html; scene.append(d); };
 
-  if (scene.id === 'cast') names.forEach(([, name, hat], i) => add('plate', `left:${48 + i * 240}px;top:262px;width:224px;height:116px`, `<span class="name" style="font-size:25px">${name}</span><span class="line" style="font-size:18px">${hat}</span>`));
+  if (scene.id === 'cast') names.forEach(([, name, hat], i) => add('plate', `left:${48 + i * 200}px;top:262px;width:184px;height:116px`, `<span class="name" style="font-size:25px">${name}</span><span class="line" style="font-size:18px">${hat}</span>`));
   if (scene.id === 'light') ['day', 'evening', 'night'].forEach((name, i) => {
     const cut = [['0 0', '39% 0', '31% 100%', '0 100%'], ['39.3% 0', '71% 0', '63% 100%', '31.3% 100%'], ['71.3% 0', '100% 0', '100% 100%', '63.3% 100%']][i];
     add('', `position:absolute;inset:0;clip-path:polygon(${cut})`, `<img src="shot-${name}.png" width="1280" style="display:block">`);
@@ -68,7 +68,7 @@
     if (scene.id === 'cast') {
       art.shell(c, w, h, 62, art.WALLS[2]);
       art.stringLights(c, w, t, false);
-      names.forEach(([family], i) => { const x = 40 + i * 60; art.desk(c, x - 30, 60, 60, 32); art.drawMascot(c, x, 61, family, ['stand', 'wave', 'stand', 'wave', 'stand'][i], flip(2, i)); });
+      names.forEach(([family], i) => { const x = 35 + i * 50; art.desk(c, x - 25, 60, 50, 32); art.drawMascot(c, x, 61, family, ['stand', 'wave', 'stand', 'wave', 'stand', 'wave'][i], flip(2, i)); });
     }
     if (scene.id === 'phones') {
       art.shell(c, w, h, h - 40, art.WALLS[4]); art.stringLights(c, w, t, true);
