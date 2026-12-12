@@ -24,7 +24,7 @@ It works on macOS and Linux with Python 3.9 or newer, which you most likely have
 
 ### Answer the agent that's waiting for you
 
-An agent with a question stops working until you notice. Here it walks to the front desk, plays a short chime once, and holds up the question so you can read it from your chair.
+An agent with a question stops working until you notice. Here it walks to the front desk, plays a short chime once, and holds up the question so you can read it from your chair. A long question shows its first three lines and ends in an ellipsis; tap it to read the rest.
 
 ![A mascot at the front desk with the question: Should the crater photo stay on phones, or make room for the sign-up button?](docs/question.png)
 

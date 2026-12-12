@@ -2,10 +2,11 @@ import * as art from './art.js';
 
 const REFRESH = 10000, FPS = 12, WALK = 46, WAVE = 1.6, DARK = 0.8, VISIT = 6, STROLL = 4;   // seconds: the goodbye wave, the lights going out, a coordinator's stop at a desk, and its pause between steps at its board
 const LOBBY = 52, HIGH_WALL = 100;      // art pixels
-const PLATE = 6.5, BOARD = 19.5, SOUND = 5.5, CALL = 8;   // rem: name plate height, whiteboard with its button, button alone, narrowest question
+const PLATE = 6.5, BOARD = 19.5, SOUND = 5.5, CALL = 8, ASK = 5.6;   // rem: name plate height, whiteboard with its button, button alone, narrowest question, a call's name and three lines of its question with its padding
 // Roomy first. When a screen such as a tablet can't hold every room, desks narrow and walls drop until it does,
-// so the rooms never scroll away from the front desk: [narrowest desk in rem, lowest wall in art pixels, pixel sizes, air under each row].
-const FITS = [[11.75, 66, [5, 4, 3], 20], [10.5, 56, [4, 3], 8], [10.5, 46, [3, 2], 6]];
+// so the rooms never scroll away from the front desk: [narrowest desk in rem, lowest wall in art pixels, pixel sizes, air under each row, name plate height in rem (PLATE when left out)].
+// At the smallest pixels, desks first close up (8.75rem keeps the 124 px plate), then narrow, then the walls and plates drop.
+const FITS = [[11.75, 66, [5, 4, 3], 20], [10.5, 56, [4, 3], 8], [10.5, 46, [3, 2], 6], [8.75, 46, [2], 6], [7.375, 46, [2], 6], [7.375, 40, [2], 6, 5.75]];
 const HELPER = { big: 34, mini: 17 }, BESIDE = 24, PACE = 12;   // floor each helper needs, room for a coordinator beside a thread in line, and how far it paces at its board, in art pixels
 const EFFORTS = { low: 'Low', medium: 'Medium', high: 'High', xhigh: 'Extra high', max: 'Max' };
 
@@ -99,11 +100,11 @@ function put(node, zone, x, y, w, h) {
 
 /* ---------- Layout: rooms share rows, every row is as tall as the screen allows ---------- */
 
-function pack(scale, [desk, wall] = FITS[0], counted) {
+function pack(scale, [desk, wall, , , plate = PLATE] = FITS[0], counted) {
   const css = getComputedStyle(document.documentElement), rem = parseFloat(css.fontSize);
   const band = standalone ? Math.ceil(parseFloat(css.getPropertyValue('--s6')) / scale) : 0;   // art pixels kept free above everything
   const w = Math.ceil(document.documentElement.clientWidth / scale), phone = w < 180;
-  const max = Math.max(1, Math.floor(w / Math.ceil((desk * rem) / scale))), front = Math.ceil((PLATE * rem) / scale);
+  const max = Math.max(1, Math.floor(w / Math.ceil((desk * rem) / scale))), front = Math.ceil((plate * rem) / scale);
   const rooms = data.rooms.map((room) => ({ ...room, cols: Math.min(room.agents.length, max) }));
   let rows = [];
   for (const room of rooms) {
@@ -135,8 +136,9 @@ function pack(scale, [desk, wall] = FITS[0], counted) {
   if (hideBoard) board = Math.ceil((SOUND * rem) / scale);
   const calls = phone ? waiting : Math.min(waiting, Math.max(1, Math.floor(free() / call)));
   const note = phone && data.home.length ? Math.ceil((3 * rem) / scale) : 0;   // the "gone home" sign takes a line of its own on a phone
-  const lobbyH = phone ? 20 + note + 36 * Math.max(1, waiting) + Math.ceil((7 * rem) / scale) : LOBBY;
-  return { scale, w, wall, phone, front, lineH, rows, board, hideBoard, from, calls, note, lobbyH, band, min: (counted ? band : 0) + lobbyH + rows.reduce((sum, r) => sum + r.min, 0) };
+  const callH = phone ? 32 : Math.max(34, Math.ceil((ASK * rem) / scale));   // the front desk grows with the call, waiting or not, so the rooms don't jump
+  const lobbyH = phone ? 20 + note + 36 * Math.max(1, waiting) + Math.ceil((7 * rem) / scale) : LOBBY + callH - 34;
+  return { scale, w, wall, phone, callH, front, lineH, rows, board, hideBoard, from, calls, note, lobbyH, band, min: (counted ? band : 0) + lobbyH + rows.reduce((sum, r) => sum + r.min, 0) };
 }
 
 function layout() {
@@ -431,8 +433,8 @@ function labels() {
 
   const line = queue().slice(0, plan.calls), more = queue().length - line.length, spots = callSpots(), { lobby, phone, board, from } = plan;
   if (line.length) $('.queue').replaceChildren(...line.map((a, k) => {
-    const { left, width } = spots[k], h = phone ? 32 : 34, tiny = width * s < 130;
-    const call = put(el('button', tiny ? 'call tiny' : 'call', el('b', '', a.name), tiny ? '' : el('span', 'clip', a.activity)), lobby, left, phone ? spots[k].y - 31 : lobby.h - 41, width, h);
+    const { left, width } = spots[k], h = plan.callH;
+    const call = put(el('button', 'call', el('b', '', a.name), el('span', 'clip', a.activity)), lobby, left, phone ? spots[k].y - 31 : lobby.h - 7 - h, width, h);
     call.type = 'button'; call.dataset.open = a.id; call.dataset.for = a.id;
     return call;
   }), more ? put(el('span', 'more', `+${more} waiting at their desks`), lobby, lobby.w - board - 8, 9) : '');
