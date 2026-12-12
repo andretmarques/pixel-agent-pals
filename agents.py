@@ -1,6 +1,6 @@
 """Lists Claude Code's agents and reads their logs: what each is doing, its task list, its timing and the daily history.
 
-The parts nobody replaces from outside live in common, clean, shell, turns, places, history and leads. Names agents.py does not use itself are imported because server.py, demo.py, pals.py, _tools and the tests read them as `agents.X`.
+The other parts live in common, clean, shell, turns, places, history and leads. Names agents.py does not use itself are imported because server.py, demo.py, pals.py, _tools and the tests read them as `agents.X`.
 
 Claude Code's files under ~/.claude are undocumented, so every read tolerates missing or half-written data.
 """
