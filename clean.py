@@ -60,7 +60,7 @@ _NAMED = r"[^" + ENDS + r"/?#:" + AT + r"]{0,200}"
 # shortcut: a password with a / or a site of one label (db) is not read as a login; a real URL ends the login at /, and a one-label site is no web address. Upgrade when such names show.
 # The second way in is a login with a password and a site (of any form) that ends the text or is followed by no more address: an email has no password, so it stays.
 BARE = re.compile(_START + r"(?:" + _NAMED + r"(?::(?!\d+[/?#])\S{0,200}?)?[" + AT + r"](?=" + _HOST + r"[/?#])"
-                  r"|" + _NAMED + r":(?!\d+[/?#])[^\s/]{0,200}?[" + AT + r"](?=" + _SITE + r"(?:\.(?![\w." + AT + r"-])|(?![\w." + AT + r"-]))(?!:\S))"
+                  r"|" + _NAMED + r":(?!\d+[/?#])[^\s/]{0,200}?[" + AT + r"](?=" + _SITE + r"\.*(?![\w." + AT + r"-])(?!:\S))"
                   r"|(?=" + _HOST + r"[/?#]))(?P<address>[^" + ENDS + "]+)")
 SENTENCE = re.compile(r"(?<!\.[^\W\d_])[.!?]+(?=\s|$)|[。！？।॥۔؟]+")  # not the dot of "e.g." or "U.S."
 PREFIX, SENTENCE_MIN = 4000, 8  # characters of a request read; shortest sentence
