@@ -54,12 +54,13 @@ LOCATIONS = re.compile(  # shortcut: an unquoted folder name with a space is cut
 # A user name and password before the site go with the match, and a port of digits before / is no password. Labels, parts, the user name and the password are capped, so each start does bounded work.
 AT = "@＠﹫"  # the at-sign, full-width and small
 _HOST = (r"(?:(?:[\w-]{1,63}\.){1,29}(?!(?i:" + FILES + r")\.?[/?#:])[^\W\d_]{2,24}\.?|(?i:localhost)|\d{1,3}(?:\.\d{1,3}){3}(?!/\d))(?::\d+)?")
-_SITE = r"(?:(?:(?:[\w-]{1,63}\.){1,29}[\w-]{1,63}\.?|(?i:localhost))(?::\d+)?)"  # any dotted site: a password makes it an address
+_SITE = r"(?:(?:(?:[\w-]{1,63}\.){1,29}[\w-]{1,63}|(?i:localhost))(?::\d+)?)"  # any dotted site: a password makes it an address
 _START = r"(?:(?<![\w/\\~-])(?<![\w-]\.)|(?<=//))(?![(\[{<\"'`])"
 _NAMED = r"[^" + ENDS + r"/?#:" + AT + r"]{0,200}"
+# shortcut: a password with a / or a site of one label (db) is not read as a login; a real URL ends the login at /, and a one-label site is no web address. Upgrade when such names show.
 # The second way in is a login with a password and a site (of any form) that ends the text or is followed by no more address: an email has no password, so it stays.
 BARE = re.compile(_START + r"(?:" + _NAMED + r"(?::(?!\d+[/?#])\S{0,200}?)?[" + AT + r"](?=" + _HOST + r"[/?#])"
-                  r"|" + _NAMED + r":(?!\d+[/?#])[^\s/]{0,200}?[" + AT + r"](?=" + _SITE + r"(?![\w." + AT + r"-])(?!:\S))"
+                  r"|" + _NAMED + r":(?!\d+[/?#])[^\s/]{0,200}?[" + AT + r"](?=" + _SITE + r"(?:\.(?![\w." + AT + r"-])|(?![\w." + AT + r"-]))(?!:\S))"
                   r"|(?=" + _HOST + r"[/?#]))(?P<address>[^" + ENDS + "]+)")
 SENTENCE = re.compile(r"(?<!\.[^\W\d_])[.!?]+(?=\s|$)|[。！？।॥۔؟]+")  # not the dot of "e.g." or "U.S."
 PREFIX, SENTENCE_MIN = 4000, 8  # characters of a request read; shortest sentence
