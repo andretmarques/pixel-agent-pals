@@ -10,7 +10,7 @@ QUOTED = re.compile(r"[\"'](~?/[^\"'\n]+)[\"']")  # quoted, so a folder name may
 
 def _title(value, derived=False):
     """A title as the page shows it, cleaned as a request is and condensed when Claude Code wrote it, or None when it has nothing to read in it."""
-    title = _fit(_shorten(INVISIBLE.sub("", value[:PREFIX])))
+    title = _fit(_shorten(INVISIBLE.sub("", html.unescape(value[:PREFIX]))))
     title = _condense(title) if derived else title
     return title if any(c.isalnum() for c in title) else None
 
@@ -52,8 +52,14 @@ LOCATIONS = re.compile(  # shortcut: an unquoted folder name with a space is cut
     "|" + PATH.pattern + "/?")
 # A web address without https:// or www., read in what LOCATIONS left: it starts a word and has a site with a dot, localhost or an IP address, then /, ? or #.
 # A user name and password before the site go with the match, and a port of digits before / is no password. Labels, parts, the user name and the password are capped, so each start does bounded work.
-BARE = re.compile(r"(?:(?<![\w/\\~-])(?<![\w-]\.)|(?<=//))(?![(\[{<\"'`])(?:[^" + ENDS + r"/?#:@]{0,200}(?::(?!\d+[/?#])\S{0,200}?)?@)?"
-                  r"(?=(?:(?:[\w-]{1,63}\.){1,29}(?!(?i:" + FILES + r")\.?[/?#:])[^\W\d_]{2,24}\.?|(?i:localhost)|\d{1,3}(?:\.\d{1,3}){3}(?!/\d))(?::\d+)?[/?#])(?P<address>[^" + ENDS + "]+)")
+AT = "@＠﹫"  # the at-sign, full-width and small
+_HOST = (r"(?:(?:[\w-]{1,63}\.){1,29}(?!(?i:" + FILES + r")\.?[/?#:])[^\W\d_]{2,24}\.?|(?i:localhost)|\d{1,3}(?:\.\d{1,3}){3}(?!/\d))(?::\d+)?")
+_START = r"(?:(?<![\w/\\~-])(?<![\w-]\.)|(?<=//))(?![(\[{<\"'`])"
+_NAMED = r"[^" + ENDS + r"/?#:" + AT + r"]{0,200}"
+# The second way in is a login with a password and a site that ends the text or is followed by no more address: an email has no password, so it stays.
+BARE = re.compile(_START + r"(?:" + _NAMED + r"(?::(?!\d+[/?#])\S{0,200}?)?[" + AT + r"](?=" + _HOST + r"[/?#])"
+                  r"|" + _NAMED + r":(?!\d+[/?#])[^\s/?#]{0,200}?[" + AT + r"](?=" + _HOST + r"(?![\w." + AT + r"-]))"
+                  r"|(?=" + _HOST + r"[/?#]))(?P<address>[^" + ENDS + "]+)")
 SENTENCE = re.compile(r"(?<!\.[^\W\d_])[.!?]+(?=\s|$)|[。！？।॥۔؟]+")  # not the dot of "e.g." or "U.S."
 PREFIX, SENTENCE_MIN = 4000, 8  # characters of a request read; shortest sentence
 OPENS = {")": "(", "]": "[", "}": "{", ">": "<"}  # a closing bracket and the one that opens it
@@ -68,7 +74,7 @@ def _location(m):
     if m["address"]:  # only the site: the rest can hold a key
         address = m["address"].rstrip(")]}>\"'`.,;:!?*_")
         parts = re.split(r"[/?#\\]", address, maxsplit=1)
-        site = parts[0].rsplit("@", 1)[-1]
+        site = re.split("[%s]" % AT, parts[0])[-1]
         site = re.sub(r"(?i)^www\.", "", re.match(r"\[[\da-fA-F:.]*\]|[\w.-]*", site)[0])
         tail = m["address"][len(address):]
         if len(parts) > 1:  # after a path the key can end in _ or *, or close a bracket it opened

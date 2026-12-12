@@ -619,3 +619,16 @@ def test_a_path_of_the_start_folder_is_looked_up_once_per_record():
         with mock.patch.object(agents, "project", lambda c: calls.append(c) or real(c)):
             assert agents.recent_projects(log) == [["start"]]
         assert len(calls) == 1, calls
+
+
+def test_a_login_before_a_site_never_shows_in_a_name():
+    ats = ["@", "&#64;", "&#x40;", "&commat;", "＠", "﹫"]
+    ends = ["", " now", ", now", "; now", ") now", ". now", "/r now"]
+    for at in ats:
+        for end in ends:
+            for lead in ("", "Fix the login page so tokens refresh "):
+                said = f"{lead}USRNM:SECRETPW{at}host.example{end}"
+                for name in (agents._title(said, True), agents._title(said), agents._condense(agents._headline(agents._asked(said)))):
+                    assert "SECRETPW" not in name and "USRNM" not in name, (said, name)
+    assert agents._shorten("Write to alice@example.com today") == "Write to alice@example.com today", "an email has no password and stays"
+    assert agents._shorten("Use USRNM:SECRETPW@host.example now") == "Use host.example now"
