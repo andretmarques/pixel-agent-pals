@@ -626,9 +626,14 @@ def test_a_login_before_a_site_never_shows_in_a_name():
     ends = ["", " now", ", now", "; now", ") now", ". now", "/r now"]
     for at in ats:
         for end in ends:
-            for lead in ("", "Fix the login page so tokens refresh "):
+            for lead in ("", "Fix the login page so "):
                 said = f"{lead}USRNM:SECRETPW{at}host.example{end}"
                 for name in (agents._title(said, True), agents._title(said), agents._condense(agents._headline(agents._asked(said)))):
                     assert "SECRETPW" not in name and "USRNM" not in name, (said, name)
+    for pw in ("PW?x", "PW#x", "a?b#c"):
+        assert agents._shorten(f"Use USRNM:{pw}@host.example now") == "Use host.example now", pw
+    for site in ("host.example-x", "host.ex4", "host.example_x"):
+        assert agents._shorten(f"Use USRNM:SECRETPW@{site} now") == f"Use {site} now", site
+    assert agents._shorten("See https://USRNM:SECRETPW\uff20host.example/x") == "See host.example"
     assert agents._shorten("Write to alice@example.com today") == "Write to alice@example.com today", "an email has no password and stays"
     assert agents._shorten("Use USRNM:SECRETPW@host.example now") == "Use host.example now"
