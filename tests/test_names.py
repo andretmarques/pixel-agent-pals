@@ -3,7 +3,7 @@ import json, os, random, re, shutil, sys, tempfile, threading, time
 from pathlib import Path
 from unittest import mock
 
-import agents
+import agents, leads, places
 from test_agents import NOON, call, compact, make_repo, row, snap, text, use_root, transcript, user, within
 
 
@@ -226,7 +226,7 @@ def test_a_log_is_read_once_unless_a_title_may_still_come():
 
         def name():
             return agents.snapshot()["rooms"][0]["agents"][0]["name"]
-        with mock.patch.object(agents, "open", spy, create=True), mock.patch.object(agents, "_pieces", counted):
+        with mock.patch.object(agents, "open", spy, create=True), mock.patch.object(leads, "open", spy, create=True), mock.patch.object(agents, "_pieces", counted):
             assert name() == "Please add a dark mode to the page."
             opened.clear(), grown.clear()
             assert name() == "Please add a dark mode to the page."
@@ -329,7 +329,7 @@ def test_an_idle_session_keeps_its_title_and_is_not_read_again():
         os.utime(log, (old, old))
         assert agents.snapshot()["rooms"][0]["agents"][0]["name"] == "Kept title"
         assert log not in agents._followed, "the follow state of a day-old log is dropped"
-        with mock.patch.object(agents, "open", spy, create=True):
+        with mock.patch.object(agents, "open", spy, create=True), mock.patch.object(leads, "open", spy, create=True):
             assert agents.snapshot()["rooms"][0]["agents"][0]["name"] == "Kept title"
         assert log not in opened, "the title is kept, so the log is not read again"
 
@@ -530,7 +530,7 @@ def test_labels_hold_under_threads_and_many_folders():
             def __contains__(self, name):
                 time.sleep(0.0002)  # lets another thread in between a check and a change
                 return dict.__contains__(self, name)
-        with mock.patch.object(agents, "_labels", Slow()):
+        with mock.patch.object(places, "_labels", Slow()):
             [t.start() for t in threads]
             [t.join() for t in threads]
         assert not errors and all(m == seen[0] for m in seen) and len(set(seen[0].values())) == 60, errors
@@ -539,7 +539,7 @@ def test_labels_hold_under_threads_and_many_folders():
         for d in many:
             d.mkdir(parents=True)
             agents.label(d)
-        with within(0.5), mock.patch.object(agents, "_identity") as on_disk:
+        with within(0.5), mock.patch.object(places, "_identity") as on_disk:
             for d in many:
                 agents.label(d)
         assert not on_disk.called, "a known folder is named without a look at the disk"

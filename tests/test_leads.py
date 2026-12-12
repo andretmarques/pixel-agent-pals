@@ -1,0 +1,163 @@
+"""Checks for Claude project coordinators. Run with the others: python3 tests/test_agents.py"""
+import os, tempfile, time
+from pathlib import Path
+from unittest import mock
+
+import agents, leads
+from test_agents import call, compact, lines_of, make_repo, named, spawned, text, transcript, use_root, user
+
+
+def test_a_coordinator_is_read_from_the_note_that_started_a_thread():
+    with tempfile.TemporaryDirectory() as tmp:
+        root = use_root(tmp)
+        cases = {
+            "t1": [spawned("session_01Lead"), text("on it")],
+            "t2": [{"type": "user", "isMeta": True, "message": {"role": "user", "content": "<system-reminder>x</system-reminder>"}}, spawned("session_01Lead")],
+            "own": [user('<relay from="coordinator" session="session_01Fake"><note>typed</note></relay>')],  # a person typing one
+            "peer": [{**spawned("session_01Lead"), "message": {"content": '<relay from="thread" session="session_01Lead">'}}],
+            "odd": [spawned("session_01Le/../ad")],  # only a plain id goes into a link
+            "plain": [user("fix it"), spawned("session_01Late")],
+            "side": [{**spawned("session_01Side"), "isSidechain": True}, user("hi")],
+            "none": [text("no request yet")],
+        }
+        for sid, records in cases.items():
+            transcript(root, "-x-app", sid, records)
+        found = {sid: agents.coordinator(agents.transcript(sid)) for sid in cases}
+        assert found == {"t1": "session_01Lead", "t2": "session_01Lead", "own": None, "peer": None, "odd": None, "plain": None, "side": None, "none": None}, found
+        assert agents.coordinator(None) is None and agents.coordinator(root / "missing.jsonl") is None
+        log = agents.transcript("none")
+        with log.open("a") as f:
+            f.write(compact(spawned("session_01Later")) + "\n")
+        assert agents.coordinator(log) == "session_01Later", "a log read before its first request is read again when it grows"
+
+
+def test_threads_of_one_claude_project_share_one_desk():
+    """A project's threads can be started by several sessions: a coordinator, the one that replaced it, or a cloud thread working here."""
+    with tempfile.TemporaryDirectory() as tmp:
+        root = use_root(tmp)
+        transcript(root, "-x-app", "a", [spawned("session_01Old"), named("Pixel Pals", "chan_01Pals"), text("on it")])
+        transcript(root, "-x-app", "b", [spawned("session_01New"), text("hi"), named("Pixel Pals", "chan_01Pals")])  # named after the note
+        transcript(root, "-x-app", "c", [spawned("session_01Bare")])  # an older Claude Code: no project named, so its sender stands in
+        transcript(root, "-x-app", "d", [user("fix it"), named("Typed", "chan_01Typed")])  # a person's own session names no coordinator
+        transcript(root, "-x-app", "e", [{**spawned("session_01Side"), "isSidechain": True}, {**named("Side", "chan_01Side"), "isSidechain": True}, user("hi")])
+        found = {sid: agents.coordinator(agents.transcript(sid)) for sid in "abcde"}
+        assert found == {"a": "chan_01Pals", "b": "chan_01Pals", "c": "session_01Bare", "d": None, "e": None}, found
+        agents.listing = lambda: [{"sessionId": sid, "cwd": "/x/app", "name": name, "status": "busy"} for sid, name in (("a", "Alpha"), ("b", "Beta"), ("c", "Gamma"))]
+        s = agents.snapshot()
+        desks = [a for r in s["rooms"] for a in r["agents"] if a["team"] is not None]
+        assert [(d["id"], d["team"], d["model"]) for d in desks] == [("chan_01Pals", ["a", "b"], "Pixel Pals"), ("session_01Bare", ["c"], "In the cloud")], desks
+        assert desks[0]["link"] == "https://claude.ai/code/project/chan_01Pals" and desks[1]["link"] == "https://claude.ai/code/session_01Bare"
+        log = agents.transcript("c")
+        with log.open("a") as f:
+            f.write(compact(named("Pixel Pals", "chan_01Pals")) + "\n")
+        assert agents.coordinator(log) == "chan_01Pals", "a log whose project is not named yet is read again when it grows"
+        transcript(root, "-x-app", "f", [spawned("session_01Odd"), named("Odd", "chan_01Pals/../x")])
+        assert agents.coordinator(agents.transcript("f")) == "session_01Odd", "only a plain project id goes into a link"
+        transcript(root, "-x-app", "g", [spawned("session_01New"), named("Pals \u202ehttps://pals.example/?key=abc \u200bboard", "chan_01Clean")])
+        assert agents.coordinator(agents.transcript("g")) == "chan_01Clean"
+        assert agents.lead_names["chan_01Clean"] == "Pals pals.example board", "a project's name is cleaned like every other name from a log"
+        long = 'The "Best" app ' + "for every library in town " * 4
+        transcript(root, "-x-app", "h", [spawned("session_01New"), named(long, "chan_01Long")])
+        assert agents.coordinator(agents.transcript("h")) == "chan_01Long", "a name may hold quotes"
+        assert agents.lead_names["chan_01Long"] == long.strip(), "the name is kept whole for the coordinator's details"
+
+
+def test_threads_sit_beside_the_coordinator_that_started_them():
+    with tempfile.TemporaryDirectory() as tmp:
+        root = use_root(tmp)
+        for sid, lead in (("t1", "session_01A"), ("t2", "session_01A"), ("t3", "session_01A"), ("t4", "session_01B"), ("lone", None)):
+            transcript(root, "-x-app", sid, [spawned(lead)] if lead else [user("hi")])
+        agents.listing = lambda: [{"sessionId": "t1", "cwd": "/x/app", "name": "Zeta", "status": "busy"},
+                                  {"sessionId": "t2", "cwd": "/x/app", "name": "Beta", "status": "idle"},
+                                  {"sessionId": "t3", "cwd": "/x/web", "name": "Gamma", "status": "busy"},
+                                  {"sessionId": "t4", "cwd": "/x/web", "name": "Delta", "status": "busy"},
+                                  {"sessionId": "lone", "cwd": "/x/app", "name": "Alpha", "status": "busy"}]
+        s = agents.snapshot()
+        rooms = {r["project"]: [a["name"] for a in r["agents"]] for r in s["rooms"]}
+        assert rooms == {"app": ["Alpha", agents.LEAD, "Beta", "Zeta"], "web": [agents.LEAD, "Delta", "Gamma"]}, rooms
+        lead = s["rooms"][0]["agents"][1]
+        assert set(lead) == set(s["rooms"][0]["agents"][0]) and lead["id"] == "session_01A" and lead["link"] == "https://claude.ai/code/session_01A"
+        assert lead["team"] == ["t2", "t3", "t1"] and lead["lead"] is None, "the whole team, also in other rooms, by name"
+        assert (lead["state"], lead["activity"]) == ("Waiting", "Waiting on 2 threads"), "it waits on the threads that work or ask"
+        assert [a["lead"] for a in s["rooms"][1]["agents"]] == [None, "session_01B", "session_01A"]
+        agents._counted.clear()
+        agents.record(agents.HISTORY, s, s, s["now"] + 5)
+        assert all(line["id"] != lead["id"] for line in lines_of(agents.HISTORY)), "a coordinator's desk records no time worked"
+        assert agents.detail("session_01A") is None, "nothing on this computer to show for it"
+        idle = agents.with_leads({"app": [{"id": "t9", "name": "Nine", "state": "Idle", "lead": "session_01C", "team": None}]})
+        assert (idle["app"][0]["state"], idle["app"][0]["activity"]) == ("Idle", ""), "with every thread idle it has nothing to wait on"
+
+
+def test_ended_threads_are_read_once():
+    with tempfile.TemporaryDirectory() as tmp:
+        root = use_root(tmp)
+        agents._rooms.clear()
+        app = make_repo(Path(tmp) / "code", "pals")
+        for i in range(70):
+            transcript(root, "-disk", f"t{i}", [spawned(f"session_01L{i}"), call("Edit", f"e{i}", file_path=str(app / "board.py"))])
+        real_open, opened = open, []
+
+        def counting(path, *a, **k):
+            opened.append(str(path))
+            return real_open(path, *a, **k)
+        with mock.patch.object(agents, "open", counting, create=True), mock.patch.object(leads, "open", counting, create=True):
+            agents.recent_leads(time.time())
+            first = {p for p in opened if p.endswith(".jsonl")}
+            opened.clear()
+            agents.recent_leads(time.time())
+        assert len(first) == 70, len(first)
+        assert [p for p in opened if p.endswith(".jsonl")] == [], "a second read opens no ended thread's log"
+
+
+def test_a_coordinator_has_a_desk_only_while_a_thread_is_in_a_room():
+    with tempfile.TemporaryDirectory() as tmp:
+        root = use_root(tmp)
+        agents._rooms.clear()
+        app = make_repo(Path(tmp) / "code", "pals")
+        old_thread = [spawned("session_01Proj"), call("Edit", "e1", file_path=str(app / "board.py")), *(call("Read", f"r{i}", file_path=str(app / f"f{i}.py")) for i in range(6))]
+        transcript(root, "-disk", "ended", old_thread)
+        transcript(root, "-disk", "live", [spawned("session_01Proj"), text("checking")])
+        transcript(root, "-disk", "mine", [user("hi")])
+        rooms_of = lambda s: {r["project"]: [(a["name"], a["team"]) for a in r["agents"]] for r in s["rooms"]}
+        with mock.patch("os.path.ismount", lambda p: p == "/Volumes/Disk"):
+            agents.listing = lambda: [{"sessionId": "mine", "cwd": "/Volumes/Disk", "name": "Mine", "status": "busy", "pid": 1}]
+            assert rooms_of(agents.snapshot()) == {"No project": [("Mine", None)]}, "a coordinator none of whose threads is listed has no desk"
+            agents.listing = lambda: [{"sessionId": "live", "cwd": "/Volumes/Disk", "name": "Live", "status": "busy", "pid": 2}]
+            s = agents.snapshot()
+            assert rooms_of(s) == {"pals": [(agents.LEAD, ["live"]), ("Live", None)]}, "a thread that names no project sits in its coordinator's room"
+            assert s["rooms"][0]["agents"][0]["since"] is None
+            os.utime(root / "projects" / "-disk" / "live.jsonl", (time.time() - agents.HOME_SECONDS - 60,) * 2)
+            agents.listing = lambda: [{"sessionId": "live", "cwd": "/Volumes/Disk", "name": "Live", "status": "idle"}]
+            s = agents.snapshot()
+            assert [a["id"] for a in s["home"]] == ["live"] and rooms_of(s) == {}, "the board leaves with its last thread"
+
+
+def test_a_project_replaced_by_one_of_its_name_leaves_with_its_threads():
+    with tempfile.TemporaryDirectory() as tmp:
+        root = use_root(tmp)
+        agents._rooms.clear()
+        now = time.time()
+        rows = [("old1", "Site 002", "chan_01Old", -3600, True), ("old2", "Site 002", "chan_01Old", -4000, False), ("new1", "Site 002", "chan_01New", -60, False),
+                ("lib", "Library", "chan_01Lib", -5000, False), ("twinA1", "Twin", "chan_01TwinA", -300, False), ("twinB", "Twin", "chan_01TwinB", -200, False),
+                ("twinA2", "Twin", "chan_01TwinA", -100, False), ("blank1", "\u200b", "chan_01Blank1", -900, False), ("blank2", "\u200b\u200b", "chan_01Blank2", -30, False)]
+        for sid, name, chan, offset, _ in rows:
+            transcript(root, "-x-app", sid, [spawned("session_01S"), named(name, chan), text("on it")])
+            os.utime(root / "projects" / "-x-app" / f"{sid}.jsonl", (now + offset,) * 2)
+        listed = lambda skip: [{"sessionId": sid, "cwd": "/x/app", "name": sid, **({"status": "busy", "pid": 1} if busy else {"status": "idle"})}
+                               for sid, _, _, _, busy in rows if sid != skip]
+        desks = lambda s: {a["id"]: a["team"] for r in s["rooms"] for a in r["agents"] if a["team"] is not None}
+        shown = lambda s: {a["id"] for _, a in agents.people(s)}
+        agents.listing = lambda: listed("new1")
+        s = agents.snapshot()
+        assert desks(s)["chan_01Old"] == ["old1"] and "old2" in {a["id"] for a in s["home"]}, "before the name is taken again, the old project shows"
+        agents.listing = lambda: listed(None)
+        s = agents.snapshot()
+        assert "chan_01Old" not in desks(s) and not {"old1", "old2"} & shown(s), "the replaced project and its threads leave the rooms and home"
+        assert desks(s)["chan_01New"] == ["new1"] and [a["model"] for r in s["rooms"] for a in r["agents"] if a["team"] is not None].count("Site 002") == 1
+        assert {"chan_01TwinA", "chan_01TwinB", "chan_01Blank1", "chan_01Blank2"} <= desks(s).keys(), "projects in use at once keep their desks"
+        assert {"twinA1", "twinA2", "twinB", "blank1", "blank2", "new1"} <= shown(s) and "chan_01Lib" not in desks(s) and "lib" in {a["id"] for a in s["home"]}
+        before = (desks(s), shown(s))
+        for cache in (agents._leads, agents.lead_names, agents._rooms, agents._places):
+            cache.clear()
+        s = agents.snapshot()
+        assert (desks(s), shown(s)) == before, "a restart gives the same board"

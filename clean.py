@@ -1,0 +1,101 @@
+"""The one cleaning step for log text that reaches the page."""
+import html, re
+
+
+NAME = 60  # longest made-up name
+SEG = r"/[^/\s\"'`;|&<>()$*?\\,:=]+"
+PATH = re.compile(r"(?<![\w.~/-])(?:~(?:%s)+|(?:%s){2,})" % (SEG, SEG))  # unquoted: absolute two folders deep, or under ~
+QUOTED = re.compile(r"[\"'](~?/[^\"'\n]+)[\"']")  # quoted, so a folder name may hold spaces
+
+
+def _title(value):
+    """A title as the page shows it, cleaned as a request is, or None when it has nothing to read in it."""
+    title = _fit(_shorten(INVISIBLE.sub("", value[:PREFIX])))
+    return title if any(c.isalnum() for c in title) else None
+
+
+def _asked(said):
+    """What the person asked, from a user record's text, in one pass over its leading tagged blocks: a command with its
+    arguments, a relayed note, else the text after the blocks. Shell lines and Claude Code's own blocks are skipped.
+    Empty when nothing is left or a tag never closes."""
+    i, name, args = 0, "", ""
+    while True:
+        while i < len(said) and said[i].isspace():
+            i += 1
+        tag = TAG.match(said, i)
+        if not tag:
+            return html.unescape(" ".join(filter(None, (name, args))) if name else said[i:].strip())
+        end = said.find(f"</{tag[1]}>", tag.end())
+        if end < 0:
+            return ""
+        inner = said[tag.end():end]
+        if tag[1] == "command-name":
+            name = inner.strip()
+        elif tag[1] == "command-args":
+            args = inner.strip()
+        elif tag[1] == "relay" and "<note>" in inner and "</note>" in inner:
+            return html.unescape(inner.split("<note>", 1)[1].split("</note>", 1)[0].strip())
+        i = end + len(tag[1]) + 3
+
+
+TAG = re.compile(r"<([\w-]+)[^>]*>")
+MARKERS = re.compile(r"\[(?:Image #\d+|Pasted text #\d+(?: \+\d+ lines)?)\]|(?<![\w/*])\*\*(?=[^\s*/])|(?<=[^\s*/])\*\*(?![\w/*])")  # what Claude Code puts in for a picture or a paste, and bold (not the stars of a file pattern)
+LINKS = re.compile(r"!?\[([^\]]{0,200})\]\([^)\s]*\)")  # a Markdown link shows its text
+MARKS = re.compile(r"^(?:\s|>|#+(?=\s)|[-*+•](?=\s)|\d{1,3}[.)](?=\s|$)|\[[ xX]\](?=\s|$)|__)*")  # a quote, heading, bullet, checkbox, number or bold at a line's start
+INVISIBLE = re.compile("[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f​﻿‪-‮⁦-⁩]")  # control characters, and marks that hide or reverse text; the joiner stays for emoji and Indic scripts
+FILES = "js|jsx|ts|tsx|py|md|json|ya?ml|html|css"  # a name with one of these endings, in any case, is a file and no site
+ENDS = "\\s，。！？；：、（）「」『』《》【】—…"  # what ends an address
+LOCATIONS = re.compile(  # shortcut: an unquoted folder name with a space is cut at the space, since prose cannot tell where it ends
+    r"(?:[a-zA-Z][a-zA-Z0-9+]{0,30}://|(?:(?<![/\\~])|(?<=//))(?=[wW]{3}\.[\w-]+\.\w))(?P<address>[^" + ENDS + "]+)"
+    r"|(?<!\w)(?P<q>[\"'])(?P<quoted>~(?:/[^/\"'\n]+)+|(?:/[^/\"'\n]+){2,})/?(?P=q)"  # a quoted folder name may hold spaces
+    "|" + PATH.pattern + "/?")
+# A web address without https:// or www., read in what LOCATIONS left: it starts a word and has a site with a dot, localhost or an IP address, then /, ? or #.
+# A user name and password before the site go with the match, and a port of digits before / is no password. Labels, parts, the user name and the password are capped, so each start does bounded work.
+BARE = re.compile(r"(?:(?<![\w/\\~-])(?<![\w-]\.)|(?<=//))(?![(\[{<\"'`])(?:[^" + ENDS + r"/?#:@]{0,200}(?::(?!\d+[/?#])\S{0,200}?)?@)?"
+                  r"(?=(?:(?:[\w-]{1,63}\.){1,29}(?!(?i:" + FILES + r")\.?[/?#:])[^\W\d_]{2,24}\.?|(?i:localhost)|\d{1,3}(?:\.\d{1,3}){3}(?!/\d))(?::\d+)?[/?#])(?P<address>[^" + ENDS + "]+)")
+SENTENCE = re.compile(r"(?<!\.[^\W\d_])[.!?]+(?=\s|$)|[。！？।॥۔؟]+")  # not the dot of "e.g." or "U.S."
+PREFIX, SENTENCE_MIN = 4000, 8  # characters of a request read; shortest sentence
+OPENS = {")": "(", "]": "[", "}": "{", ">": "<"}  # a closing bracket and the one that opens it
+
+
+def _shorten(said):
+    """Web addresses cut to their site and folder paths to their last part: those with a scheme, www. or a slash first, then bare ones."""
+    return BARE.sub(_location, LOCATIONS.sub(_location, said))
+
+
+def _location(m):
+    if m["address"]:  # only the site: the rest can hold a key
+        address = m["address"].rstrip(")]}>\"'`.,;:!?*_")
+        parts = re.split(r"[/?#\\]", address, maxsplit=1)
+        site = parts[0].rsplit("@", 1)[-1]
+        site = re.sub(r"(?i)^www\.", "", re.match(r"\[[\da-fA-F:.]*\]|[\w.-]*", site)[0])
+        tail = m["address"][len(address):]
+        if len(parts) > 1:  # after a path the key can end in _ or *, or close a bracket it opened
+            tail = "".join(c for c in tail if c not in "_*" and OPENS.get(c, "\n") not in address)
+        return (site or (m[0][:5].lower() == "file:" and re.split(r"[?#]", address)[0].rstrip("/").rsplit("/", 1)[-1]) or "link") + tail
+    if m["quoted"]:
+        return m["q"] + m["quoted"].rstrip("/").rsplit("/", 1)[-1] + m["q"]
+    body = m[0].rstrip(".!")
+    return (body.rstrip("/").rsplit("/", 1)[-1] or m[0]) + m[0][len(body):]  # the sentence's own dot stays
+
+
+def _fit(said):
+    """At most NAME characters: cut at a space only when more than half is kept, and never after a joiner."""
+    said = " ".join(said.split())
+    if len(said) <= NAME:
+        return said
+    head = said[:NAME - 1]
+    space = head.rfind(" ")
+    return (head[:space] if space * 2 > NAME else head).rstrip("‍") + "…"
+
+
+def _headline(said):
+    """The first line of a request with something to read, without marks, paths cut to their last part, up to the end of its first sentence."""
+    for line in INVISIBLE.sub("", MARKERS.sub("", LINKS.sub(r"\1", said[:PREFIX]))).splitlines():
+        if line.lstrip().startswith(("```", "~~~")):
+            continue
+        line = MARKS.sub("", line, 1).strip()
+        if any(c.isalnum() for c in line):
+            line = _shorten(line)
+            return _fit(next((line[:m.end()] for m in SENTENCE.finditer(line) if m.end() >= SENTENCE_MIN), line))
+    return ""

@@ -1,0 +1,212 @@
+"""Checks for the history file: record and recap. Run with the others: python3 tests/test_agents.py"""
+import json, tempfile, time
+from pathlib import Path
+from unittest import mock
+
+import agents
+import server as board
+from test_agents import NOON, aged, lines_of, row, snap, text, transcript, use_root
+
+
+def walk(snaps, project="app"):
+    """Feeds snapshots to record one by one, like refresh does, and returns the day's total after each."""
+    with tempfile.TemporaryDirectory() as tmp:
+        agents._counted.clear()
+        h, before, totals = Path(tmp) / "history.jsonl", None, []
+        for s in snaps:
+            agents.record(h, before, s, s["now"])
+            totals.append(agents.recap(h, s["now"], s["rooms"])["seconds"])
+            before = s
+    assert totals == sorted(totals), f"the total fell: {totals}"
+    return totals
+
+
+def run(span, state, step=10):
+    """One snapshot every `step` seconds from 0 to `span`; state(t) gives (state, since offset or None) or None when the agent is missing."""
+    out = []
+    for t in range(0, span + 1, step):
+        got = state(t)
+        rows = [] if got is None else [row("app", "a", got[0], since=None if got[1] is None else NOON + got[1])]
+        out.append(snap(*rows, now=NOON + t))
+    return out
+
+
+def test_record_and_recap():
+    with tempfile.TemporaryDirectory() as tmp:
+        h = Path(tmp) / "history.jsonl"
+        agents._counted.clear()
+        now = NOON + 100
+        working = snap(row("app", "s1", "Working", since=NOON), now=now - 10)
+        idle = snap(row("app", "s1", "Idle", since=now), now=now)
+        agents.record(h, None, working, now - 10)
+        assert not h.exists(), "the first snapshot records nothing"
+        agents.record(h, working, idle, now)
+        agents.record(h, idle, idle, now + 10)
+        assert lines_of(h) == [{"at": now, "id": "s1", "name": "s1", "project": "app", "family": "opus", "seconds": 100}]
+        with h.open("a") as f:
+            f.write(json.dumps({"at": now - 2 * 86400, "project": "old", "family": "haiku", "seconds": 999}) + "\n")
+        assert agents.recap(h, now) == {"seconds": 100, "projects": [{"project": "app", "seconds": 100, "agents": [{"name": "s1", "family": "opus", "seconds": 100, "spans": [[NOON, now]]}]}]}
+    assert agents.recap(Path(tmp) / "missing.jsonl", now) == {"seconds": 0, "projects": []}
+
+
+def test_a_question_that_keeps_its_status_time_loses_nothing():
+    # Work from 0 to 300, a question seen at 310 with the same status time, answered at 390, idle at 500; each change is seen up to 10 s late.
+    def state(t):
+        return ("Working", 0) if t < 310 else ("Needs you", 0) if t < 390 else ("Working", 0) if t < 500 else ("Idle", 500)
+    totals = walk(run(520, state))
+    assert totals[30] == 300 and totals[31] == 310 and totals[-1] == 430, (totals[30], totals[31], totals[-1])
+
+
+def test_an_agent_missing_for_one_refresh_is_not_counted_twice():
+    totals = walk(run(110, lambda t: None if t == 40 else ("Idle", 100) if t >= 100 else ("Working", 0)))
+    assert totals[-1] == 100, totals
+
+
+def test_a_status_time_before_the_last_refresh_never_lowers_the_total():
+    assert walk(run(60, lambda t: ("Working", 0) if t < 60 else ("Idle", 35)))[-1] == 50
+
+
+def test_work_without_a_status_time_still_counts():
+    assert walk(run(150, lambda t: ("Idle", None) if t <= 100 else ("Working", None) if t < 150 else ("Idle", None)))[-1] == 50, "after an idle spell"
+    assert walk(run(50, lambda t: ("Working", None) if t < 50 else ("Idle", None)))[-1] == 50, "from when it was first seen"
+
+
+def test_the_computer_sleeping_is_not_work():
+    eight_hours = 8 * 3600
+    snaps = run(20, lambda t: ("Working", 0)) + [snap(row("app", "a", "Working", since=NOON), now=NOON + eight_hours),
+                                                 snap(row("app", "a", "Working", since=NOON), now=NOON + eight_hours + 10),
+                                                 snap(row("app", "a", "Idle", since=NOON + eight_hours + 30), now=NOON + eight_hours + 30)]
+    totals = walk(snaps)
+    assert totals[3] == 20 and totals[-1] == 50, totals
+
+
+def test_record_edges():
+    with tempfile.TemporaryDirectory() as tmp:
+        h = Path(tmp) / "history.jsonl"
+        agents._counted.clear()
+        # Closed while working.
+        agents.record(h, snap(row("app", "c", "Working", since=NOON - 50), now=NOON - 10), snap(now=NOON), NOON)
+        assert lines_of(h)[-1]["id"] == "c" and lines_of(h)[-1]["seconds"] == 50
+        # Two stretches with no idle snapshot between them: the second status time is later.
+        agents.record(h, snap(row("app", "t", "Working", since=NOON - 500), now=NOON - 60), snap(row("app", "t", "Working", since=NOON - 30), now=NOON), NOON)
+        assert lines_of(h)[-1]["seconds"] == 470 and lines_of(h)[-1]["at"] == NOON - 30
+        # The same stretch seen twice records nothing; a stretch of under a second is skipped; Needs you to Idle is not work.
+        before = len(lines_of(h))
+        same = snap(row("app", "t", "Working", since=NOON - 100), now=NOON)
+        agents.record(h, same, snap(row("app", "t", "Working", since=NOON - 100), now=NOON + 10), NOON + 10)
+        agents.record(h, snap(row("app", "z", "Working", since=NOON), now=NOON), snap(row("app", "z", "Idle", since=NOON), now=NOON), NOON)
+        agents.record(h, snap(row("app", "n", "Needs you", since=NOON - 9), now=NOON), snap(row("app", "n", "Idle", since=NOON), now=NOON + 10), NOON + 10)
+        assert len(lines_of(h)) == before
+        # An agent that left keeps its entry for a day, so coming back is not counted twice; after that it is forgotten.
+        agents.record(h, None, snap(now=NOON + 2 * 86400), NOON + 2 * 86400)
+        assert "c" not in agents._counted
+
+
+def test_recap_edges():
+    with tempfile.TemporaryDirectory() as tmp:
+        h = Path(tmp) / "history.jsonl"
+        midnight = NOON - 12 * 3600
+        entries = [{"at": midnight + 600, "id": "a", "name": "Old name", "project": "app", "family": "opus", "seconds": 1200},  # 23:50 to 00:10
+                   {"at": midnight + 900, "id": "a", "name": "New name", "project": "app", "family": "opus", "seconds": 100},
+                   {"at": NOON - 10, "id": "a", "name": "New name", "project": "other", "family": "opus", "seconds": 40},  # the same agent on another project
+                   {"at": NOON - 10, "project": "other", "family": "haiku", "seconds": 50},  # an old line, no id or name
+                   {"at": NOON - 10, "project": "app", "family": "opus", "seconds": 20}]
+        h.write_text("".join(json.dumps(e) + "\n" for e in entries) + "broken\n")
+        live = snap(row("app", "b", "Working", since=NOON - 30), row("app", "idle", "Idle", since=NOON - 99))
+        today = agents.recap(h, NOON, live["rooms"])
+        assert today["seconds"] == 600 + 100 + 40 + 50 + 20 + 30
+        assert today["projects"][0]["agents"][0]["spans"] == [[midnight, midnight + 600], [midnight + 800, midnight + 900]], "cut at midnight, in time order"
+        for p in today["projects"]:
+            for a in p["agents"]:
+                del a["spans"]
+        assert today == {"seconds": 840, "projects": [
+            {"project": "app", "seconds": 750, "agents": [{"name": "New name", "family": "opus", "seconds": 700}, {"name": "b", "family": "opus", "seconds": 30},
+                                                          {"name": "Earlier work", "family": "opus", "seconds": 20}]},
+            {"project": "other", "seconds": 90, "agents": [{"name": "Earlier work", "family": "haiku", "seconds": 50}, {"name": "New name", "family": "opus", "seconds": 40}]}]}, today
+
+
+def test_recap_survives_a_damaged_history():
+    with tempfile.TemporaryDirectory() as tmp:
+        h = Path(tmp) / "history.jsonl"
+        good = {"at": NOON - 10, "id": "a", "name": "A", "project": "app", "family": "opus", "seconds": 5}
+        bad = [{**good, "project": []}, {**good, "family": 7}, {**good, "name": {}}, {**good, "id": 3}, {**good, "seconds": "9"}, {**good, "at": None}, [1], 7]
+        h.write_bytes(b"\xff\xfe not text\n" + "".join(json.dumps(e) + "\n" for e in bad + [good]).encode())
+        assert agents.recap(h, NOON)["seconds"] == 5
+
+
+def test_recap_reads_only_the_end_of_a_big_history():
+    with tempfile.TemporaryDirectory() as tmp:
+        h = Path(tmp) / "history.jsonl"
+        old = json.dumps({"at": NOON - 100, "id": "x", "name": "Far back", "project": "gone", "family": "opus", "seconds": 60}) + "\n"
+        recent = json.dumps({"at": NOON - 10, "id": "a", "name": "A", "project": "app", "family": "opus", "seconds": 5}) + "\n"
+        filler = json.dumps({"at": 1, "project": "p", "family": "opus", "seconds": 1}) + "\n"
+        h.write_text(old + filler * (agents.HISTORY_BYTES // len(filler) + 10) + recent)
+        today = agents.recap(h, NOON)
+        assert [p["project"] for p in today["projects"]] == ["app"], "the first lines are beyond the end that is read"
+
+
+def test_total_does_not_drop_when_an_agent_stops():
+    with tempfile.TemporaryDirectory() as tmp, mock.patch.object(time, "time", return_value=NOON) as clock:
+        root = use_root(tmp)
+        agents._counted.clear()
+        board.make_server("127.0.0.1", 0).server_close()
+        transcript(root, "-x-app", "s1", [text("hi")])
+        (root / "sessions" / "1.json").write_text(json.dumps({"sessionId": "s1", "statusUpdatedAt": (NOON - 100) * 1000}))
+        agents.listing = lambda: [{"sessionId": "s1", "cwd": "/x/app", "name": "Alpha", "status": "busy"}]
+        board.shared["previous"] = None
+        board.refresh()
+        running = board.shared["state"]["today"]["seconds"]
+        assert running >= 100
+        clock.return_value = NOON + 10
+        agents.listing = lambda: [{"sessionId": "s1", "cwd": "/x/app", "name": "Alpha", "status": "idle"}]
+        (root / "sessions" / "1.json").write_text(json.dumps({"sessionId": "s1", "statusUpdatedAt": (NOON + 10) * 1000}))
+        board.refresh()
+        assert board.shared["state"]["today"]["seconds"] >= running
+        assert len(lines_of(agents.HISTORY)) == 1
+
+
+def test_an_agent_at_home_is_idle_for_the_record():
+    home = row("app", "a", "Idle", since=NOON + 5)[1]
+    before = {**snap(row("app", "a", "Working", since=NOON - 100), now=NOON), "home": []}
+    after = {**snap(now=NOON + 10), "home": [{**home, "project": "app"}]}
+    with tempfile.TemporaryDirectory() as tmp:
+        h = Path(tmp) / "history.jsonl"
+        agents._counted.clear()
+        agents.record(h, before, after, NOON + 10)
+        assert [x["seconds"] for x in lines_of(h)] == [105], "it stopped working at its status time, it did not go missing"
+
+
+def test_a_missing_status_time_changes_no_time_worked():
+    with tempfile.TemporaryDirectory() as tmp:
+        root = use_root(tmp)
+        transcript(root, "-x-app", "s1", [text("hi")])
+        agents._counted.clear()
+        row = {"sessionId": "s1", "cwd": "/x/app", "name": "s1", "status": "busy"}
+        agents.listing = lambda: [row]
+        first = agents.snapshot()
+        agents.record(agents.HISTORY, None, first, first["now"])
+        row["status"] = "idle"
+        aged(root / "projects" / "-x-app" / "s1.jsonl", 0)
+        second = {**agents.snapshot(), "now": first["now"] + 20}
+        agents.record(agents.HISTORY, first, second, second["now"])
+        assert [x["seconds"] for x in lines_of(agents.HISTORY)] == [20], "the transcript's change time does not end the stretch"
+
+
+def test_time_worked_follows_the_agent_between_projects():
+    def at(project, state, t, since):
+        return snap(row(project, "a", state, since=NOON + since), now=NOON + t)
+    snaps = [at("one", "Working", t, 0) for t in range(0, 50, 10)] + [at("two", "Working", t, 0) for t in range(50, 90, 10)] + [at("two", "Idle", 90, 90)]
+    with tempfile.TemporaryDirectory() as tmp:
+        agents._counted.clear()
+        h, before, totals = Path(tmp) / "h.jsonl", None, []
+        for s in snaps:
+            agents.record(h, before, s, s["now"])
+            totals.append(agents.recap(h, s["now"], s["rooms"])["seconds"])
+            before = s
+        assert totals == sorted(totals) and totals[-1] == 90, totals
+        assert [(x["project"], x["seconds"]) for x in lines_of(h)] == [("one", 50), ("two", 40)], lines_of(h)
+    agents._counted.clear()
+    with tempfile.TemporaryDirectory() as tmp:
+        h = Path(tmp) / "h.jsonl"
+        agents.record(h, at("one", "Working", 0, 0), at("two", "Idle", 30, 30), NOON + 30)
+        assert [(x["project"], x["seconds"]) for x in lines_of(h)] == [("one", 30)], "a move in the same refresh as the stop: the old project gets the time"

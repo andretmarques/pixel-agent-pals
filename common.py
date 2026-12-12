@@ -1,0 +1,65 @@
+"""Shared by every reader: parsing, a record's parts, numbers, plurals and the end of the history file."""
+import json, os, sys
+from pathlib import Path
+
+
+DATA = Path(os.environ.get("PIXEL_AGENT_PALS_HOME") or Path.home() / ".local/share/pixel-agent-pals")  # key, history and settings
+SYNTHETIC = "<synthetic>"
+
+
+def parse(text):
+    """The value in a file or a line of a log. Text nested too deeply to read counts as damaged, like any other: a ValueError."""
+    try:
+        return json.loads(text)
+    except RecursionError:
+        raise ValueError("nested too deeply") from None
+
+
+def _message(rec):
+    m = rec.get("message")
+    return m if isinstance(m, dict) else {}
+
+
+def _items(rec):
+    """Content items of a record; a typed user message is a plain string, shown as one text item."""
+    content = _message(rec).get("content")
+    if isinstance(content, str):
+        return [{"type": "text", "text": content}]
+    return [i for i in content if isinstance(i, dict)] if isinstance(content, list) else []
+
+
+def _uses(rec):
+    return [i for i in _items(rec) if i.get("type") == "tool_use"]
+
+
+def _synthetic(rec):
+    return rec.get("type") == "assistant" and _message(rec).get("model") == SYNTHETIC
+
+
+def modified(path):
+    try:
+        return path.stat().st_mtime
+    except OSError:
+        return 0
+
+
+def plural(n, word):
+    return f"{n} {word}{'' if n == 1 else 's'}"
+
+
+HISTORY_BYTES = 1_000_000  # shortcut: about 6,000 stretches, far more than a day; read by date if that is ever too few
+
+
+def _number(x):  # a float can hold it: NaN, infinities and ints too large for a float are not numbers here
+    return isinstance(x, (int, float)) and not isinstance(x, bool) and abs(x) <= sys.float_info.max
+
+
+def _history_lines(history):
+    try:
+        with history.open("rb") as f:
+            size = f.seek(0, 2)
+            f.seek(max(0, size - HISTORY_BYTES))
+            lines = f.read().decode(errors="replace").splitlines()
+    except OSError:
+        return []
+    return lines[1:] if size > HISTORY_BYTES else lines  # the first line of a cut read is probably broken
