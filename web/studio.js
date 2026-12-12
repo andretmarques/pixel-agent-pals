@@ -419,16 +419,16 @@ function labels() {
     if (cut()) card.classList.add('slim');
     if (cut()) card.classList.add('stack');
   }
-  // A bubble that would reach up to the room's name keeps to one line, and if that's not enough, comes down over the head.
+  // A bubble that would reach above its room, or up to its room's sign with the sign's ring and shadow, keeps to one line, and is left out when that is not enough; its words stay for screen readers.
   // Offsets leave out the transforms: a bubble hangs above its point, a sign is centered on it.
-  for (const sign of document.querySelectorAll('.rooms .sign')) {
-    const left = sign.offsetLeft - sign.offsetWidth / 2 - 3, right = left + sign.offsetWidth + 6, bottom = sign.offsetTop + sign.offsetHeight;
-    for (const bubble of sign.parentElement.querySelectorAll('.bubble:not(.ask)')) {
-      const meets = () => bubble.offsetLeft - bubble.offsetWidth / 2 < right && bubble.offsetLeft + bubble.offsetWidth / 2 > left && bubble.offsetTop - bubble.offsetHeight < bottom;
+  document.querySelectorAll('.rooms > section').forEach((room, i) => {
+    const sign = room.querySelector('.sign'), left = sign.offsetLeft - sign.offsetWidth / 2 - 3, right = left + sign.offsetWidth + 6, bottom = sign.offsetTop + sign.offsetHeight + 7;
+    for (const bubble of room.querySelectorAll('.bubble:not(.ask)')) {
+      const meets = () => bubble.offsetTop - bubble.offsetHeight < (bubble.offsetLeft - bubble.offsetWidth / 2 < right && bubble.offsetLeft + bubble.offsetWidth / 2 > left ? bottom : plan.zones[i].y * s);
       if (meets()) bubble.classList.add('one');
-      if (meets()) bubble.style.top = `${bottom + bubble.offsetHeight}px`;
+      if (meets()) bubble.className = 'hidden';
     }
-  }
+  });
   for (const a of everyone()) if (a.team && actors.has(a.id)) point(a.id, actors.get(a.id));   // after the bubbles took their final width
 
   const line = queue().slice(0, plan.calls), more = queue().length - line.length, spots = callSpots(), { lobby, phone, board, from } = plan;
