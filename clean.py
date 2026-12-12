@@ -54,7 +54,7 @@ LOCATIONS = re.compile(  # shortcut: an unquoted folder name with a space is cut
 # A user name and password before the site go with the match, and a port of digits before / is no password. Labels, parts, the user name and the password are capped, so each start does bounded work.
 AT = "@＠﹫"  # the at-sign, full-width and small
 _HOST = (r"(?:(?:[\w-]{1,63}\.){1,29}(?!(?i:" + FILES + r")\.?[/?#:])[^\W\d_]{2,24}\.?|(?i:localhost)|\d{1,3}(?:\.\d{1,3}){3}(?!/\d))(?::\d+)?")
-_SITE = r"(?:(?:[\w-]{1,63}\.){1,29}[\w-]{2,63}\.?(?::\d+)?)"  # any dotted site: a password makes it an address
+_SITE = r"(?:(?:(?:[\w-]{1,63}\.){1,29}[\w-]{1,63}\.?|(?i:localhost))(?::\d+)?)"  # any dotted site: a password makes it an address
 _START = r"(?:(?<![\w/\\~-])(?<![\w-]\.)|(?<=//))(?![(\[{<\"'`])"
 _NAMED = r"[^" + ENDS + r"/?#:" + AT + r"]{0,200}"
 # The second way in is a login with a password and a site (of any form) that ends the text or is followed by no more address: an email has no password, so it stays.
