@@ -129,6 +129,7 @@ HEADLINES = [
     ("Test [::1]:8080/send?to=bob@example.com now", "Test [::1]:8080/send?to=bob@example.com now"),
     ("Use [::1]/x?to=bob@example.com", "Use [::1]/x?to=bob@example.com"),
     ("Check [fe80::1]/api?user=bob@example.com now", "Check [fe80::1]/api?user=bob@example.com now"),
+    ("Use [::1],bob@example.com or [2001:db8::1];bob@example.com now", "Use [::1],bob@example.com or [2001:db8::1];bob@example.com now"),
     ("Use [::1]?to=bob@example.com or [::1]#to=bob@example.com now", "Use [::1]?to=bob@example.com or [::1]#to=bob@example.com now"),
     ("Copy sites/example.com/a.php or ./example.com/a.php", "Copy sites/example.com/a.php or ./example.com/a.php"),
     ("Clone git@example.com:team/app.git from example.com", "Clone git@example.com:team/app.git from example.com"),
@@ -671,6 +672,7 @@ def test_a_login_never_shows_in_more_address_forms():
                         ("Use Key/USRNM:SECRETPW@host.example.com now", "Use host.example.com now"),
                         ("Use [ab:dead]/x@host.example now", "Use [host.example now"),
                         ("Use [ab:dead:beef]/x@host.example now", "Use [host.example now"),
+                        ("Use [ab:dead:::beef]/x@host.example now", "Use [host.example now"),
                         ("Use [ab:0123456789abcdef:dead]/x@host.example now", "Use [host.example now"),
                         ("Use USRNM\uff1aSECRETPW@host.example now", "Use host.example now")):
         assert agents._shorten(said) == shown, said
@@ -704,6 +706,12 @@ def test_a_cut_inside_a_link_or_login_with_a_wide_mark_shows_none_of_it():
     assert agents._title("请" * 5000) is not None, "a long request with no space and no address mark keeps its name"
     for mark in ("\uff20", "\ufe6b"):
         assert agents._title("x" * 10 + mark + "x" * 5000) is None, "a spaceless cut text holding a wide at-sign gets no name"
+
+
+def test_open_brackets_cost_little_time():
+    start = time.process_time()
+    agents._shorten("[" * 64000)
+    assert time.process_time() - start < 0.5
 
 
 def test_a_login_form_costs_little_time():
