@@ -7,6 +7,18 @@ DATA = Path(os.environ.get("PIXEL_AGENT_PALS_HOME") or Path.home() / ".local/sha
 SYNTHETIC = "<synthetic>"
 
 
+def codex_folder():
+    try:
+        return Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex").expanduser().absolute()
+    except (RuntimeError, OSError):
+        return None
+
+
+def codex_installed():
+    folder = codex_folder()
+    return folder is not None and os.path.isdir(folder)  # not Path.is_dir: on Python 3.9 it raises PermissionError under a folder the user cannot enter
+
+
 def parse(text):
     """The value in a file or a line of a log. Text nested too deeply to read counts as damaged, like any other: a ValueError."""
     try:

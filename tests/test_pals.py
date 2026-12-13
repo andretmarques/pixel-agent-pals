@@ -253,6 +253,7 @@ def bare_command(wifi, root):
         stack.enter_context(mock.patch.object(pals.time, "sleep"))
         stack.enter_context(mock.patch.object(pals.webbrowser, "open"))
         stack.enter_context(mock.patch.object(agents, "claude", return_value="/x/claude"))
+        stack.enter_context(mock.patch.object(agents, "codex_installed", return_value=False))
         stack.enter_context(mock.patch.object(server, "address", return_value="studio.local" if wifi else None))
         stack.enter_context(mock.patch.object(server, "ip_address", return_value="192.0.2.1" if wifi else None))
         stack.enter_context(contextlib.redirect_stdout(output))
@@ -263,6 +264,36 @@ def assert_studio_link(output, wifi, port):
     host = "studio.local" if wifi else "localhost"
     links = [line for line in output.getvalue().splitlines() if line.startswith("The studio:")]
     assert links == [f"The studio: http://{host}:{port}/{TEST_KEY}/"], links
+
+
+def test_show_names_what_was_found():
+    lines = {(True, True): "It shows your Claude Code agents and Codex sessions.", (True, False): "It shows your Claude Code agents.",
+             (False, True): "It shows your Codex sessions.",
+             (False, False): "Neither Claude Code nor Codex was found on this computer. The studio stays empty until one of them is installed."}
+    # the command alone means Claude Code is found, also when its ~/.claude folder does not exist yet (present() is None then)
+    for claude, command in ((True, "/x/claude"), (False, None)):
+        for codex in (True, False):
+            with tempfile.TemporaryDirectory() as tmp, bare_command(False, tmp) as (settings, output, stop, install), \
+                    mock.patch.object(agents, "claude", return_value=command), mock.patch.object(agents, "present", return_value=None), \
+                    mock.patch.object(agents, "codex_installed", return_value=codex):
+                pals.show({"wifi": False, "port": 7257})
+                out = output.getvalue()
+                assert [l for l in out.splitlines() if l in lines.values()] == [lines[claude, codex]], out
+                assert "wasn't found on this computer" not in out
+                output.seek(0)
+                output.truncate()
+                pals.show({"wifi": False, "port": 7257}, demo=True)
+                assert not [l for l in output.getvalue().splitlines() if l in lines.values()]
+
+
+def test_show_with_invalid_codex_home():
+    installed = agents.codex_installed
+    with tempfile.TemporaryDirectory() as tmp, bare_command(False, tmp) as (_, output, _, _), \
+            mock.patch.dict(os.environ, {"HOME": tmp, "CODEX_HOME": "~_pals_no_such_user_6d85/codex"}), \
+            mock.patch.object(agents, "claude", return_value=None), mock.patch.object(agents, "codex_installed", installed):
+        (Path(tmp) / ".codex").mkdir()
+        pals.show({"wifi": False, "port": 7257})
+        assert "Neither Claude Code nor Codex was found on this computer." in output.getvalue()
 
 
 def test_main_recovers_busy_port():
@@ -287,15 +318,18 @@ def test_main_recovers_busy_port():
                 running(OtherServer(("127.0.0.1", 0), OtherService)) as busy, contextlib.ExitStack() as stack:
             settings.write_text(json.dumps({"wifi": wifi, "port": busy}))
 
-            def install_on_free_port():
+            def install_on_free_port(payload):
                 port = pals.settings()["port"]
                 assert port != busy
                 stack.enter_context(running(server.make_server("127.0.0.1", port)))
 
             install.side_effect = install_on_free_port
-            pals.main()
+            with mock.patch.object(pals, "service_file", return_value=b"prepared") as render:
+                pals.main()
 
-            install.assert_called_once_with()
+            render.assert_called_once_with()
+            install.assert_called_once_with(b"prepared")
+            assert output.getvalue().splitlines().count("It shows your Claude Code agents.") == 1
             stop.assert_called_once_with()
             saved = pals.settings()
             assert saved["port"] != busy and saved["wifi"] is wifi, saved
@@ -309,8 +343,14 @@ def test_main_shows_running_studio():
             settings.write_text(json.dumps({"wifi": wifi, "port": port}))
             saved = settings.read_bytes()
 
-            pals.main()
+            agents.claude.return_value = None
+            with mock.patch.dict(os.environ, {"CODEX_HOME": str(Path(tmp) / "missing")}):
+                pals.main()
 
+            agents.claude.assert_not_called()
+            agents.codex_installed.assert_not_called()
+            assert "It starts by itself when you log in." in output.getvalue()
+            assert "Claude Code" not in output.getvalue() and "Codex" not in output.getvalue()
             stop.assert_not_called()
             install.assert_not_called()
             assert settings.read_bytes() == saved
@@ -587,6 +627,39 @@ with mock.patch.object(pals, "answers", return_value=False), \
         assert "Run pixel-agent-pals start" not in r.stdout + r.stderr, r
 
 
+def test_invalid_linux_login_value_keeps_service():
+    with tempfile.TemporaryDirectory() as tmp, bare_command(False, tmp) as (settings, output, stop, install), \
+            mock.patch.dict(os.environ, {"HOME": tmp}, clear=True), mock.patch.object(pals, "MAC", False), \
+            mock.patch.object(pals, "answers", return_value=True), mock.patch.object(pals, "free_port", return_value=9000), \
+            mock.patch.object(server, "key") as key:
+        (Path(tmp) / ".codex").mkdir()
+        (Path(tmp) / ".codex/session_index.jsonl").write_text("{}\n")
+        pals.SERVICE.write_bytes(b"saved service")
+        settings.write_bytes(b'{"port": 7257}')
+        garden = Path(tmp) / "quiet\ngarden"
+        garden.mkdir()
+        cwd = Path.cwd()
+        try:
+            os.chdir(garden)
+            for name, value in (("CODEX_HOME", str(garden)), ("CODEX_HOME", "flowers"), ("CODEX_HOME", "/quiet\rgarden"),
+                                ("CLAUDE_CONFIG_DIR", "/quiet\tgarden"), ("PATH", "/quiet\x7fgarden"),
+                                ("PIXEL_AGENT_PALS_HOME", os.fsdecode(b"/quiet\xffgarden"))):
+                with mock.patch.dict(os.environ, {name: value}):
+                    try:
+                        pals.start()
+                        assert False, f"accepted invalid {name}"
+                    except SystemExit as error:
+                        assert error.code == f"Cannot start the studio. Use a value for {name} without control characters or invalid UTF-8 on Linux."
+                stop.assert_not_called()
+                install.assert_not_called()
+                key.assert_not_called()
+                assert settings.read_bytes() == b'{"port": 7257}'
+                assert pals.SERVICE.read_bytes() == b"saved service"
+                assert not output.getvalue()
+        finally:
+            os.chdir(cwd)
+
+
 def test_service_file():
     kept = pals.MAC
     try:
@@ -594,10 +667,40 @@ def test_service_file():
         plist = plistlib.loads(pals.service_file())
         assert plist["ProgramArguments"][-1] == "serve" and plist["EnvironmentVariables"]["PATH"] == os.environ["PATH"]
         assert plist["RunAtLoad"] is True
+        with mock.patch.dict(os.environ, {"CODEX_HOME": "/quiet\ngarden"}):
+            assert plistlib.loads(pals.service_file())["EnvironmentVariables"]["CODEX_HOME"] == "/quiet\ngarden"
+        with mock.patch.dict(os.environ, {"CODEX_HOME": "/x/codex home"}):
+            assert plistlib.loads(pals.service_file())["EnvironmentVariables"]["CODEX_HOME"] == "/x/codex home"
+            pals.MAC = False
+            assert 'Environment="CODEX_HOME=/x/codex home"' in pals.service_file().decode()
+            pals.MAC = True
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, {"HOME": tmp}):
+            home = Path(tmp)
+            (home / "custom").mkdir()
+            (home / "codex alias").symlink_to(home / "custom")
+            missing = "~_pals_no_such_user_6d85/codex"
+            cwd = Path.cwd()
+            try:
+                os.chdir(home)
+                for configured, expected in (("codex alias", str(Path.cwd() / "codex alias")),
+                                             ("~/codex alias", str(home / "codex alias")), (missing, missing)):
+                    os.environ["CODEX_HOME"] = configured
+                    pals.MAC = True
+                    assert plistlib.loads(pals.service_file())["EnvironmentVariables"]["CODEX_HOME"] == expected, configured
+                    pals.MAC = False
+                    assert f'Environment="CODEX_HOME={expected}"' in pals.service_file().decode(), configured
+                os.environ.pop("CODEX_HOME", None)
+                assert 'Environment="CODEX_HOME=' not in pals.service_file().decode()
+                pals.MAC = True
+                assert "CODEX_HOME" not in plistlib.loads(pals.service_file())["EnvironmentVariables"]
+            finally:
+                os.chdir(cwd)
         keepalive = plist["KeepAlive"]
         assert isinstance(keepalive, dict) and list(keepalive) == ["SuccessfulExit"], keepalive
         assert keepalive["SuccessfulExit"] is False, keepalive
         pals.MAC = False
+        with mock.patch.dict(os.environ, {"CODEX_HOME": '/jardim café 50% "rosas" $a\\b'}):
+            assert r'Environment="CODEX_HOME=/jardim café 50%% \"rosas\" $a\\b"' in pals.service_file().decode()
         unit = pals.service_file().decode()
         assert 'serve"\n' in unit and 'Environment="PATH=' in unit and "WantedBy=default.target" in unit
         assert [line for line in unit.splitlines() if line.startswith("Restart=")] == ["Restart=on-failure"], unit

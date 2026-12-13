@@ -2,23 +2,23 @@
 
 # pixel-agent-pals
 
-See every Claude Code agent and Codex session on your computer at a glance, on any screen on your local network: a tablet, a phone, a spare laptop or a second monitor. Each project is a room, each agent has a desk, and an agent that needs an answer gets up and walks to the front desk.
+See every Claude Code agent and Codex session on your computer at a glance, on any screen on your local network: a tablet, a phone, a spare laptop or a second monitor. Each project is a room, each agent has a desk, and an agent that needs an answer gets up and walks to the front desk. It works with Claude Code, Codex or both.
 
 ## Install
 
-Paste this in a terminal on the computer where Claude Code runs:
+Paste this in a terminal on the computer where Claude Code or Codex runs:
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/andretmarques/pixel-agent-pals/main/install.sh | sh
 ```
 
-A page opens with a QR code. Scan it with a tablet or phone on the same network and open the link. On another computer, open the link the terminal prints. Any device with an up-to-date browser works, and you can use several at once.
+A page opens with a QR code. Scan it with a tablet or phone on the same network and open the link. On another computer, open the link the terminal prints. The terminal also says whether it found Claude Code, Codex or both. Any device with an up-to-date browser works, and you can use several at once.
 
 To keep the studio one tap away, add it to your Home Screen: Share, then Add to Home Screen on an iPad or iPhone, or the browser menu on Android. In the home-screen app on an iPad or iPhone, the studio keeps a thin band of wood above the first row whenever the rooms still fit one screen with it, so the room titles clear the system's top gradient. The studio starts by itself whenever you log in to your computer. If another program is using its port at login, the studio stays stopped and says so in one line. Run `pixel-agent-pals start` to start it.
 
 <img src="docs/scan.png" alt="The page that opens after installing, with a QR code and two steps" width="640">
 
-It works on macOS and Linux with Python 3.9 or newer, which you most likely have already. It needs no sudo and no other packages, and it doesn't change your Claude Code settings. You can [read the installer](install.sh) first.
+It works on macOS and Linux with Python 3.9 or newer, which you most likely have already. It needs no sudo and no other packages, and it doesn't change your Claude Code or Codex settings. You can [read the installer](install.sh) first.
 
 ## What it's for
 
@@ -108,6 +108,12 @@ Codex sessions are robots. Astra carries a star, Sol a sun, Terra a mountain and
 
 To update, run the install command again. Your link and settings stay the same.
 
+When the studio is running, `pixel-agent-pals` shows its link without checking for tools again. Run `pixel-agent-pals start` to apply a new Codex folder and see which tools it finds.
+
+Set `CODEX_HOME` before installing or running `pixel-agent-pals start` to use a custom Codex folder. The login service saves the absolute path, expanding `~` and interpreting relative paths from the directory where you run the command. If the path names an unknown user, the studio skips Codex even when `~/.codex` exists.
+
+On Linux, if a login environment value contains an ASCII control character or invalid UTF-8, the command names the variable and exits. The running studio and its saved settings stay as they are.
+
 ## Privacy
 
 The studio reads Claude Code's and Codex's own files on your computer and sends nothing to the internet. It is read-only: it can't reply to an agent, approve anything or edit a file. It never changes your Claude Code or Codex settings. You add the status line yourself.
@@ -117,7 +123,7 @@ Your link contains a random key. Anyone on your network who has the link can rea
 ## Good to know
 
 - Claude Code and Codex don't document the files the studio reads. An update to either can break a label until the studio catches up. The studio was built against Claude Code 2.1.
-- Codex sessions show up only if Claude Code is also installed. Codex sub-threads stay out of the studio.
+- Codex sessions show up with or without Claude Code. The token count, the plan's limits, helpers, coordinators and the Open in Claude button come from Claude Code, so a studio with only Codex leaves them out. Codex sub-threads stay out of the studio.
 - Codex writes no record when it closes. A session closed mid-turn can show as working for up to 30 minutes. A finished session stays on the gone-home list for a day.
 - Some permission prompts don't show as "Needs you", because Claude Code still reports the agent as busy.
 - Browsers only allow sound after you tap the page once. An iPad or iPhone needs another tap after it locks.
@@ -131,7 +137,7 @@ Your link contains a random key. Anyone on your network who has the link can rea
 
 ### If the studio can't find Claude Code
 
-If `~/.claude` exists but the studio can't find the `claude` command, it says "Can't find Claude Code on this computer." The rooms from the last successful refresh stay on screen until the next successful refresh.
+If `~/.claude` exists but the studio can't find the `claude` command, it says "Can't find Claude Code on this computer." The rooms from the last successful refresh stay on screen until the next successful refresh. When Codex is installed, the studio shows your Codex sessions instead, with no message.
 
 ### If it says your computer is blocking access
 
