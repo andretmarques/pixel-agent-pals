@@ -244,6 +244,24 @@ def test_listing_drops_dead_background_agents():
             assert [a["sessionId"] for a in LISTING()] == ["open", "kept"]
 
 
+def test_uncached_detail_propagates_command_launch_errors():
+    with tempfile.TemporaryDirectory() as tmp:
+        use_root(tmp)
+        with mock.patch.object(agents, "listing", LISTING), mock.patch.object(agents.subprocess, "run") as run:
+            for error in (FileNotFoundError("claude disappeared"), PermissionError("cannot execute claude")):
+                run.side_effect = error
+                try:
+                    agents.detail("s1")
+                except type(error) as raised:
+                    assert raised is error
+                else:
+                    assert False, f"uncached detail swallowed {error!r}"
+            run.reset_mock()
+            with mock.patch.object(agents.os, "listdir", side_effect=PermissionError("projects")):
+                assert agents.detail("s1") is None
+                run.assert_not_called()
+
+
 def test_without_claude_code_nothing_runs_and_nothing_fails():
     for found, home in ((None, False), ("/x/claude", False), (None, True), ("/x/claude", True)):  # no command, no folder, only one of them, and both
         with tempfile.TemporaryDirectory() as tmp:
@@ -260,9 +278,11 @@ def test_without_claude_code_nothing_runs_and_nothing_fails():
             done = type("Done", (), {"stdout": "[]"})
             with mock.patch.object(agents, "PLAN", plan), mock.patch.object(agents, "claude", return_value=found), \
                     mock.patch.object(agents.subprocess, "run", return_value=done) as run:
-                assert agents.detail("s1") is None, "a panel request before any snapshot starts no command"
-                run.reset_mock()
                 available = bool(found and home)
+                assert agents.detail("s1") is None
+                if not available:
+                    run.assert_not_called()
+                run.reset_mock()
                 with mock.patch.object(agents, "present", wraps=agents.present) as probe:
                     if available:
                         s = agents.snapshot()

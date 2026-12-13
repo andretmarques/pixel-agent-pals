@@ -453,13 +453,21 @@ def claude():
     return shutil.which("claude") or next((str(p) for p in usual if p.exists()), None)
 
 
+class _ClaudeNotFound(FileNotFoundError):
+    pass
+
+
+class _ProjectsBlocked(PermissionError):
+    pass
+
+
 def present():
     """Return the command, or None without a config folder. Raise if the folder exists but the command is missing."""
     if not HOME.exists():
         return None
     command = claude()
     if not command:
-        raise FileNotFoundError("claude")
+        raise _ClaudeNotFound("claude")
     return command
 
 
@@ -467,8 +475,11 @@ def listing():
     command = present()
     if command is None:
         return None
-    if PROJECTS.exists():
-        os.listdir(PROJECTS)  # raises when the system blocks this folder; a search would only find nothing
+    try:
+        if PROJECTS.exists():
+            os.listdir(PROJECTS)  # raises when the system blocks this folder; a search would only find nothing
+    except PermissionError as error:
+        raise _ProjectsBlocked(str(error)) from error
     done = subprocess.run([command, "agents", "--json"], capture_output=True, text=True, timeout=20, check=True)
     return [a for a in json.loads(done.stdout) if transcript(a["sessionId"])]
 
@@ -629,7 +640,7 @@ def detail(session_id):
     if rows is None:
         try:
             rows = listing()
-        except (FileNotFoundError, PermissionError):
+        except (_ClaudeNotFound, _ProjectsBlocked):
             return None
     agent = next((a for a in (rows or []) if a.get("sessionId") == session_id), None)
     if agent is None:
