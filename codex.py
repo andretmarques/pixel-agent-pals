@@ -117,7 +117,7 @@ def _parse(path):
     return sid, meta.get("cwd"), asked, first, life, ctx, doing, ask
 
 
-_cache = {}  # path -> ((size, mtime, agents.CAP), _parse result); a log is read again only when its key changes
+_cache = {}  # not locked: one thread calls sessions(). path -> ((size, mtime, agents.CAP), _parse result); a log is read again only when its key changes
 
 
 def _read(path, size, mtime, now, names):

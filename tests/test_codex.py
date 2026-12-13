@@ -278,6 +278,7 @@ def test_codex_cache_dedupe_and_home():
         assert set(reads()) == {a.name}, "a touched log is read again"
         with a.open("a") as f:
             f.write(json.dumps(ev("task_complete", 9)) + "\n")
+        os.utime(a, (now - 30, now - 30))  # only the size changed
         assert set(reads()) == {a.name}, "a grown log is read again"
         assert by_id(codex.sessions(now))["a"]["state"] == "Idle", "state follows the new content"
         b.unlink()
