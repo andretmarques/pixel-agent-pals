@@ -221,14 +221,27 @@ def test_listing_drops_dead_background_agents():
     with tempfile.TemporaryDirectory() as tmp:
         root = use_root(tmp)
         transcript(root, "-x-app", "kept", [text("hi")])
-        rows = [{"sessionId": "open", "pid": 7}, {"sessionId": "kept", "state": "blocked"}, {"sessionId": "gone", "state": "blocked"}]
-        real = agents.subprocess.run
-        agents.subprocess.run = lambda *a, **k: type("Done", (), {"stdout": json.dumps(rows)})
-        try:
-            with mock.patch.object(agents, "claude", return_value="/x/claude"):
-                assert [a["sessionId"] for a in LISTING()] == ["open", "kept"]
-        finally:
-            agents.subprocess.run = real
+        rows = [
+            {"sessionId": "open", "cwd": "/x/app", "status": "idle", "pid": 7},
+            {"sessionId": "kept", "cwd": "/x/app", "state": "blocked"},
+            {"sessionId": "gone", "cwd": "/x/app", "state": "blocked"},
+        ]
+        done = type("Done", (), {"stdout": json.dumps(rows)})
+        with mock.patch.object(agents, "listing", LISTING), mock.patch.object(agents, "PLAN", root / "plan.json"), mock.patch.object(agents.subprocess, "run", return_value=done):
+            before = agents.detail("open")
+            s = agents.snapshot()
+            desks = [a["id"] for r in s["rooms"] for a in r["agents"]]
+            assert desks == ["kept"], desks
+            assert s["home"] == []
+            assert before is None and agents.detail("open") is None
+            assert [a["sessionId"] for a in LISTING()] == ["kept"]
+
+            transcript(root, "-x-app", "open", [text("ready")])
+            s = agents.snapshot()
+            assert sorted(a["id"] for r in s["rooms"] for a in r["agents"]) == ["kept", "open"]
+            assert s["home"] == []
+            assert agents.detail("open")["message"] == "ready"
+            assert [a["sessionId"] for a in LISTING()] == ["open", "kept"]
 
 
 def test_without_claude_code_nothing_runs_and_nothing_fails():
