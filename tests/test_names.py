@@ -670,6 +670,7 @@ def test_a_login_never_shows_in_more_address_forms():
                         ("Use USRNM:SECRETPW@[::1] now", "Use [::1] now"), ("Use USRNM:SECRETPW@[::1]/x now", "Use [::1] now"), ("Use USRNM:SECRETPW@[::1]:80 now", "Use [::1]:80 now"), ("See https://[::1] now", "See [::1] now"),
                         ("Use Key/USRNM:SECRETPW@host.example.com now", "Use host.example.com now"),
                         ("Use [ab:dead]/x@host.example now", "Use [host.example now"),
+                        ("Use [ab:dead:beef]/x@host.example now", "Use [host.example now"),
                         ("Use [ab:0123456789abcdef:dead]/x@host.example now", "Use [host.example now"),
                         ("Use USRNM\uff1aSECRETPW@host.example now", "Use host.example now")):
         assert agents._shorten(said) == shown, said
