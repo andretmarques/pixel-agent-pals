@@ -710,5 +710,8 @@ def test_a_cut_login_leaves_other_names_as_before():
                         ("请看https://example.com：联系我alice@example.com", "请看example.com：联系我alice@example.com"),
                         ("Use USRNM:SECRETPW@[::1]/x now", "Use [::1] now"), ("Use USRNM:SECRETPW@[::1]/x?token=SECRETKEY now", "Use [::1] now"),
                         ("Use USRNM:SECRETPW@[::1]/x?token=SECRETKEY&email=alice@host.example/x now", "Use [::1] now"),
-                        ("Use USRNM:SECRETPW@[::1]:80/x now", "Use [::1]:80 now"), ("Use USRNM:SECRETPW@[::1]:80 now", "Use [::1]:80 now")):
+                        ("Use USRNM:SECRETPW@[::1]:80/x now", "Use [::1]:80 now"), ("Use USRNM:SECRETPW@[::1]:80 now", "Use [::1]:80 now"),
+                        ("Use https://[::1]/x?k=a:b@SECRETKEY now", "Use [::1] now"), ("Use https://host.example:x/?k=a@SECRETKEY now", "Use host.example now"),
+                        ("Use https://:#＠USRNM now", "Use link now"), ("https://[::1]/x?to=alice@host.example now", "[::1] now"),
+                        ("See https://USRNM:SEC/RETPW@host.example. now", "See host.example. now")):
         assert agents._shorten(said) == shown, said
