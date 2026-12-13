@@ -131,6 +131,7 @@ HEADLINES = [
     ("Check [fe80::1]/api?user=bob@example.com now", "Check [fe80::1]/api?user=bob@example.com now"),
     ("Use [::1],bob@example.com or [::1];a@b.co", "Use [::1],bob@example.com or [::1];a@b.co"),
     ("Use [1:2:3:4:5:6:192.0.2.1]/x?to=bob@example.com now", "Use [1:2:3:4:5:6:192.0.2.1]/x?to=bob@example.com now"),
+    ("Use [::1]\u2014bob@example.com or [::1]\uff0cbob@example.com", "Use [::1]\u2014bob@example.com or [::1]\uff0cbob@example.com"),
     ("Use [::1]?to=bob@example.com or [::1]#to=bob@example.com now", "Use [::1]?to=bob@example.com or [::1]#to=bob@example.com now"),
     ("Copy sites/example.com/a.php or ./example.com/a.php", "Copy sites/example.com/a.php or ./example.com/a.php"),
     ("Clone git@example.com:team/app.git from example.com", "Clone git@example.com:team/app.git from example.com"),
