@@ -77,7 +77,7 @@ _LSTART = r"(?:" + _START + r"|(?<=/)(?![(\[{<\"'`]))"  # a login may follow a /
 # The first way in is an email before a site and a path; the third is a site and a path.
 BARE = re.compile(r"(?:" + _START + r"(?:" + _NAMED + r"[" + AT + r"](?=" + _HOST + r"[/?#])|(?=" + _HOST + r"[/?#]))"
                   r"|" + _LSTART + r"(?:" + _NAMED + ":|" + _ASCII + "：)" + r"(?!\d+[/?#])\S{0,200}?[" + AT + r"](?=" + _SITE + "|" + _V6 + r"))(?P<address>[^" + ENDS + "]+)")
-URL_LOGIN = re.compile(r"(?!\[)" + _NAMED + r":(?!\d+[/?#])\S{0,200}?[" + AT + r"](?=" + _V6 + r"|(?:(?i:localhost)|(?:[\w-]{1,63}\.){1,29}[\w-]{1,63})?(?!\.?[\w-]))")  # a login in a web address: its password may hold / ? or #, so a dotted site, localhost, a bracketed IPv6 address or no site must follow it
+URL_LOGIN = re.compile(r"(?!\[)" + _NAMED + r":(?!\d+[/?#])[^\s" + AT + r"]{0,200}?[" + AT + r"](?=" + _V6 + r"|(?:(?i:localhost)|(?:[\w-]{1,63}\.){1,29}[\w-]{1,63})?(?!\.*[\w-]))")  # a login in a web address: its password may hold / ? or #, so a dotted site, localhost, a bracketed IPv6 address or no site must follow it
 SENTENCE = re.compile(r"(?<!\.[^\W\d_])[.!?]+(?=\s|$)|[。！？।॥۔؟]+")  # not the dot of "e.g." or "U.S."
 PREFIX, SENTENCE_MIN = 4000, 8  # characters of a request read; shortest sentence
 OPENS = {")": "(", "]": "[", "}": "{", ">": "<"}  # a closing bracket and the one that opens it
