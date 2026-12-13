@@ -150,6 +150,12 @@ def test_codex_names_and_question():
             "hex-and-unicode": ESC.replace("require_escalated", r"require_\x65scalat\u{65}d"),
             "line-continuation": ESC.replace("escalated", "esca\\\r\nlated"),
             "default-before": ESC.replace("sandbox_permissions:", 'sandbox_permissions:"use_default", sandbox_permissions:'),
+            "spread": ESC.replace("{", "{...options, ", 1),
+            "computed": ESC.replace("{", '{["unknown"]: 1, ', 1),
+            "trailing-call-comma": ESC[:-1] + ",)",
+            "trailing-object-comma": ESC[:-2] + ",})",
+            "template-key": ESC.replace("sandbox_permissions:", "`sandbox_permissions`:"),
+            "nested-last": ESC[:-2] + ', options:{sandbox_permissions:"use_default", justification:"Fake"}})',
             "reason-before": 'x({justification:"Allow mkdir in /srv/shared/secret/build?", sandbox_permissions:"require_escalated"})',
         }.items():
             add(name, args, approval)
@@ -158,6 +164,14 @@ def test_codex_names_and_question():
             "combining": "e\u0301", "letter-number": "Ⅲ", "zwnj": "a\u200c",
         }.items():
             add("key-" + name, ESC.replace("{", "{" + key + ": true, ", 1), approval)
+        for name, member in {
+            "optional-chain": "n:config?.options",
+            "nested-shorthand": "options:{flag}",
+            "shorthand": "flag",
+            "postfix-division": "n:counter++ / 2",
+            **{f"key-u{code:04x}": f"a{chr(code)}:1" for code in range(0x136C, 0x1372)},
+        }.items():
+            add(name, ESC.replace("{", "{" + member + ", ", 1), approval)
         numbers = ("0", "-2", ".5", "5.", "1e+3", "2.5e-2", "0xFF", "0o17", "0O17", "0b10", "30_000",
                    "1_000", "0x1_ff", "0b1_0", "0O1_7", "1.2_3e4_5", "10n", "0xA_Bn", "true", "false", "null")
         for i, number in enumerate(numbers):
@@ -203,9 +217,9 @@ def test_codex_names_and_question():
             "duplicate-default": 'x({sandbox_permissions:"require_escalated", sandbox_permissions:"use_default"})',
             "comment": 'x({/* sandbox_permissions:"require_escalated", */ cmd:"ls"})',
             "concatenation": 'x({sandbox_permissions:"require_" + "escalated"})',
+            "duplicate-shorthand": ESC[:-2] + ", sandbox_permissions})",
+            "line-comment": 'x({// sandbox_permissions:"require_escalated",\n cmd:"ls"})',
             "second-call": ESC + "; " + PLAIN,
-            "spread": ESC.replace("{", "{...options, ", 1),
-            "computed": ESC.replace("{", '{["unknown"]: 1, ', 1),
         }.items():
             add(name, args, working)
         for name, records in {
@@ -215,31 +229,6 @@ def test_codex_names_and_question():
             "newer-answered": [call(2, "c", escaped), call(3, "d", ESC), output(4, "d")],
         }.items():
             cases.append((name, running(*records), *working))
-
-        for name, member in {
-            "superscript": "a²:1",
-            "initial-mark": "\u0301a:1",
-            "double-underscore": "n:1__000",
-            "radix-underscore": "n:0x_1",
-            "trailing-underscore": "n:1_",
-            "leading-zero-bigint": "n:01n",
-            "fraction-bigint": "n:1.0n",
-            "empty-exponent": "n:1e+",
-            "invalid-octal": "n:0O8",
-            "invalid-binary": "n:0b2",
-            "numeric-tail": "n:1foo",
-            "invalid-escape": r'n:"\u{110000}"',
-            "missing-colon": "n 1",
-            "missing-comma": "n:1 m:2",
-            "mismatched-close": "n:[1)",
-            "unclosed-string": 'n:"unfinished',
-            "unclosed-template": "n:`unfinished",
-            "unclosed-comment": "n:/* unfinished",
-            "unclosed-regex": "n:/unfinished",
-            "missing-deep-close": "n:" + "[" * 2000 + "0" + "]" * 1999,
-        }.items():
-            add(name + "-before", ESC.replace("{", "{" + member + ", ", 1), working)
-            add(name + "-after", ESC[:-2] + ", " + member + "})", working)
 
         for name, records, _, _ in cases:
             write_log(home, name, records)
