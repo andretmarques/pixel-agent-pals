@@ -256,6 +256,47 @@ def test_codex_damaged_inputs():
         assert found["big"]["state"] == "Needs you"
 
 
+def test_codex_cache_dedupe_and_home():
+    now = time.time()
+    with tempfile.TemporaryDirectory() as tmp, codex_home(tmp) as home:
+        a = write_log(home, "a", running(), mtime=now - 60)
+        b = write_log(home, "b", running(), mtime=now - 90)
+        opened, real = [], io.open
+
+        def spy(file, *args, **k):
+            if isinstance(file, (str, Path)) and "rollout-" in str(file):
+                opened.append(Path(file).name)
+            return real(file, *args, **k)
+
+        def reads():
+            opened.clear()
+            with mock.patch("builtins.open", spy), mock.patch("io.open", spy):
+                codex.sessions(now)
+            return sorted(opened)
+        assert set(reads()) == {a.name, b.name} and reads() == [], "a second call with no change reads no log"
+        os.utime(a, (now - 30, now - 30))
+        assert set(reads()) == {a.name}, "a touched log is read again"
+        with a.open("a") as f:
+            f.write(json.dumps(ev("task_complete", 9)) + "\n")
+        os.utime(a, (now - 30, now - 30))  # only the size changed
+        assert set(reads()) == {a.name}, "a grown log is read again"
+        with mock.patch.object(agents, "CAP", 2048):
+            assert a.name in reads(), "a changed CAP reads the log again"
+        assert by_id(codex.sessions(now))["a"]["state"] == "Idle", "state follows the new content"
+        b.unlink()
+        reads()
+        assert b not in codex._cache and a in codex._cache, "a removed log leaves the cache"
+        old = write_log(home, "dup", running(), mtime=now - 200)
+        new = old.with_name("rollout-2026-12-13T11-00-00-dup.jsonl")
+        new.write_text(old.read_text().replace("fix the login page", "fix the new page"))
+        os.utime(new, (now - 100, now - 100))
+        dup = [x for x, _ in codex.sessions(now) if x["id"] == "dup"]
+        assert [x["name"] for x in dup] == ["Fix the new page."], dup
+    with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, {"HOME": tmp, "CODEX_HOME": "~/x"}):
+        write_log(Path(tmp) / "x", "tilde", running())
+        assert [a["id"] for a, _ in codex.sessions(now)] == ["tilde"]
+
+
 def test_codex_faster_than_claude():
     now = time.time()
     with tempfile.TemporaryDirectory() as tmp, codex_home(tmp) as home, within(30):
@@ -279,8 +320,11 @@ def test_codex_faster_than_claude():
         assert len(codex.sessions(now)) == 200 and len(logs) == 200
         best = {"codex": float("inf"), "claude": float("inf")}
         for _ in range(3):
-            start = time.process_time()
-            codex.sessions(now)
+            codex._cache.clear()  # a cold read, as the Claude loop below is
+            with mock.patch.object(codex, "_parse", wraps=codex._parse) as parsed:
+                start = time.process_time()
+                codex.sessions(now)
+            assert parsed.call_count == 200, "every log was parsed, so the timing is cold"
             best["codex"] = min(best["codex"], time.process_time() - start)
             agents._digests.clear(), agents._followed.clear(), agents._names.clear()
             start = time.process_time()
