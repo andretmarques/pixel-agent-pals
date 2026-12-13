@@ -1,23 +1,44 @@
-"""Lists recent Codex sessions as agents in the shape agents.describe returns. Nothing calls it yet.
+"""Lists recent Codex sessions as agents in the shape agents.describe returns.
 
 Codex's files under $CODEX_HOME are undocumented, so every read tolerates missing or half-written data. Only the logs under
 sessions/ and session_index.jsonl are opened, and only a few fields of them reach the result.
 """
-import os, re, time
+import html, os, re, stat, time
+from collections import namedtuple
+from contextlib import suppress
+from itertools import islice
 from pathlib import Path
 
 import agents  # looked up at call time: agents.py will import this module
-from clean import _asked, _condense, _headline, _title
-from common import parse
+from clean import INVISIBLE, PREFIX, _asked, _condense, _headline, _shorten, _title
+from common import _number, parse
+from turns import describe_tool
 
 HEAD = 1_000_000  # bytes read from a log's start, as agents.first_request reads
 TIERS = re.compile(r"(?<![a-z])(astra|sol|terra|luna)(?![a-z])")
-WANT = [b'"task_started"', b'"task_complete"', b'"turn_aborted"', b'"turn_context"', b'"item_completed"', b'"custom_tool_call']
+WANT = re.compile(rb'"(?:task_started|task_complete|turn_aborted|turn_context|item_completed|token_count|custom_tool_call)')
+CONTEXT_RECORD = re.compile(rb'"turn_context"')
+INDEX_NAME = re.compile(rb'"thread_name"')
 ENDS = {"task_complete", "turn_aborted"}
 DOING = {"CommandExecution": "Running a command", "FileChange": "Editing files", "McpToolCall": "Using a tool"}
-ESCALATED = re.compile(r"""(?<![\w$])["']?sandbox_permissions["']?\s*:\s*["']require_escalated["']""")
-WHY = re.compile(r"""(?<![\w$])["']?justification["']?\s*:\s*(?:"((?:[^"\\]|\\.)*)"|'((?:[^'\\]|\\.)*)')""")
+JS_GAP = r"(?:[\s\ufeff]|//[^\r\n\u2028\u2029]*(?=[\r\n\u2028\u2029]|\Z)|/\*(?:[^*]|\*(?!/))*\*/)*"
+JS_TRIVIA = re.compile(JS_GAP)
+JS_UNICODE = r"u(?:[0-9a-fA-F]{4}|\{0*([0-9a-fA-F]{1,6})\})"
+JS_ESCAPE = re.compile(r"\\(?:" + JS_UNICODE + r"|x[0-9a-fA-F]{2}|\r\n|[\s\S])")
+JS_WORD = re.compile(r"(?:\\" + JS_UNICODE + r"""|[^\s\ufeff"'`\\/()[\]{},;:.+*%~!<>=&|^?-])+""")
+JS_QUOTES = {q: rf"[^{q}\\]*" + rf"(?:\\[\s\S][^{q}\\]*)*" for q in "'\""}
+JS_QUOTES["`"] = r"[^`\\$]*(?:(?:\\[\s\S]|\$(?!\{))[^`\\$]*)*"
+JS_QUOTE = {q: re.compile(body + (r"(`|\$\{)" if q == "`" else q)) for q, body in JS_QUOTES.items()}
+JS_STRINGS = "|".join(q + body + q for q, body in JS_QUOTES.items())
+JS_PREFIX = re.compile(rf"{JS_GAP}([.({{=]|{JS_WORD.pattern})")
+JS_SUFFIX = re.compile(rf"((?:{JS_GAP}(?:,{JS_GAP})?\))*){JS_GAP}(?:;{JS_GAP})?")
+JS_KEY = re.compile(rf"{JS_GAP}({JS_STRINGS}|{JS_WORD.pattern})")
+JS_VALUE = re.compile(rf"{JS_GAP}:({JS_GAP}(?:\({JS_GAP})*)({JS_STRINGS})({JS_GAP}(?:\){JS_GAP})*)")
+JS_REGEX = re.compile(r"/(?![/*])(?:[^/\\[\r\n\u2028\u2029]|\\[^\r\n\u2028\u2029]|\[(?:[^\]\\\r\n\u2028\u2029]|\\[^\r\n\u2028\u2029])*\])*/\w*")
+JS_CLOSE = {"(": ")", "[": "]", "{": "}"}
 WAITING = "Waiting for your answer"
+RootFacts = namedtuple("RootFacts", "sid ctx cwd asked life doing ask steps message context pulls calls")
+HelperFacts = namedtuple("HelperFacts", "sid ctx parent nickname")
 
 
 def family(model):
@@ -25,35 +46,76 @@ def family(model):
     return f"codex-{found[1]}" if found else "codex"
 
 
+def model_name(model):
+    tier = family(model).partition("-")[2]
+    version = re.search(r"gpt-(\d+(?:\.\d+)?)", model, re.I) if tier else None
+    return " ".join(filter(None, ("Codex", tier.title(), version[1] if version else None)))
+
+
+def _parts(path, size, head_limit):
+    cap = agents.CAP
+    with open(path, "rb", buffering=0) as f:
+        if size <= cap:
+            tail = f.read(size)
+            head = tail[:head_limit]
+        else:
+            head = f.read(min(head_limit, cap // 2))
+            allowance = cap - len(head)
+            f.seek(size - allowance)
+            tail = f.read(allowance).partition(b"\n")[2]  # the first byte is lookbehind
+    if len(head) < size:
+        head = head.rpartition(b"\n")[0]
+    return head, tail
+
+
+def _scan(tail, want):
+    for line in reversed(tail.split(b"\n")):
+        if want.search(line):
+            try:
+                rec = parse(line)
+            except ValueError:
+                continue
+            if isinstance(rec, dict):
+                yield rec
+
+
 def _names(home):
     """Thread id -> the name Codex gave it, the newest line first."""
     names, index = {}, home / "session_index.jsonl"
-    if index.is_symlink():  # a link may lead out of $CODEX_HOME
+    try:
+        st = index.lstat()
+        if not stat.S_ISREG(st.st_mode):
+            return names
+        _, tail = _parts(index, st.st_size, 0)
+    except OSError:
         return names
     # shortcut: only the last agents.CAP bytes of the index are read, so a name written before them is not found; upgrade if an index grows that big
-    for rec in agents._scan(index, [b'"thread_name"']):
+    for rec in _scan(tail, INDEX_NAME):
         if isinstance(rec.get("id"), str) and isinstance(rec.get("thread_name"), str):
             names.setdefault(rec["id"], rec["thread_name"])
     return names
 
 
+def _dict(value):
+    return value if isinstance(value, dict) else {}
+
+
 def _payload(rec):
-    p = rec.get("payload")
-    return p if isinstance(p, dict) else {}
+    return _dict(rec.get("payload"))
 
 
-def _head(path):
+def _head(head):
     """The session_meta payload, the first request and the first turn_context payload, from a log's start."""
-    with open(path, "rb") as f:
-        lines = f.read(HEAD).split(b"\n")
+    lines = head.split(b"\n")
     meta, asked, first = {}, None, {}
     try:
         rec = parse(lines[0])
         meta = _payload(rec) if isinstance(rec, dict) and rec.get("type") == "session_meta" else {}
     except ValueError:
         pass
+    no_request = b'"UserMessage"' not in head
     for line in lines[1:]:
-        if asked is not None and first:
+        if first and (asked is not None or no_request):
             break
         if b'"UserMessage"' not in line and b'"turn_context"' not in line:
             continue
@@ -72,17 +134,104 @@ def _head(path):
     return meta, asked, first
 
 
+def _decode(raw):
+    def escape(match):
+        code = match[0][1:]
+        if code[0] in "\r\n\u2028\u2029":
+            return ""
+        if match[1] or len(code) > 1:
+            return chr(int(match[1] or code[1:], 16))
+        if code in "xu123456789" or code == "0" and "0" <= raw[match.end():match.end() + 1] <= "9":
+            raise ValueError
+        return dict(zip("0bfnrtv", "\0\b\f\n\r\t\v")).get(code, code)
+
+    return JS_ESCAPE.sub(escape, raw).encode("utf-16-le", "surrogatepass").decode("utf-16-le", "surrogatepass")
+
+
+def _approval_member(text, start, end, fields):
+    key = JS_KEY.match(text, start, end)
+    if not key:
+        return
+    with suppress(ValueError):
+        quoted = key[1][0] in JS_QUOTE
+        name = _decode(key[1][1:-1] if quoted else key[1])
+        if name not in fields or not (quoted or name.translate(str.maketrans("$\u200c\u200d", "___")).isidentifier()):
+            return
+        fields[name] = None
+        value = JS_VALUE.fullmatch(text, key.end(), end)
+        if value and JS_TRIVIA.sub("", value[1]).count("(") == JS_TRIVIA.sub("", value[3]).count(")"):
+            raw = value[2][1:-1]
+            if value[2][0] == "`":
+                raw = raw.replace("\r\n", "\n").replace("\r", "\n")
+            fields[name] = _decode(raw)
+
+
 def _question(text):
-    """The justification of an escalated call, as the page shows it."""
-    m = WHY.search(text)
-    if not m:
-        return WAITING
-    body = m[1] if m[1] is not None else re.sub(r'(?<!\\)"', '\\"', m[2].replace("\\'", "'"))
-    try:
-        body = parse('"' + body + '"')
-    except ValueError:
-        pass
-    return _title(body) or WAITING  # shortcut: a template literal (backticks) is not read, it shows "Waiting for your answer"
+    pos = wrappers = 0
+    while (prefix := JS_PREFIX.match(text, pos)) and prefix[1] != "{":
+        wrappers += prefix[1] == "("
+        pos = prefix.end()
+    if not prefix:
+        return None
+
+    fields = dict.fromkeys(("sandbox_permissions", "justification"))
+    stack = ["}"]
+    member = pos = prefix.end()
+    operand = True
+    after_dot = False
+    while (pos := JS_TRIVIA.match(text, pos).end()) < len(text):
+        property_name, after_dot = after_dot, False
+        char = text[pos]
+        if char == "}" and stack[-1] == "`":
+            char = stack.pop()
+        if char in JS_QUOTE:
+            match = JS_QUOTE[char].match(text, pos + 1)
+            if not match:
+                return None
+            operand = char == "`" and match[1] == "${"
+            if operand:
+                stack.append("`")
+            pos = match.end()
+            continue
+        if len(stack) == 1 and char in ",}":
+            _approval_member(text, member, pos, fields)
+            member = pos + 1
+            if char == "}":
+                break
+        elif char in JS_CLOSE:
+            stack.append(JS_CLOSE[char])
+        elif char in ")]}":
+            if char != stack.pop():
+                return None
+        # shortcut: infer regex from punctuation and keywords, revisit if more context is needed.
+        elif char == "/" and (operand or text.startswith("/*", pos)):
+            if not (match := JS_REGEX.match(text, pos)):
+                return None
+            pos, operand = match.end(), False
+            continue
+        elif text.startswith("...", pos):
+            pos, operand = pos + 3, True
+            continue
+        elif text.startswith(("++", "--"), pos):
+            pos += 2
+            continue
+        elif word := JS_WORD.match(text, pos):
+            pos = word.end()
+            operand = not property_name and word[0] in {
+                "typeof", "void", "delete", "await", "yield", "in", "instanceof",
+                "new", "return", "case", "throw", "of",
+            }
+            continue
+        operand = char in "([{,:?=+-*/%&|^!~<>"
+        after_dot = char == "."
+        pos += 1
+    else:
+        return None
+
+    suffix = JS_SUFFIX.fullmatch(text, pos + 1)
+    if suffix and JS_TRIVIA.sub("", suffix[1]).count(")") == wrappers and fields["sandbox_permissions"] == "require_escalated":
+        return _title(fields["justification"] or "") or WAITING
+    return None
 
 
 def _slim(p):
@@ -90,92 +239,265 @@ def _slim(p):
     return {k: p[k] for k in ("model", "effort", "cwd") if isinstance(p.get(k), str)}
 
 
-def _parse(path):
-    """What a log says, apart from what depends on the time or the index: None for a sub-thread or a log with no id."""
-    meta, asked, first = _head(path)
-    sid, source = meta.get("id"), meta.get("source")
-    if not isinstance(sid, str) or isinstance(source, dict) and "subagent" in source:
+def _text(value):
+    return value if isinstance(value, str) else ""
+
+
+def _changes(item):
+    changes = item.get("changes")
+    if isinstance(changes, list):
+        return (_dict(entry).get("path") for entry in changes)
+    return iter(_dict(changes))
+
+
+def _step(kind, item):
+    if kind == "CommandExecution":
+        name, inp = "Bash", {"description": _text(item.get("command"))}
+    elif kind == "FileChange":
+        path = next((p for p in _changes(item) if isinstance(p, str) and p.strip()), "")
+        name, inp = "Edit", {"file_path": path}
+    else:
+        name, inp = _text(item.get("tool")).strip(), {}
+    if name and (not inp or any(v.strip() for v in inp.values())):
+        return _title(describe_tool({"name": name, "input": inp})) or DOING[kind]
+    return DOING[kind]
+
+
+def _context(payload):
+    info = _dict(payload.get("info"))
+    used = _dict(info.get("last_token_usage")).get("total_tokens")
+    window = info.get("model_context_window")
+    if _number(used) and _number(window) and used >= 0 and window > 0:
+        return round(float(min(used, window) / window), 2)
+    return None
+
+
+def _call_paths(kind, item):
+    if kind == "CommandExecution":
+        paths = agents._paths([_text(item.get("cwd")), _text(item.get("command"))])
+    else:
+        paths = (p for p in _changes(item) if isinstance(p, str) and p.strip())
+    return tuple(p for p in islice(paths, agents.PATHS) if len(p) < agents.LONGEST)
+
+
+def _safe_path(path, home):
+    if len(path) >= agents.LONGEST or not os.path.isabs(path):
         return None
+    try:
+        path.encode("utf-8")
+        with suppress(FileNotFoundError):
+            os.stat(path)
+        real = os.path.realpath(path)
+        return None if agents._walk_unsafe(real, home) else real
+    except (OSError, ValueError):
+        return None
+
+
+def _projects(calls, cwd, home):
+    if not calls:
+        return []
+    found, memo, own = [], {}, None
+    start = _safe_path(cwd or "", home)
+    for edits, paths in calls:
+        names = {}
+        for path in paths:
+            try:
+                p = os.path.expanduser(path)
+            except (OSError, ValueError):
+                continue
+            if edits and start and not os.path.isabs(p):
+                p = os.path.join(start, p)
+            if p not in memo and len(memo) < agents.LOOKUPS:
+                real = _safe_path(p, home)
+                if real is None:
+                    continue
+                name = agents.repository(real)
+                if not name and start and (real + "/").startswith(start.rstrip("/") + "/"):
+                    if own is None:
+                        own = agents.project(start)
+                    name = own
+                memo[p] = name
+            name = memo.get(p)
+            if name and name not in agents.UNPLACED:
+                names[name] = None
+        if names:
+            found.append(list(names))
+            if len(found) == agents.CALLS:
+                break
+    return found
+
+
+def _parse(path, size):
+    """Facts that depend only on this version of the log."""
+    head, tail = _parts(path, size, HEAD)
+    meta, asked, first = _head(head)
+    sid, source = meta.get("id"), meta.get("source")
+    if not isinstance(sid, str):
+        return None
+    if isinstance(source, dict) and "subagent" in source:
+        spawn = _dict(_dict(source["subagent"]).get("thread_spawn"))
+        parent, name = spawn.get("parent_thread_id"), spawn.get("agent_nickname")
+        if not isinstance(parent, str) or not parent:
+            return None
+        ctx = next((_payload(r) for r in _scan(tail, CONTEXT_RECORD) if r.get("type") == "turn_context"), {})
+        return HelperFacts(sid, _slim(ctx) or _slim(first), parent, _title(_text(name)))
     life = ctx = doing = ask = None
-    outputs, looked = set(), False
-    for rec in agents._scan(path, WANT):
+    outputs, looked, current = set(), False, True
+    steps, pulls, calls, context, message = [], [], [], None, None
+    remaining = agents.LOOK_BACK
+    for rec in _scan(tail, WANT):
         top, p = rec.get("type"), _payload(rec)
         kind = p.get("type") if top in ("event_msg", "response_item") else top
-        if not isinstance(kind, str):
+        item = _dict(p.get("item")) if top == "event_msg" and kind == "item_completed" else {}
+        what = item.get("type")
+        if isinstance(what, str) and what in DOING:
+            if len(steps) < 8:
+                steps.append(_step(what, item))
+            if remaining:
+                remaining -= 1
+                if what != "McpToolCall":
+                    calls.append((what == "FileChange", _call_paths(what, item)))
+            if what == "CommandExecution" and len(pulls) < agents.PULLS:
+                output = _text(item.get("aggregated_output")) or _text(item.get("aggregatedOutput"))
+                if output and agents.PULL_MADE.search(_text(item.get("command"))):
+                    link = agents.PULL.search(output[:20_000])
+                    if link and link[0] not in pulls:
+                        pulls.append(link[0])
+        if top == "event_msg" and kind == "token_count" and context is None:
+            context = _context(p)
+        if top == "event_msg" and kind == "task_complete" and message is None:
+            said = _text(p.get("last_agent_message"))[:PREFIX]
+            if said:
+                message = _shorten(INVISIBLE.sub("", html.unescape(said))).strip()[:600] or None
+        if not current:
             continue
-        if top == "event_msg" and (kind == "task_started" or kind in ENDS):
-            life = life or rec
-            if kind == "task_started":
-                break
+        if top == "event_msg" and isinstance(kind, str) and (kind == "task_started" or kind in ENDS):
+            life = life or (kind, agents._when(rec))
+            current = kind != "task_started"
         elif top == "turn_context":
             ctx = ctx or p
-        elif kind == "item_completed" and doing is None:
-            what = p.get("item", {}).get("type") if isinstance(p.get("item"), dict) else None
-            doing = DOING.get(what, "Thinking") if isinstance(what, str) else None
+        elif kind == "item_completed" and doing is None and isinstance(what, str):
+            doing = DOING.get(what, "Thinking")
         elif kind == "custom_tool_call_output" and isinstance(p.get("call_id"), str):
             outputs.add(p["call_id"])
         elif kind == "custom_tool_call" and p.get("name") == "exec" and not looked:
             looked = True  # only the newest exec call can be waiting
-            args = p.get("input")
-            if isinstance(args, str) and p.get("call_id") not in outputs and ESCALATED.search(args):
-                ask = (agents._when(rec), _question(args))
-    return sid, meta.get("cwd"), asked, _slim(first), life, _slim(ctx or {}), doing, ask
+            args, cid = p.get("input"), p.get("call_id")
+            if isinstance(args, str) and isinstance(cid, str) and cid not in outputs:
+                why = _question(args)
+                if why:
+                    ask = (agents._when(rec), why)
+    return RootFacts(sid, _slim(ctx or first), meta.get("cwd"), asked, life, doing, ask, steps, message, context, pulls, calls)
 
 
-_cache = {}  # not locked: one thread calls sessions(). path -> ((size, mtime, agents.CAP), _parse result); a log is read again only when its key changes
+_cache = {}  # not locked: one thread reads snapshots. path -> ((size, mtime, agents.CAP), _parse result); a log is read again only when its key changes
 
 
-def _read(path, size, mtime, now, names):
+def _read(path, size, mtime):
     key = (size, mtime, agents.CAP)
     hit = _cache.get(path)
     if hit is None or hit[0] != key:
-        hit = _cache[path] = key, _parse(path)
-    if hit[1] is None:
-        return None
-    sid, meta_cwd, asked, first, life, ctx, doing, ask = hit[1]
-    ended = life is not None and life.get("type") == "event_msg" and _payload(life).get("type") in ENDS
+        hit = _cache[path] = key, _parse(path, size)
+    return hit[1]
+
+
+def _root_agent(facts, size, mtime, now, names):
+    sid, ctx, life, ask = facts.sid, facts.ctx, facts.life, facts.ask
+    model = ctx.get("model")
+    ended = life is not None and life[0] in ENDS
     started = life is None and size > agents.CAP or life is not None and not ended  # a turn older than the tail is still running
     working = started and now - mtime <= agents.HOME_SECONDS  # shortcut: no pid in the logs, so a killed Codex shows Working up to HOME_SECONDS; upgrade if Codex writes its process
     state = ("Needs you" if ask else "Working") if working else "Idle"
-    ctx = ctx or first
-    model = ctx.get("model") if isinstance(ctx.get("model"), str) else None
     name = _title(names[sid], True) if isinstance(names.get(sid), str) else None
-    stamps = [ask[0] if state == "Needs you" else None, agents._when(life) if life else None, mtime]
-    cwd = ctx.get("cwd") if isinstance(ctx.get("cwd"), str) else meta_cwd
-    agent = {"id": sid, "name": name or asked or "Unnamed agent", "family": family(model), "model": (_title(model) if model else None) or "Unknown model",
-             "effort": ctx.get("effort") if isinstance(ctx.get("effort"), str) else None, "state": state,
-             "activity": "" if state == "Idle" else ask[1] if state == "Needs you" else doing or "Thinking",
-             "done": state == "Idle" and ended and _payload(life).get("type") == "task_complete", "context": None, "trouble": False, "pulls": [],
+    stamps = [ask[0] if state == "Needs you" else None, life[1] if life else None, mtime]
+    return {"id": sid, "name": name or facts.asked or "Unnamed agent", "family": family(model), "model": (_title(model) if model else None) or "Unknown model",
+             "effort": ctx.get("effort"), "state": state,
+             "activity": "" if state == "Idle" else ask[1] if state == "Needs you" else facts.doing or "Thinking",
+             "done": state == "Idle" and ended and life[0] == "task_complete", "context": None, "trouble": False, "pulls": [],
              "progress": None, "since": float(next(s for s in stamps if s is not None)), "link": None, "subagents": [], "lead": None, "team": None}
-    return agent, cwd if isinstance(cwd, str) else None
 
 
-def sessions(now=None):
-    """(agent, folder) for each Codex session that changed within KEEP_SECONDS, newest log first. Sub-threads are left out."""
+def _collect(now, enriched):
     now = time.time() if now is None else now
     home = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex").expanduser()
-    inside = os.path.realpath(home / "sessions") + os.sep
+    folder = home / "sessions"
     try:
-        paths = list((home / "sessions").glob("*/*/*/rollout-*.jsonl"))
+        paths = [] if folder.is_symlink() else list(folder.glob("*/*/*/rollout-*.jsonl"))
     except OSError:
-        return []
+        paths = []
+    inside = os.path.realpath(folder) + os.sep
     logs = []
     for p in paths:
         try:
             st = p.stat()
         except OSError:
             continue  # removed after the listing
-        if now - st.st_mtime <= agents.KEEP_SECONDS and os.path.realpath(p).startswith(inside):  # a link out of sessions/ is not followed
+        if stat.S_ISREG(st.st_mode) and now - st.st_mtime <= agents.KEEP_SECONDS and os.path.realpath(p).startswith(inside):  # a link out of sessions/ is not followed
             logs.append((st.st_mtime, st.st_size, p))
     for gone in set(_cache) - {p for _, _, p in logs}:
         _cache.pop(gone, None)
-    names, found, seen = _names(home), [], set()
+    names = _names(home) if logs else {}
+    roots, children, seen = {}, {}, set()
     for mtime, size, p in sorted(logs, key=lambda x: -x[0]):
         try:
-            got = _read(p, size, mtime, now, names)
+            facts = _read(p, size, mtime)
         except (OSError, ValueError, TypeError, AttributeError, KeyError):
             continue  # one damaged log never empties the list
-        if got and got[0]["id"] not in seen:  # a resumed thread's older log is left out
-            seen.add(got[0]["id"])
-            found.append(got)
-    return found
+        if facts is None:
+            continue
+        sid = facts.sid
+        if sid in seen:
+            continue
+        seen.add(sid)
+        if isinstance(facts, RootFacts):
+            agent = _root_agent(facts, size, mtime, now, names)
+            cwd = facts.ctx.get("cwd", facts.cwd)
+            cwd = cwd if isinstance(cwd, str) else None
+            if enriched:
+                agent.update(model=model_name(facts.ctx.get("model")), context=facts.context, pulls=list(facts.pulls))
+                roots[sid] = (agent, cwd, _projects(facts.calls, cwd, home), list(facts.steps), facts.message)
+            else:
+                roots[sid] = (agent, cwd)
+        elif enriched:
+            model = facts.ctx.get("model")
+            helper = {"id": sid, "name": facts.nickname or "Subagent", "family": family(model), "model": model_name(model),
+                      "effort": facts.ctx.get("effort"), "state": "Working"}
+            children[sid] = (facts.parent, mtime, helper)
+    if children:
+        _attach(roots, children, now)
+    return roots
+
+
+def _attach(roots, children, now):
+    resolved = {sid: sid for sid in roots}
+    for sid, (_, mtime, agent) in children.items():
+        if now - mtime > agents.ACTIVE_SECONDS:
+            continue
+        chain, current = set(), sid
+        while current in children and current not in resolved and current not in chain:
+            chain.add(current)
+            current = children[current][0]
+        root = resolved.get(current)
+        resolved.update(dict.fromkeys(chain, root))
+        if root is not None:
+            roots[root][0]["subagents"].append(agent)
+    for agent, *_ in roots.values():
+        agent["subagents"].sort(key=lambda helper: helper["name"])
+
+
+def sessions(now=None):
+    """(agent, folder) pairs for recent Codex sessions, newest log first."""
+    return list(_collect(now, False).values())
+
+
+def read(now=None):
+    """Rows for a snapshot, newest root first."""
+    return _collect(now, True)
+
+
+def detail(session_id, rows):
+    row = rows.get(session_id)
+    if row is not None:
+        agent, _, _, steps, message = row
+        return {**agent, "steps": steps, "message": message}
+    return None
