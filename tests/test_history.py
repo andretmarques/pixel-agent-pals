@@ -154,6 +154,16 @@ def test_a_big_history_drops_its_first_line_because_the_read_starts_mid_line():
         assert common._history_lines(h) == ["first line, cut in the middle", "second", "third"], "a small history is read whole"
 
 
+def test_a_big_history_keeps_its_first_line_when_the_cut_lands_on_a_line_start():
+    with tempfile.TemporaryDirectory() as tmp:
+        h = Path(tmp) / "history.jsonl"
+        h.write_text("a\nbbbb\ncc\n")
+        with mock.patch.object(common, "HISTORY_BYTES", len("bbbb\ncc\n")):  # the read begins exactly where bbbb does
+            assert common._history_lines(h) == ["bbbb", "cc"], "a whole first line is kept"
+        with mock.patch.object(common, "HISTORY_BYTES", len("a\nbbbb\ncc\n")):
+            assert common._history_lines(h) == ["a", "bbbb", "cc"], "a history of exactly the limit is read whole"
+
+
 def test_total_does_not_drop_when_an_agent_stops():
     with tempfile.TemporaryDirectory() as tmp, mock.patch.object(time, "time", return_value=NOON) as clock:
         root = use_root(tmp)
