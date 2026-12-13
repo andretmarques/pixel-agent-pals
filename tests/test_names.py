@@ -649,6 +649,7 @@ LOGINS = [  # a login the names cut in more address forms: its parts, as a perso
     "USRNM:SECRETPW@[::1]", "USRNM:SECRETPW@[::1]:80", "USRNM:SECRETPW@[::1]/x",
     "Key/USRNM:SECRETPW@host.example.com", "Key/USRNM:SECRETPW@host.example.com/x", "https://USRNM:SECRETPW@/x",
     "USRNM:SEC@RETPW.example@host.example/x", "USRNM:SEC@[::1]@host.example/x", "USRNM:SEC@RETPW.x@host.example/x", "USRNM:SEC@RETPW.example@host.example",
+    "USRNM/x:SECRETPW@host.example", "USRNM/x\uff1aSECRETPW@host.example",
 ]
 SECRETS = ("USRNM", "SEC", "RETPW")
 
@@ -663,7 +664,7 @@ def test_a_login_never_shows_in_more_address_forms():
                         assert not any(secret in (name or "") for secret in SECRETS), (said, name)
     for said, shown in (("Use USRNM:SEC/RETPW@host.example now", "Use host.example now"), ("Use USRNM:SECRETPW@host.example:x now", "Use host.example now"),
                         ("Use USRNM:SECRETPW@[::1] now", "Use [::1] now"), ("Use USRNM:SECRETPW@[::1]/x now", "Use [::1] now"), ("Use USRNM:SECRETPW@[::1]:80 now", "Use [::1]:80 now"), ("See https://[::1] now", "See [::1] now"),
-                        ("Use Key/USRNM:SECRETPW@host.example.com now", "Use Key/host.example.com now"),
+                        ("Use Key/USRNM:SECRETPW@host.example.com now", "Use host.example.com now"),
                         ("Use USRNM\uff1aSECRETPW@host.example now", "Use host.example now")):
         assert agents._shorten(said) == shown, said
     assert agents._shorten("Open sites/www.h.example/a.php and x.co:80/y@z.io now") == "Open sites/www.h.example/a.php and x.co now"
@@ -699,7 +700,7 @@ def test_a_cut_inside_a_link_or_login_with_a_wide_mark_shows_none_of_it():
 
 
 def test_a_login_form_costs_little_time():
-    for bomb in ("a:" * 2000, "u:@" + "a." * 1300, "u:p/" * 1000 + "@h.example", "USRNM\uff1a" * 600, "a/b:c@" * 650, "u:" + "@a" * 1990, "https://u:" + "/@" * 1990, "[::1]:" * 650, "a\uff1a" * 2000 + "@h.example", "https://" + "a:" * 1990 + "@h.example", "a/" * 2000 + "u:p@h.example", "/a:b" * 1000 + "@h.example", "u:" + "a." * 1999 + "@h", "u:p@" * 1000, "a:b@c" * 800):
+    for bomb in ("a:" * 2000, "u:@" + "a." * 1300, "u:p/" * 1000 + "@h.example", "USRNM\uff1a" * 600, "a/b:c@" * 650, "u:" + "@a" * 1990, "https://u:" + "/@" * 1990, "[::1]:" * 650, "a\uff1a" * 2000 + "@h.example", "https://" + "a:" * 1990 + "@h.example", "a/" * 2000 + "u:p@h.example", "/a:b" * 1000 + "@h.example", "u:" + "a." * 1999 + "@h", "u:p@" * 1000, "a:b@c" * 800, "u:" + "@a." * 1300, "u:p" + "@a.b;" * 790, "a/" * 1990 + ":@h.example", "u:" + "@a.b/" * 800):
         for name in (agents._shorten, lambda said: agents._title(said, True), lambda said: agents._headline(agents._asked(said))):
             with within(0.2):
                 name(bomb)
@@ -720,5 +721,10 @@ def test_a_cut_login_leaves_other_names_as_before():
                         ("Use https://:#＠USRNM now", "Use link now"), ("https://[::1]/x?to=alice@host.example now", "[::1] now"),
                         ("See https://USRNM:SECRETPW@db/x?k=a@SECRET.KEY now", "See db now"),
                         ("See https://USRNM:SECRETPW@db:5432/x?k=a@SECRET.KEY now", "See db now"),
-                        ("See https://host.example:x/?k=a@..SECRETKEY now", "See host.example now")):
+                        ("See https://host.example:x/?k=a@..SECRETKEY now", "See host.example now"),
+                        ("Use USRNM:SECRETPW@host.md/x?t=a@SECRET.KEY now", "Use host.md now"), ("Use USRNM:SECRETPW@host.md/x@SECRET.KEY now", "Use host.md now"),
+                        ("Use USRNM:SECRETPW@host.exa_mple/x?t=a@SECRET.KEY now", "Use host.exa_mple now"), ("Use USRNM:SECRETPW@host.example:x/x@SECRET.KEY now", "Use host.example now"),
+                        ("Use USRNM:SECRETPW@[::1]:x/x@SECRET.KEY now", "Use [::1] now"), ("Use USRNM:SEC/RETPW@host.md/x@SECRET.KEY now", "Use host.md now"),
+                        ("Use USRNM:SEC@RETPW.example;x@host.example now", "Use host.example now"), ("Use USRNM:SEC@a.b:x?k=@host.example now", "Use host.example now"),
+                        ("Use USRNM:SEC/RE@TPW.example@host.example now", "Use host.example now")):
         assert agents._shorten(said) == shown, said
