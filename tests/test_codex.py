@@ -119,56 +119,130 @@ def test_codex_names_and_question():
         write_log(home, "w", running())
         write_log(home, "blank", running())
         write_log(home, "none", [ev("task_started", 0)])
-        questions = {
+        approval = ("Needs you", "Allow mkdir in build?")
+        fallback = ("Needs you", "Waiting for your answer")
+        working = ("Working", "Thinking")
+        await_tools = ESC.replace("tools.exec", "await tools.exec_command").replace("cmd:", "command:")
+        bare_object = ESC.removeprefix("tools.exec(")[:-1]
+        cases = []
+
+        def add(name, args, expected):
+            cases.append((name, running(call(2, "c", args)), *expected))
+
+        for name, args in {
             "q1": ESC,
-            "q2": 'x({"sandbox_permissions": "require_escalated", "justification": "Say \\"yes\\""})',
-            "q3": "x({sandbox_permissions:'require_escalated', justification:'It\\'s read-only'})",
-            "q4": 'x({sandbox_permissions:"require_escalated"})',
+            "bare-object": bare_object,
+            "exec-command": await_tools.removeprefix("await tools."),
+            "await-tools": await_tools,
+            "const-await": ("const result = " + await_tools).replace(
+                'command: "mkdir build"', 'timeout_ms: 2000, command: "mkdir build {a,b}"'),
+            "text-await": "text(" + await_tools + ")",
+            "nested-wrappers": "api.text(await proxy.wrap(" + await_tools + "))",
+            "parenthesized": "tools.exec((" + bare_object + "))",
+            "leading-comments": "\ufeff// before\u2028/* before */ " + ESC,
+            "dotted-trivia": ESC.replace("tools.exec", "tools /* before dot */ . // after dot\n exec"),
+            "key-comment": ESC.replace("cmd:", "cmd /* key */ :"),
+            "trailing-line-comment": ESC + "; // after",
+            "trailing-block-comment": ESC + "; /* after */",
+            "escaped-key": ESC.replace("sandbox_permissions", r"sandbox_permissi\u006fns"),
+            "static-template": ESC.replace('"', '`'),
+            "grouped-literal": ESC.replace('"require_escalated"', '(( "require_escalated" ))'),
+            "hex-and-unicode": ESC.replace("require_escalated", r"require_\x65scalat\u{65}d"),
+            "line-continuation": ESC.replace("escalated", "esca\\\r\nlated"),
+            "default-before": ESC.replace("sandbox_permissions:", 'sandbox_permissions:"use_default", sandbox_permissions:'),
+            "reason-before": 'x({justification:"Allow mkdir in /srv/shared/secret/build?", sandbox_permissions:"require_escalated"})',
+        }.items():
+            add(name, args, approval)
+        for name, key in {
+            "unicode": "étiquette", "dollar": "$tag", "underscore": "_flag",
+            "combining": "e\u0301", "letter-number": "Ⅲ", "zwnj": "a\u200c",
+        }.items():
+            add("key-" + name, ESC.replace("{", "{" + key + ": true, ", 1), approval)
+        numbers = ("0", "-2", ".5", "5.", "1e+3", "2.5e-2", "0xFF", "0o17", "0O17", "0b10", "30_000",
+                   "1_000", "0x1_ff", "0b1_0", "0O1_7", "1.2_3e4_5", "10n", "0xA_Bn", "true", "false", "null")
+        for i, number in enumerate(numbers):
+            add(f"value-{i}-{number}", ESC.replace("{", "{n: " + number + ", ", 1), approval)
+        for name, value in {
+            "division": "2000 / 2",
+            "grouped-division": "(2000 / (2 + 3))",
+            "regex-brace": "/}/",
+            "regex-class-and-escape": r"/[}/]\/x/g",
+            "template-substitutions": '`a${f(`b${{x: /}/}.x}`)}c`',
+            "nested-array": '[{sandbox_permissions:"use_default"}, fn({justification:"Fake"}, [1, 2,]),]',
+            "deep-array": "[" * 2000 + "0" + "]" * 2000,
+        }.items():
+            add(name, ESC.replace("{", "{n: " + value + ", ", 1), approval)
+
+        escaped = r'x({"sandbox_permissi\u006fns":"require_\u0065scalated",justification:"Say \u0022yes\u0022"})'
+        add("q2", r'x({"sandbox_permissions":"require_escalated","justification":"Say \"yes\""})', ("Needs you", 'Say "yes"'))
+        add("q3", r"x({sandbox_permissions:'require_escalated', justification:'It\'s read-only'})", ("Needs you", "It's read-only"))
+        add("escaped", escaped, ("Needs you", 'Say "yes"'))
+        add("nested-after", 'x({sandbox_permissions:"require_escalated", options:{}, justification:"Later"})', ("Needs you", "Later"))
+
+        for name, members in {
+            "q4": "",
+            "regex-before": "pattern:/}/, ",
+            "nested-before": 'options:{timeout_ms:2000, justification:"Fake"}, ',
+            "empty-reason": 'justification:"", ',
+            "dynamic-reason": 'justification:"a" + "b", ',
+            "duplicate-reason": 'justification:"Fake", justification:null, ',
+        }.items():
+            add(name, 'x({' + members + 'sandbox_permissions:"require_escalated"})', fallback)
+
+        for name, args in {
             "q5": 'x({my_sandbox_permissions:"require_escalated", justification:"No"})',
             "q6": PLAIN,
-        }
-        for i, args in questions.items():
-            write_log(home, i, running(call(2, "c", args)))
-        approval_forms = {
-            "await-tools": ESC.replace("tools.exec", "await tools.exec_command").replace("cmd:", "command:"),
-            "const-await": ESC.replace("tools.exec", "const result = await tools.exec_command")
-                              .replace('cmd: "mkdir build"', 'timeout_ms: 2000, command: "mkdir build {a,b}"'),
-            "hex-literal": ESC.replace("{", "{hex: 0xFF, octal: 0O17, binary: 0b10, power: 1e+3, half: .5, whole: 5., ", 1),
-            "unicode-key": ESC.replace("{", "{étiquette: true, $tag: null, _flag: false, ", 1),
-            "exec-command": ESC.replace("tools.exec", "exec_command").replace("cmd:", "command:"),
-            "leading-comments": "// before\n/* before */ " + ESC,
-            "dotted-trivia": ESC.replace("tools.exec", "tools /* before dot */ . // after dot\n exec"),
-            "text-await": "text(" + ESC.replace("tools.exec", "await tools.exec_command") + ")",
-        }
-        for name, args in approval_forms.items():
-            write_log(home, name, running(call(2, "c", args)))
-        write_log(home, "await-answered", running(call(2, "c", approval_forms["await-tools"]), output(3, "c")))
-        divided = ESC.replace("{", "{timeout_ms: 2000 / 2, ", 1)
-        write_log(home, "division", running(call(2, "c", divided)))
-        regex = 'x({pattern: /a,sandbox_permissions:"require_escalated",b/, cmd: "ls"})'
-        write_log(home, "regex", running(call(2, "c", regex)))
-        for name, args in {
             "quoted": """x({cmd:'echo sandbox_permissions:"require_escalated"'})""",
+            "quoted-call": json.dumps(ESC),
+            "regex": 'x({pattern: /a,sandbox_permissions:"require_escalated",b/, cmd: "ls"})',
             "nested": 'x({options:{sandbox_permissions:"require_escalated"}})',
             "template": 'x({cmd:`{sandbox_permissions:"require_escalated"}`})',
             "interpolation": 'x({cmd:`${`,sandbox_permissions:"require_escalated",x:`}`})',
+            "interpolated-permission": 'x({sandbox_permissions:`require_${"escalated"}`})',
             "duplicate": 'x({sandbox_permissions:"require_escalated", sandbox_permissions: defaults.ordinary})',
+            "duplicate-default": 'x({sandbox_permissions:"require_escalated", sandbox_permissions:"use_default"})',
             "comment": 'x({/* sandbox_permissions:"require_escalated", */ cmd:"ls"})',
-        }.items():
-            write_log(home, name, running(call(2, "c", args)))
-        prefix_cases = {
-            "numeric-separator": ESC.replace("{", "{hex: 0x1_ff, ", 1),
-            "regex-before": 'x({pattern: /}/, sandbox_permissions:"require_escalated"})',
-            "nested-before": 'x({options:{timeout_ms:2000}, sandbox_permissions:"require_escalated"})',
             "concatenation": 'x({sandbox_permissions:"require_" + "escalated"})',
-            "nested-after": 'x({sandbox_permissions:"require_escalated", options:{}, justification:"Later"})',
-        }
-        for name, args in prefix_cases.items():
-            write_log(home, name, running(call(2, "c", args)))
-        escaped = r'x({"sandbox_permissi\u006fns":"require_\u0065scalated",justification:"Say \u0022yes\u0022"})'
-        write_log(home, "escaped", running(call(2, "c", escaped)))
-        write_log(home, "answered", running(call(2, "c", escaped), output(3, "c")))
-        write_log(home, "newer", running(call(2, "c", escaped), call(3, "d", PLAIN)))
+            "second-call": ESC + "; " + PLAIN,
+            "spread": ESC.replace("{", "{...options, ", 1),
+            "computed": ESC.replace("{", '{["unknown"]: 1, ', 1),
+        }.items():
+            add(name, args, working)
+        for name, records in {
+            "answered": [call(2, "c", escaped), output(3, "c")],
+            "await-answered": [call(2, "c", await_tools), output(3, "c")],
+            "newer": [call(2, "c", escaped), call(3, "d", PLAIN)],
+            "newer-answered": [call(2, "c", escaped), call(3, "d", ESC), output(4, "d")],
+        }.items():
+            cases.append((name, running(*records), *working))
+
+        for name, member in {
+            "superscript": "a²:1",
+            "initial-mark": "\u0301a:1",
+            "double-underscore": "n:1__000",
+            "radix-underscore": "n:0x_1",
+            "trailing-underscore": "n:1_",
+            "leading-zero-bigint": "n:01n",
+            "fraction-bigint": "n:1.0n",
+            "empty-exponent": "n:1e+",
+            "invalid-octal": "n:0O8",
+            "invalid-binary": "n:0b2",
+            "numeric-tail": "n:1foo",
+            "invalid-escape": r'n:"\u{110000}"',
+            "missing-colon": "n 1",
+            "missing-comma": "n:1 m:2",
+            "mismatched-close": "n:[1)",
+            "unclosed-string": 'n:"unfinished',
+            "unclosed-template": "n:`unfinished",
+            "unclosed-comment": "n:/* unfinished",
+            "unclosed-regex": "n:/unfinished",
+            "missing-deep-close": "n:" + "[" * 2000 + "0" + "]" * 1999,
+        }.items():
+            add(name + "-before", ESC.replace("{", "{" + member + ", ", 1), working)
+            add(name + "-after", ESC[:-2] + ", " + member + "})", working)
+
+        for name, records, _, _ in cases:
+            write_log(home, name, records)
         write_log(home, "astra", running(model="gpt-6.2-astra"))
         write_log(home, "nomodel", [ev("task_started", 0), asked("Hi")])
         write_log(home, "fin", [*running(), ev("task_complete", 7)])
@@ -176,20 +250,10 @@ def test_codex_names_and_question():
         got = by_id(codex.sessions(now))
         assert got["w"]["name"] == "Fix login flow" and got["blank"]["name"] == "Fix the login page."
         assert got["none"]["name"] == "Unnamed agent"
-        assert [got[i]["activity"] for i in ("q1", "q2", "q3", "q4")] == ["Allow mkdir in build?", 'Say "yes"', "It's read-only", "Waiting for your answer"]
-        assert all(got[i]["state"] == "Needs you" for i in ("q1", "q2", "q3", "q4"))
-        for name in approval_forms:
-            result = got[name]["state"], got[name]["activity"]
-            assert result == ("Needs you", "Allow mkdir in build?"), (name, result)
-        assert got["await-answered"]["state"] == "Working"
-        assert got["division"]["state"] == "Working"
-        for name in ("regex-before", "nested-before", "concatenation", "numeric-separator"):
-            assert got[name]["state"] == "Working", name
-        assert (got["nested-after"]["state"], got["nested-after"]["activity"]) == ("Needs you", "Waiting for your answer")
-        assert got["regex"]["state"] == "Working"
-        assert got["q5"]["state"] == got["q6"]["state"] == "Working", "only the call's own permission asks"
-        assert [got[i]["state"] for i in ("quoted", "nested", "template", "interpolation", "duplicate", "comment", "answered", "newer")] == ["Working"] * 8
-        assert (got["escaped"]["state"], got["escaped"]["activity"]) == ("Needs you", 'Say "yes"')
+        rows = codex.read(now)
+        for name, _, state, activity in cases:
+            for a in (got[name], rows[name][0], codex.detail(name, rows)):
+                assert (a["state"], a["activity"]) == (state, activity), name
         assert got["astra"]["model"] == "gpt-6.2-astra" and got["nomodel"]["model"] == "Unknown model"
         assert got["q1"]["since"] == float(agents._when(call(2, "c", ESC)))
         assert got["fin"]["since"] == float(agents._when(ev("task_complete", 7)))
@@ -640,7 +704,7 @@ def test_codex_damaged_inputs():
         assert found["list"]["state"] == found["dict"]["state"] == "Working"
         assert (found["good"]["state"], found["good"]["activity"]) == ("Needs you", "Allow mkdir in build?")
         assert (found["weird"]["state"], found["weird"]["activity"], found["weird"]["model"]) == ("Working", "Running a command", "Unknown model")
-        assert found["big"]["state"] == "Needs you"
+        assert (found["big"]["state"], found["big"]["activity"]) == ("Working", "Thinking")
 
 
 def test_codex_cache_dedupe_and_home():

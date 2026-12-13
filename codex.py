@@ -3,7 +3,7 @@
 Codex's files under $CODEX_HOME are undocumented, so every read tolerates missing or half-written data. Only the logs under
 sessions/ and session_index.jsonl are opened, and only a few fields of them reach the result.
 """
-import html, os, re, stat, time
+import html, os, re, stat, time, unicodedata
 from collections import namedtuple
 from contextlib import suppress
 from itertools import islice
@@ -21,22 +21,28 @@ CONTEXT_RECORD = re.compile(rb'"turn_context"')
 INDEX_NAME = re.compile(rb'"thread_name"')
 ENDS = {"task_complete", "turn_aborted"}
 DOING = {"CommandExecution": "Running a command", "FileChange": "Editing files", "McpToolCall": "Using a tool"}
-TRIVIA = r"\s|//[^\n]*(?=\n|$)|/\*(?:[^*]|\*(?!/))*\*/"
-GAP = rf"(?:{TRIVIA})*"
-IDENTIFIER = r"[A-Za-z_$][\w$]*"
-QUOTED = r"""(?:"[^"\\]*(?:\\.[^"\\]*)*"|'[^'\\]*(?:\\.[^'\\]*)*')"""
-OBJECT = re.compile(
-    rf"{GAP}(?:(?:const\b{GAP}{IDENTIFIER}{GAP}={GAP})?"
-    rf"(?:text{GAP}\({GAP}await\b{GAP}|await\b{GAP})?"
-    rf"{IDENTIFIER}(?:{GAP}\.{GAP}{IDENTIFIER})*{GAP}\({GAP})?\{{", re.S
-)
-KEY = re.compile(rf"{GAP}(?:([\w$]+)|({QUOTED})){GAP}:", re.S)
-VALUE = re.compile(
-    rf"{GAP}(?:({QUOTED})|true|false|null|"
-    r"-?(?:0[xX][0-9a-fA-F]+|0[oO][0-7]+|0[bB][01]+|"
-    r"(?:(?:0|[1-9][0-9]*)(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?))"
-    rf"{GAP}([,}}])", re.S
-)
+JS_LINES = "\r\n\u2028\u2029"
+JS_SPACE = re.compile(r"[\t\v\f \r\n\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]+")
+JS_LINE_END = re.compile(r"[\r\n\u2028\u2029]")
+JS_START = "$_\u1885\u1886\u2118\u212e\u309b\u309c"
+JS_CONTINUE = "\u00b7\u0387\u1369\u136a\u136b\u19da\u200c\u200d\u30fb\uff65"
+JS_IDENTIFIERS = {"id", "escaped-id"}
+JS_PROPERTY = JS_IDENTIFIERS | {"string", "number"}
+JS_RESERVED = set("""break case catch class const continue debugger default do else enum export extends finally for function if
+    import in instanceof let new return super switch throw try var while with yield implements interface package private protected public static""".split())
+JS_DIGITS = {base: re.compile(rf"[{digits}]+") for base, digits in (
+    ("x", "0-9a-fA-F"), ("o", "0-7"), ("b", "01"), ("d", "0-9")
+)}
+JS_HEX = {size: re.compile(rf"[0-9a-fA-F]{{{size}}}") for size in (2, 4)}
+JS_CODEPOINT = re.compile(r"\{0*([0-9a-fA-F]{1,6})\}")
+JS_CHUNK = {
+    "'": re.compile(r"['\\\r\n]"),
+    '"': re.compile(r'["\\\r\n]'),
+    "`": re.compile(r"[`\\\r]|\$\{"),
+}
+JS_OPERATOR = re.compile(r"\.\.\.|===|!==|>>>|==|!=|<=|>=|&&|\|\||\?\?|<<|>>|\*\*|\+\+|--|[+*/%~!<>=&|^?:.,;(){}\[\]-]")
+JS_PREFIX = {"+", "-", "!", "~", "typeof", "void", "delete", "await"}
+JS_BINARY = set("+ - * / % ** < <= > >= == != === !== & | ^ << >> >>> && || ?? in instanceof".split())
 WAITING = "Waiting for your answer"
 RootFacts = namedtuple("RootFacts", "sid ctx cwd asked life doing ask steps message context pulls calls")
 HelperFacts = namedtuple("HelperFacts", "sid ctx parent nickname")
@@ -135,45 +141,330 @@ def _head(head):
     return meta, asked, first
 
 
-def _string(token):
-    if token.startswith("'"):
-        body = re.sub(r'\\.|"', lambda m: {"\\'": "'", '"': '\\"'}.get(m[0], m[0]), token[1:-1])
-        token = '"' + body + '"'
-    try:
-        return parse(token)
-    except ValueError:
-        return None
+def _js_identifier(char, first=False):
+    category = unicodedata.category(char)
+    if char in JS_START or (char != "\u2e2f" and (category.startswith("L") or category == "Nl")):
+        return True
+    return not first and (category in ("Mn", "Mc", "Nd", "Pc") or char in JS_CONTINUE)
+
+
+class _Exec:
+    def __init__(self, text):
+        self.text = text
+        self.pos = 0
+
+    def _hex(self, size):
+        match = JS_HEX[size].match(self.text, self.pos)
+        if not match:
+            raise ValueError
+        self.pos = match.end()
+        return chr(int(match[0], 16))
+
+    def _unicode(self):
+        if self.text.startswith("{", self.pos):
+            match = JS_CODEPOINT.match(self.text, self.pos)
+            if not match:
+                raise ValueError
+            self.pos = match.end()
+            return chr(int(match[1], 16))
+        return self._hex(4)
+
+    def _escape(self):
+        if self.pos == len(self.text):
+            raise ValueError
+        char = self.text[self.pos]
+        self.pos += 1
+        if char in JS_LINES:
+            if char == "\r" and self.text.startswith("\n", self.pos):
+                self.pos += 1
+            return ""
+        if char == "x":
+            return self._hex(2)
+        if char == "u":
+            return self._unicode()
+        if char == "0" and not JS_DIGITS["d"].match(self.text, self.pos):
+            return "\0"
+        if char in "0123456789":
+            raise ValueError
+        return {"b": "\b", "f": "\f", "n": "\n", "r": "\r", "t": "\t", "v": "\v"}.get(char, char)
+
+    def quoted(self, quote):
+        parts = []
+        while match := JS_CHUNK[quote].search(self.text, self.pos):
+            parts.append(self.text[self.pos:match.start()])
+            self.pos = match.end()
+            if match[0] == quote:
+                value = "".join(parts)
+                if len(parts) > 1:
+                    value = value.encode("utf-16-le", "surrogatepass").decode("utf-16-le", "surrogatepass")
+                return "string", value
+            if match[0] == "${":
+                return "template", None
+            if match[0] == "\\":
+                parts.append(self._escape())
+            elif quote == "`":
+                if self.text.startswith("\n", self.pos):
+                    self.pos += 1
+                parts.append("\n")
+            else:
+                raise ValueError
+        raise ValueError
+
+    def _identifier(self):
+        parts = []
+        escaped = False
+        while self.pos < len(self.text):
+            char = self.text[self.pos]
+            if char == "\\":
+                if not self.text.startswith("\\u", self.pos):
+                    raise ValueError
+                self.pos += 2
+                char = self._unicode()
+                if not _js_identifier(char, not parts):
+                    raise ValueError
+                escaped = True
+            elif _js_identifier(char, not parts):
+                self.pos += 1
+            else:
+                break
+            parts.append(char)
+        return ("escaped-id" if escaped else "id"), "".join(parts)
+
+    def _digits(self, base):
+        while match := JS_DIGITS[base].match(self.text, self.pos):
+            self.pos = match.end()
+            if not self.text.startswith("_", self.pos):
+                return
+            self.pos += 1
+        raise ValueError
+
+    def _number(self):
+        text = self.text
+        lead = text[self.pos]
+        base = text[self.pos + 1:self.pos + 2].lower() if lead == "0" else ""
+        integer = True
+        if base in ("x", "o", "b"):
+            self.pos += 2
+            self._digits(base)
+        else:
+            if lead == "0":
+                self.pos += 1
+            elif lead != ".":
+                self._digits("d")
+            if text.startswith(".", self.pos):
+                integer = False
+                self.pos += 1
+                if lead == "." or JS_DIGITS["d"].match(text, self.pos):
+                    self._digits("d")
+            if text.startswith(("e", "E"), self.pos):
+                integer = False
+                self.pos += 1
+                if text.startswith(("+", "-"), self.pos):
+                    self.pos += 1
+                self._digits("d")
+        if integer and text.startswith("n", self.pos):
+            self.pos += 1
+        if self.pos < len(text) and (text[self.pos] == "\\" or _js_identifier(text[self.pos])):
+            raise ValueError
+        return "number", None
+
+    def _regex(self):
+        in_class = escaped = False
+        while self.pos < len(self.text):
+            char = self.text[self.pos]
+            self.pos += 1
+            if char in JS_LINES:
+                break
+            if escaped:
+                escaped = False
+            elif char == "\\":
+                escaped = True
+            elif char == "[":
+                in_class = True
+            elif char == "]":
+                in_class = False
+            elif char == "/" and not in_class:
+                flags = set()
+                while self.pos < len(self.text) and _js_identifier(self.text[self.pos]):
+                    flag = self.text[self.pos]
+                    if flag not in "dgimsuvy" or flag in flags:
+                        raise ValueError
+                    flags.add(flag)
+                    self.pos += 1
+                if {"u", "v"} <= flags:
+                    raise ValueError
+                return "regex", None
+        raise ValueError
+
+    def next(self, operand=False):
+        text = self.text
+        while self.pos < len(text):
+            char = text[self.pos]
+            gap = JS_SPACE.match(text, self.pos)
+            if gap:
+                self.pos = gap.end()
+            elif text.startswith("//", self.pos):
+                end = JS_LINE_END.search(text, self.pos + 2)
+                self.pos = end.start() if end else len(text)
+            elif text.startswith("/*", self.pos):
+                end = text.find("*/", self.pos + 2)
+                if end < 0:
+                    raise ValueError
+                self.pos = end + 2
+            elif char in "'\"`":
+                self.pos += 1
+                return self.quoted(char)
+            elif char == "\\" or _js_identifier(char, True):
+                return self._identifier()
+            elif char in "0123456789" or char == "." and JS_DIGITS["d"].match(text, self.pos + 1):
+                return self._number()
+            elif char == "/" and operand:
+                self.pos += 1
+                return self._regex()
+            elif token := JS_OPERATOR.match(text, self.pos):
+                self.pos = token.end()
+                return token[0], None
+            else:
+                raise ValueError
+        return "eof", None
+
+
+class _ExecFrame:
+    __slots__ = ("kind", "close", "phase", "key", "literal", "static", "conditional")
+
+    def __init__(self, kind, close, phase):
+        self.kind, self.close, self.phase = kind, close, phase
+        self.key = self.literal = None
+        self.static = True
+        self.conditional = 0
+
+    def dynamic(self, phase):
+        self.phase, self.static, self.literal = phase, False, None
+
+
+def _exec_fields(cursor, stack):
+    fields = dict.fromkeys(("sandbox_permissions", "justification"))
+    outer = _ExecFrame("object", "}", "key")
+    stack.append(outer)
+    # Each frame validates its own delimiters. Only the argument object writes approval fields.
+    while True:
+        frame = stack[-1]
+        phase = frame.phase
+        kind, value = cursor.next(phase in ("entry", "operand"))
+        token = value if kind == "id" else kind
+        if phase == "key" and kind != frame.close:
+            if kind not in JS_PROPERTY:
+                raise ValueError
+            frame.key, frame.phase = value, "colon"
+        elif phase == "colon":
+            if kind != ":":
+                raise ValueError
+            frame.phase, frame.static, frame.literal = "operand", True, None
+        elif phase == "member":
+            if kind not in JS_IDENTIFIERS:
+                raise ValueError
+            frame.phase = "operator"
+        elif kind == frame.close and phase in ("operator", "key", "entry"):
+            if frame.conditional:
+                raise ValueError
+            if frame is outer and phase == "operator" and frame.key in fields:
+                fields[frame.key] = frame.literal
+            if frame.kind == "template" and cursor.quoted("`")[0] == "template":
+                frame.phase = "operand"
+                continue
+            stack.pop()
+            if frame is outer:
+                return fields
+            parent = stack[-1]
+            if frame.kind == "group" and parent.static:
+                parent.literal = frame.literal
+        elif phase in ("operand", "entry"):
+            if kind == "," and frame.kind == "array" and phase == "entry":
+                continue  # Array elisions are valid entries.
+            if token in JS_PREFIX:
+                frame.dynamic("operand")
+                continue
+            frame.phase = "operator"
+            if kind == "{":
+                stack.append(_ExecFrame("object", "}", "key"))
+            elif kind == "[":
+                stack.append(_ExecFrame("array", "]", "entry"))
+            elif kind == "(":
+                stack.append(_ExecFrame("group", ")", "operand"))
+            elif kind == "template":
+                stack.append(_ExecFrame("template", "}", "operand"))
+            elif kind == "string" and frame.static:
+                frame.literal = value
+            elif kind not in {"string", "number", "regex"} and (
+                kind not in JS_IDENTIFIERS or value in JS_RESERVED or kind == "escaped-id" and value in JS_PREFIX
+            ):
+                raise ValueError
+        elif kind == "," and not frame.conditional:
+            if frame is outer and frame.key in fields:
+                fields[frame.key] = frame.literal
+            if frame.kind == "object":
+                frame.phase = "key"
+            else:
+                frame.dynamic("entry" if frame.kind in ("array", "call") else "operand")
+        elif kind == ".":
+            frame.dynamic("member")
+        elif kind in ("(", "["):
+            frame.dynamic("operator")
+            opening = _ExecFrame("call", ")", "entry") if kind == "(" else _ExecFrame("index", "]", "operand")
+            stack.append(opening)
+        elif kind == "?":
+            frame.conditional += 1
+            frame.dynamic("operand")
+        elif kind == ":" and frame.conditional:
+            frame.conditional -= 1
+            frame.dynamic("operand")
+        elif token in JS_BINARY:
+            frame.dynamic("operand")
+        else:
+            raise ValueError
 
 
 def _question(text):
-    # shortcut: stop at the first unreadable member, revisit if Codex logs approval fields after expressions
-    start = OBJECT.match(text)
-    if not start:
-        return None
-    pos, fields = start.end(), {}
-    while key_match := KEY.match(text, pos):
-        bare, quoted = key_match.groups()
-        if bare is not None and not (bare[0].isalpha() or bare[0] in "$_"):
-            break
-        key = bare if bare is not None else _string(quoted)
-        if key is None:
-            break
-        fields.pop(key, None)
-        value = VALUE.match(text, key_match.end())
-        if not value:
-            break
-        literal, separator = value.groups()
-        if literal is not None:
-            decoded = _string(literal)
-            if decoded is None:
-                break
-            if key in ("sandbox_permissions", "justification"):
-                fields[key] = decoded
-        if separator == "}":
-            break
-        pos = value.end()
-    if fields.get("sandbox_permissions") == "require_escalated":
-        return _title(fields.get("justification") or "") or WAITING
+    cursor, stack = _Exec(text), []
+
+    def identifier(token):
+        kind, value = token
+        if kind not in JS_IDENTIFIERS or value in JS_RESERVED or value in ("null", "true", "false", "this") or value in JS_PREFIX:
+            raise ValueError
+
+    try:
+        token = cursor.next()
+        if token == ("id", "const"):
+            identifier(cursor.next())
+            if cursor.next()[0] != "=":
+                return None
+            token = cursor.next()
+        while token[0] != "{":
+            if token == ("id", "await"):
+                token = cursor.next()
+                if token[0] == "{":
+                    break
+            if token[0] != "(":
+                identifier(token)
+                while (token := cursor.next())[0] == ".":
+                    if cursor.next()[0] not in JS_IDENTIFIERS:
+                        return None
+                if token[0] != "(":
+                    return None
+            stack.append(")")
+            token = cursor.next()
+
+        fields = _exec_fields(cursor, stack)
+        while stack:
+            if cursor.next()[0] != stack.pop():
+                return None
+        end, _ = cursor.next()
+        if end == ";":
+            end, _ = cursor.next()
+        if end == "eof" and fields["sandbox_permissions"] == "require_escalated":
+            return _title(fields["justification"] or "") or WAITING
+    except ValueError:
+        pass
     return None
 
 
