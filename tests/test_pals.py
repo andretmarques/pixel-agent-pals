@@ -1,5 +1,5 @@
 """Checks for the command, the status line and the login service. Run with the others: python3 tests/test_agents.py"""
-import errno, json, os, plistlib, socket, subprocess, sys, tempfile, threading
+import contextlib, errno, io, json, os, plistlib, socket, subprocess, sys, tempfile, threading
 from pathlib import Path
 from unittest import mock
 
@@ -239,6 +239,64 @@ def test_serve_taken_port():
         assert settings.read_bytes() == saved
 
 
+def test_serve_wifi_loopback_busy():
+    code = """
+import pals, server
+from unittest import mock
+
+with mock.patch.object(server, "serve") as run:
+    pals.main()
+    run.assert_not_called()
+"""
+    with socket.socket() as listener:
+        listener.bind(("127.0.0.1", 0))
+        listener.listen()
+        check_serve_wifi_busy(listener.getsockname()[1], code)
+
+
+def test_serve_wifi_bind_conflict():
+    port = 7433
+    code = f"""
+import errno, pals, server
+from unittest import mock
+
+with mock.patch.object(pals, "answers", return_value=False), \
+     mock.patch.object(server, "serve", side_effect=OSError(errno.EADDRINUSE, "taken")) as run:
+    pals.main()
+    run.assert_called_once_with("0.0.0.0", {port})
+"""
+    check_serve_wifi_busy(port, code)
+
+
+def check_serve_wifi_busy(port, code):
+    with tempfile.TemporaryDirectory() as tmp:
+        settings = Path(tmp) / "settings.json"
+        settings.write_text(json.dumps({"wifi": True, "port": port}))
+        saved = settings.read_bytes()
+        env = {**os.environ, "PIXEL_AGENT_PALS_HOME": tmp, "CLAUDE_CONFIG_DIR": str(Path(tmp) / "missing")}
+        r = subprocess.run([sys.executable, "-B", "-c", code, "serve"], capture_output=True, text=True, env=env,
+                           cwd=Path(pals.__file__).parent, timeout=10)
+        assert r.returncode == 0, r
+        assert r.stdout == "", r.stdout
+        assert r.stderr == f"Port {port} is already in use. Run pixel-agent-pals start\n", r.stderr
+        assert settings.read_bytes() == saved
+
+
+def test_serve_released_port():
+    with mock.patch.object(server, "key", return_value="test-key"), server.make_server("127.0.0.1", 0) as listener:
+        port = listener.server_port
+        assert pals.answers(port)
+
+    for wifi, host in ((True, "0.0.0.0"), (False, "127.0.0.1")):
+        stderr = io.StringIO()
+        with mock.patch.object(sys, "argv", ["pals", "serve"]), \
+             mock.patch.object(pals, "settings", return_value={"wifi": wifi, "port": port}), \
+             mock.patch.object(server, "serve") as run, contextlib.redirect_stderr(stderr):
+            pals.main()
+        assert stderr.getvalue() == "", stderr.getvalue()
+        run.assert_called_once_with(host, port)
+
+
 def test_serve_failed_bind_skips_poller():
     started = []
     with mock.patch.object(server, "make_server", side_effect=OSError(errno.EADDRINUSE, "taken")), \
@@ -256,7 +314,8 @@ def test_serve_other_error():
 import errno, pals, server
 from unittest import mock
 
-with mock.patch.object(server, "serve", side_effect=OSError(errno.EACCES, "bind denied")):
+with mock.patch.object(pals, "answers", return_value=False), \
+     mock.patch.object(server, "serve", side_effect=OSError(errno.EACCES, "bind denied")):
     pals.main()
 """
     with tempfile.TemporaryDirectory() as tmp:
