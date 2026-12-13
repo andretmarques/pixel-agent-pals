@@ -3,7 +3,7 @@ import json, os, tempfile, time
 from pathlib import Path
 from unittest import mock
 
-import agents
+import agents, places
 from test_agents import call, make_repo, spawned, text, transcript, use_root, user, within
 
 
@@ -63,6 +63,17 @@ def test_clones_of_one_repository_share_a_room():
         plain = make_repo(Path(tmp) / "loose", "pals")
         assert (agents.repository(other), agents.repository(plain)) == ("fork/pals", "loose/pals"), "another repository keeps its own room"
         assert [agents.origin(d / ".git") for d in (first, plain)] == ["github.com/acme/pals", None]
+
+
+def test_a_reused_inode_does_not_give_a_new_folder_the_old_name():
+    with tempfile.TemporaryDirectory() as tmp:
+        use_root(tmp)
+        old, new = Path(tmp) / "old", Path(tmp) / "new"
+        old.mkdir(), new.mkdir()
+        key, name = places._identity(old), agents.project(str(old))
+        old.rmdir()  # the inode now belongs to a folder that has another path
+        with mock.patch.object(places, "_identity", lambda f: key if str(f) == str(new) else None):
+            assert agents.project(str(new)) != name, "a deleted folder's room name stays with it"
 
 
 def seen(tmp, cwd, picks):

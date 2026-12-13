@@ -3,7 +3,7 @@ import json, tempfile, time
 from pathlib import Path
 from unittest import mock
 
-import agents
+import agents, common
 import server as board
 from test_agents import NOON, aged, lines_of, row, snap, text, transcript, use_root
 
@@ -143,6 +143,15 @@ def test_recap_reads_only_the_end_of_a_big_history():
         h.write_text(old + filler * (agents.HISTORY_BYTES // len(filler) + 10) + recent)
         today = agents.recap(h, NOON)
         assert [p["project"] for p in today["projects"]] == ["app"], "the first lines are beyond the end that is read"
+
+
+def test_a_big_history_drops_its_first_line_because_the_read_starts_mid_line():
+    with tempfile.TemporaryDirectory() as tmp:
+        h = Path(tmp) / "history.jsonl"
+        h.write_text("first line, cut in the middle\nsecond\nthird\n")
+        with mock.patch.object(common, "HISTORY_BYTES", len("ond\nthird\n") + 5):  # the read begins inside the first line
+            assert common._history_lines(h) == ["second", "third"], "the broken first line is skipped, the rest is read"
+        assert common._history_lines(h) == ["first line, cut in the middle", "second", "third"], "a small history is read whole"
 
 
 def test_total_does_not_drop_when_an_agent_stops():
