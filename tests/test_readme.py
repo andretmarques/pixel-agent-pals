@@ -133,7 +133,7 @@ def crowd_size():
     crowd = next(ast.literal_eval(n.value) for n in ast.parse((ROOT / "_tools/pictures.py").read_text()).body if isinstance(n, ast.Assign) and getattr(n.targets[0], "id", "") == "CROWD")
     with mock.patch.object(demo, "CAST", demo.CAST + crowd), mock.patch.object(demo, "clock", lambda: demo.LOOP + 25):
         rooms = demo.snapshot()["rooms"]
-    return len(rooms), sum(not a["team"] for r in rooms for a in r["agents"])  # a coordinator's desk is not an agent here
+    return len(rooms), sum(not a["team"] for r in rooms for a in r["agents"])  # a coordinator is not counted as an agent here
 
 
 def code_numbers():
