@@ -14,17 +14,21 @@
   .device .screen { overflow: hidden; }
   .ipad { padding: 18px; border-radius: 34px; } .ipad .screen { border-radius: 16px; }
   .phone { padding: 9px; border-radius: 38px; } .phone .screen { border-radius: 29px; }
+  #cast { height: 50rem; }
+  #cast .plate { width: 11.5rem; height: 7.25rem; }
+  #cast .name { font-size: 1.5625rem; }
+  #cast .line { font-size: 1.125rem; }
   .label { position: absolute; padding: 6px 16px 8px; background: var(--wood); color: var(--sign-text); box-shadow: 0 0 0 3px var(--wood-light); font-size: 22px; font-weight: 700; white-space: nowrap; }
 </style>
 <body>
 <section class="scene" id="hero" style="height: 872px">
   <canvas></canvas>
-  <div class="title" style="top: 34px"><span class="sign">pixel-agent-pals</span><p>Your Claude Code agents, at work on the screen beside you</p></div>
+  <div class="title" style="top: 34px"><span class="sign">pixel-agent-pals</span><p>Your agents at work on the screen beside you</p></div>
   <div class="device ipad" style="left: 92px; top: 188px"><div class="screen" style="width: 803px; height: 558px"><iframe data-src="./" width="1180" height="820" style="transform: scale(.6805)"></iframe></div></div>
   <div class="device phone" style="left: 966px; top: 244px"><div class="screen" style="width: 222px; height: 480px"><iframe data-src="./" width="390" height="844" style="transform: scale(.5692)"></iframe></div></div>
   <canvas class="front"></canvas>
 </section>
-<section class="scene" id="cast" style="height: 400px"><canvas></canvas></section>
+<section class="scene" id="cast"><canvas></canvas></section>
 <section class="scene" id="light" style="height: 889px"></section>
 <section class="scene" id="phones" style="height: 780px"><canvas></canvas></section>
 <script type="module">
@@ -36,10 +40,7 @@
   const front = scene.querySelector('.front'), f = front?.getContext('2d');
   if (front) { front.width = w; front.height = h; front.style.width = `${w * S}px`; }
   if (canvas) { canvas.width = w; canvas.height = h; canvas.style.width = `${w * S}px`; }
-  const names = [['fable', 'Fable', 'Wizard hat'], ['opus', 'Opus', 'Crown'], ['sonnet', 'Sonnet', 'Beret'], ['haiku', 'Haiku', 'Sprout'], ['unknown', 'Any other', 'Plain'], ['lead', 'Coordinator', 'Headset']];
   const add = (className, style, html) => { const d = document.createElement('div'); d.className = className; d.style.cssText = style; d.innerHTML = html; scene.append(d); };
-
-  if (scene.id === 'cast') names.forEach(([, name, hat], i) => add('plate', `left:${48 + i * 200}px;top:262px;width:184px;height:116px`, `<span class="name" style="font-size:25px">${name}</span><span class="line" style="font-size:18px">${hat}</span>`));
   if (scene.id === 'light') ['day', 'evening', 'night'].forEach((name, i) => {
     const cut = [['0 0', '39% 0', '31% 100%', '0 100%'], ['39.3% 0', '71% 0', '63% 100%', '31.3% 100%'], ['71.3% 0', '100% 0', '100% 100%', '63.3% 100%']][i];
     add('', `position:absolute;inset:0;clip-path:polygon(${cut})`, `<img src="shot-${name}.png" width="1280" style="display:block">`);
@@ -65,11 +66,6 @@
       art.dusk(c, w, h, lights, '#4b4678');
       for (const x of art.bulbSpots(w)) art.glow(c, x, 11, 5, '#ffb55a', 0.4, 'screen');
     }
-    if (scene.id === 'cast') {
-      art.shell(c, w, h, 62, art.WALLS[2]);
-      art.stringLights(c, w, t, false);
-      names.forEach(([family], i) => { const x = 35 + i * 50; if (family !== 'lead') art.desk(c, x - 25, 60, 50, 32); art.drawMascot(c, x, 61, family, ['stand', 'wave', 'stand', 'wave', 'stand', 'wave'][i], flip(2, i)); });
-    }
     if (scene.id === 'phones') {
       art.shell(c, w, h, h - 40, art.WALLS[4]); art.stringLights(c, w, t, true);
       for (let x = 16; x < w; x += 32) lights.push([x, 12, 30, '#8a6a38', 1]);
@@ -77,5 +73,25 @@
       art.dusk(c, w, h, lights, '#4b4678');
     }
   };
-  paint(0);
+  if (scene.id === 'cast') {
+    const rows = [
+      [['fable', 'Fable', 'Wizard hat'], ['opus', 'Opus', 'Crown'], ['sonnet', 'Sonnet', 'Beret'], ['haiku', 'Haiku', 'Sprout'],
+        ['unknown', 'Unknown', 'Plain'], ['lead', 'Coordinator', 'Headset']],
+      [['codex-astra', 'Codex Astra', 'Star'], ['codex-sol', 'Codex Sol', 'Sun'], ['codex-terra', 'Codex Terra', 'Mountain'],
+        ['codex-luna', 'Codex Luna', 'Crescent moon'], ['codex', 'Codex', 'Plain robot']],
+    ];
+    rows.forEach((looks, row) => {
+      c.save();
+      c.translate(0, 100 * row);
+      art.shell(c, w, 100, 62, art.WALLS[2]);
+      art.stringLights(c, w, 0, false);
+      looks.forEach(([family, name, hat], i) => {
+        const x = 35 + 25 * row + i * 50;
+        if (family !== 'lead') art.desk(c, x - 25, 60, 50, 32);
+        art.drawMascot(c, x, 61, family, i % 2 ? 'wave' : 'stand', i % 2);
+        add('plate', `left:${4 * x - 92}px;top:${262 + 400 * row}px`, `<span class="name">${name}</span><span class="line">${hat}</span>`);
+      });
+      c.restore();
+    });
+  } else paint(0);
 </script>
