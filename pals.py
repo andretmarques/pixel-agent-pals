@@ -203,12 +203,13 @@ def main():
     elif given.command == "uninstall":
         uninstall()
     elif given.command == "serve":
-        try:
-            serve(chosen)
-        except OSError as e:  # the login service only; the demo keeps its own errors
-            if e.errno != errno.EADDRINUSE:
-                raise
-            print(f"Port {chosen['port']} is already in use. Run pixel-agent-pals start", file=sys.stderr)
+        if not chosen["wifi"] or not answers(chosen["port"]):
+            try:
+                return serve(chosen)
+            except OSError as e:  # the login service only; the demo keeps its own errors
+                if e.errno != errno.EADDRINUSE:
+                    raise
+        print(f"Port {chosen['port']} is already in use. Run pixel-agent-pals start", file=sys.stderr)
     elif given.command == "demo":
         import demo, server
         server.source = demo
