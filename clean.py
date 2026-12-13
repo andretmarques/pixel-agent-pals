@@ -69,15 +69,20 @@ _HOST = (r"(?:(?:[\w-]{1,63}\.){1,29}(?!(?i:" + FILES + r")\.?[/?#:])[^\W\d_]{2,
 _SITE = r"(?:(?:(?:[\w-]{1,63}\.){1,29}[\w-]{1,63}|(?i:localhost))(?::\d+)?)"  # any dotted site: a password makes it an address
 _START = r"(?:(?<![\w/\\~-])(?<![\w-]\.)|(?<=//))(?![(\[{<\"'`])"
 _NAMED = r"[^" + ENDS + r"/?#:" + AT + r"]{0,200}"
-_ASCII = "[^" + ENDS + "/?#:" + AT + "\x80-\U0010ffff]{0,200}"  # a user name before a full-width colon: in Chinese or Japanese, a word before one is a label
+_ASCII = "[^" + ENDS + "?#:" + AT + "\x80-\U0010ffff]{0,200}"  # a user name before a full-width colon: in Chinese or Japanese, a word before one is a label
 _V6 = r"\[[\da-fA-F:.]{2,45}\](?::\d+)?"  # an IPv6 address in brackets, after a login only
 _LSTART = r"(?:" + _START + r"|(?<=/)(?![(\[{<\"'`]))"  # a login may follow a /, a bare address may not
 # shortcut: a site of one label (db) is not read as a login, and after https:// a login ends at its first /, ? or #, where the path starts. Upgrade when such names show.
-# A login is a user name, a colon (full-width too), a password and an at-sign before any site, whatever follows the site: an email has no password, so it stays.
-# Three ways in: an email or nothing before a site and a path; a login up to the first at-sign before a site and a path; else a login up to the last at-sign before a site, as a password may hold one.
+# A login is a user name (it may hold a /), a colon (full-width too), a password and an at-sign before any site, whatever follows the site: an email has no password, so it stays.
+# Four ways in: an email or nothing before a site and a path; a login up to the first at-sign before a site and a path; a password without / up to the first at-sign before a site that ends there;
+# else a password that holds / ? # only before its first at-sign before a site. The last two read on to the last at-sign before the path, as a password may hold one.
+_TAIL = r"(?:[^" + ENDS + r"/?#\\]{0,200}[" + AT + r"](?=\w|" + _V6 + r"))?"  # on to the last at-sign before the path
+_LOGIN = _LSTART + r"(?:[^" + ENDS + r"?#:" + AT + r"]{0,200}:|" + _ASCII + "：)" + r"(?!\d+[/?#])"
 BARE = re.compile(r"(?:" + _START + r"(?:" + _NAMED + r"[" + AT + r"](?=" + _HOST + r"[/?#])|(?=" + _HOST + r"[/?#]))"
-                  + "|" + _LSTART + r"(?:" + _NAMED + ":|" + _ASCII + "：)" + r"(?!\d+[/?#])\S{0,200}?[" + AT + r"](?=" + _HOST + r"[/?#]|" + _V6 + r"[/?#])"
-                  + "|" + _LSTART + r"(?:" + _NAMED + ":|" + _ASCII + "：)" + r"(?!\d+[/?#])\S{0,200}[" + AT + r"](?=" + _SITE + "|" + _V6 + r"))(?P<address>[^" + ENDS + "]+)")
+                  + "|" + _LOGIN + r"\S{0,200}?[" + AT + r"](?=" + _HOST + r"[/?#]|" + _V6 + r"[/?#])"
+                  + "|" + _LOGIN + r"[^\s/]{0,200}?[" + AT + r"](?=" + _SITE + r"\.*(?![\w." + AT + r"-])(?!:\S))" + _TAIL
+                  + "|" + _LOGIN + r"(?:[^\s" + AT + r"]|[" + AT + r"](?!(?:" + _SITE + "|" + _V6 + r"))){0,200}[" + AT + r"](?=(?:" + _SITE + "|" + _V6 + r"))" + _TAIL
+                  + r")(?P<address>[^" + ENDS + "]+)")
 SENTENCE = re.compile(r"(?<!\.[^\W\d_])[.!?]+(?=\s|$)|[。！？।॥۔؟]+")  # not the dot of "e.g." or "U.S."
 PREFIX, SENTENCE_MIN = 4000, 8  # characters of a request read; shortest sentence
 OPENS = {")": "(", "]": "[", "}": "{", ">": "<"}  # a closing bracket and the one that opens it
