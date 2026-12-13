@@ -71,7 +71,7 @@ _START = r"(?:(?<![\w/\\~-])(?<![\w-]\.)|(?<=//))(?![(\[{<\"'`])"
 _NAMED = r"[^" + ENDS + r"/?#:" + AT + r"]{0,200}"
 _ASCII = "[^" + ENDS + "?#:" + AT + "\x80-\U0010ffff]{0,200}"  # a user name before a full-width colon: in Chinese or Japanese, a word before one is a label
 _V6 = r"\[[\da-fA-F:.]{2,45}\](?::\d+)?"  # an IPv6 address in brackets, after a login only
-_LSTART = r"(?!(?<=[\[:])[\da-fA-F:.]+\](?=[/:]|\s|$))(?:" + _START + r"|(?<=/)(?![(\[{<\"'`]))"  # a login may follow a /, a bare address may not; none starts inside a bracketed IPv6 address that ends there or at a / or :
+_LSTART = r"(?!(?:(?<=\[)(?=[\da-fA-F.]*:[\da-fA-F.]*:)|(?<=:))[\da-fA-F:.]+\](?=[/?#:]|\s|$))(?:" + _START + r"|(?<=/)(?![(\[{<\"'`]))"  # a login may follow a /, a bare address may not; none starts inside an IPv6 address (two colons) in brackets that ends there or at a / ? # or :
 # shortcut: a site of one label (db) is not read as a login, and after https:// a login ends at its first /, ? or #, where the path starts. Upgrade when such names show.
 # A login is a user name (it may hold a /), a colon (full-width too), a password and an at-sign before any site, whatever follows the site: an email has no password, so it stays.
 # Four ways in: an email or nothing before a site and a path; a login up to the first at-sign before a site and a path; a password without / up to the first at-sign before a site that ends there;
