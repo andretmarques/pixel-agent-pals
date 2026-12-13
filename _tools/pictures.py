@@ -111,7 +111,10 @@ def main():
     OUT.mkdir()
     only = sys.argv[1:]
     with sync_playwright() as p:
-        browser = p.chromium.launch()
+        try:
+            browser = p.chromium.launch()
+        except Exception:  # a sandbox can stop the default launch; on the Mac these flags break new_page, so only retry them
+            browser = p.chromium.launch(args=["--single-process", "--no-zygote"])
         save = lambda page, name, **k: page.screenshot(path=OUT / f"{name}.png", **k)
         if not only or "stills" in only:
             for name, hour in (("day", 10), ("evening", 20), ("night", 23)):
