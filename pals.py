@@ -1,5 +1,5 @@
 """pixel-agent-pals: your Claude Code agents as a pixel studio, on any screen on your network."""
-import argparse, json, os, plistlib, shutil, socket, subprocess, sys, threading, time, webbrowser
+import argparse, errno, json, os, plistlib, shutil, socket, subprocess, sys, threading, time, webbrowser
 from pathlib import Path
 
 import agents
@@ -50,11 +50,11 @@ def service_file():
     command = [str(LAUNCHER), "serve"] if LAUNCHER.exists() else [sys.executable, str(Path(__file__).resolve()), "serve"]
     env = {k: os.environ[k] for k in ("PATH", "CLAUDE_CONFIG_DIR", "PIXEL_AGENT_PALS_HOME") if os.environ.get(k)}
     if MAC:
-        return plistlib.dumps({"Label": LABEL, "ProgramArguments": command, "EnvironmentVariables": env, "RunAtLoad": True, "KeepAlive": True,
+        return plistlib.dumps({"Label": LABEL, "ProgramArguments": command, "EnvironmentVariables": env, "RunAtLoad": True, "KeepAlive": {"SuccessfulExit": False},
                                "StandardOutPath": str(LOG), "StandardErrorPath": str(LOG)})
     quote = lambda s: '"' + s.replace("\\", "\\\\").replace('"', '\\"').replace("%", "%%") + '"'
     lines = ["[Unit]", "Description=pixel-agent-pals", "[Service]", "ExecStart=" + " ".join(map(quote, command)).replace("$", "$$"),
-             *(f"Environment={quote(f'{k}={v}')}" for k, v in env.items()), "Restart=always", "RestartSec=5", "[Install]", "WantedBy=default.target"]
+             *(f"Environment={quote(f'{k}={v}')}" for k, v in env.items()), "Restart=on-failure", "RestartSec=5", "[Install]", "WantedBy=default.target"]
     return ("\n".join(lines) + "\n").encode()
 
 
@@ -203,7 +203,12 @@ def main():
     elif given.command == "uninstall":
         uninstall()
     elif given.command == "serve":
-        serve(chosen)
+        try:
+            serve(chosen)
+        except OSError as e:  # the login service only; the demo keeps its own errors
+            if e.errno != errno.EADDRINUSE:
+                raise
+            print(f"Port {chosen['port']} is already in use. Run pixel-agent-pals start", file=sys.stderr)
     elif given.command == "demo":
         import demo, server
         server.source = demo

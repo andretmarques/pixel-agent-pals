@@ -159,5 +159,6 @@ def not_found():
 
 
 def serve(host, port):
+    httpd = make_server(host, port)  # bind first: a busy port must not leave the poller printing errors
     threading.Thread(target=poll, daemon=True).start()
-    make_server(host, port).serve_forever()
+    httpd.serve_forever()
