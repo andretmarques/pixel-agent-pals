@@ -110,6 +110,10 @@ def service_file():
     """What the computer runs at login. PATH is kept so `claude` is found there too, and CODEX_HOME so the service reads the same Codex folder."""
     command = [str(LAUNCHER), "serve"] if LAUNCHER.exists() else [sys.executable, str(Path(__file__).resolve()), "serve"]
     env = {k: os.environ[k] for k in ("PATH", "CLAUDE_CONFIG_DIR", "CODEX_HOME", "PIXEL_AGENT_PALS_HOME") if os.environ.get(k)}
+    if "CODEX_HOME" in env:
+        folder = agents.codex_folder()
+        if folder is not None:
+            env["CODEX_HOME"] = str(folder)
     if MAC:
         return plistlib.dumps({"Label": LABEL, "ProgramArguments": command, "EnvironmentVariables": env, "RunAtLoad": True, "KeepAlive": {"SuccessfulExit": False},
                                "StandardOutPath": str(LOG), "StandardErrorPath": str(LOG)})

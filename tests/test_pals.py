@@ -286,6 +286,16 @@ def test_show_names_what_was_found():
                 assert not [l for l in output.getvalue().splitlines() if l in lines.values()]
 
 
+def test_show_with_invalid_codex_home():
+    installed = agents.codex_installed
+    with tempfile.TemporaryDirectory() as tmp, bare_command(False, tmp) as (_, output, _, _), \
+            mock.patch.dict(os.environ, {"HOME": tmp, "CODEX_HOME": "~_pals_no_such_user_6d85/codex"}), \
+            mock.patch.object(agents, "claude", return_value=None), mock.patch.object(agents, "codex_installed", installed):
+        (Path(tmp) / ".codex").mkdir()
+        pals.show({"wifi": False, "port": 7257})
+        assert "Neither Claude Code nor Codex was found on this computer." in output.getvalue()
+
+
 def test_main_recovers_busy_port():
     icon = (PACKAGED_WEB / "icon.png").read_bytes()
     different_icon = icon[:-1] + bytes([icon[-1] ^ 1])
@@ -620,6 +630,27 @@ def test_service_file():
             pals.MAC = False
             assert 'Environment="CODEX_HOME=/x/codex home"' in pals.service_file().decode()
             pals.MAC = True
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, {"HOME": tmp}):
+            home = Path(tmp)
+            (home / "custom").mkdir()
+            (home / "codex alias").symlink_to(home / "custom")
+            missing = "~_pals_no_such_user_6d85/codex"
+            cwd = Path.cwd()
+            try:
+                os.chdir(home)
+                for configured, expected in (("codex alias", str(Path.cwd() / "codex alias")),
+                                             ("~/codex alias", str(home / "codex alias")), (missing, missing)):
+                    os.environ["CODEX_HOME"] = configured
+                    pals.MAC = True
+                    assert plistlib.loads(pals.service_file())["EnvironmentVariables"]["CODEX_HOME"] == expected, configured
+                    pals.MAC = False
+                    assert f'Environment="CODEX_HOME={expected}"' in pals.service_file().decode(), configured
+                os.environ.pop("CODEX_HOME", None)
+                assert 'Environment="CODEX_HOME=' not in pals.service_file().decode()
+                pals.MAC = True
+                assert "CODEX_HOME" not in plistlib.loads(pals.service_file())["EnvironmentVariables"]
+            finally:
+                os.chdir(cwd)
         keepalive = plist["KeepAlive"]
         assert isinstance(keepalive, dict) and list(keepalive) == ["SuccessfulExit"], keepalive
         assert keepalive["SuccessfulExit"] is False, keepalive

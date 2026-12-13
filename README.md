@@ -108,6 +108,8 @@ Codex sessions are robots. Astra carries a star, Sol a sun, Terra a mountain and
 
 To update, run the install command again. Your link and settings stay the same.
 
+Set `CODEX_HOME` before installing or running `pixel-agent-pals start` to use a custom Codex folder. The login service saves the absolute path, expanding `~` and interpreting relative paths from the directory where you run the command. If the path names an unknown user, the studio skips Codex even when `~/.codex` exists.
+
 ## Privacy
 
 The studio reads Claude Code's and Codex's own files on your computer and sends nothing to the internet. It is read-only: it can't reply to an agent, approve anything or edit a file. It never changes your Claude Code or Codex settings. You add the status line yourself.

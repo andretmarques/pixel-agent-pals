@@ -420,6 +420,9 @@ def _root_agent(facts, size, mtime, now, names):
 def _collect(now, enriched):
     now = time.time() if now is None else now
     home = codex_folder()
+    if home is None:
+        _cache.clear()
+        return {}
     folder = home / "sessions"
     try:
         paths = [] if folder.is_symlink() else list(folder.glob("*/*/*/rollout-*.jsonl"))

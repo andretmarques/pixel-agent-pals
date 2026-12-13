@@ -8,11 +8,15 @@ SYNTHETIC = "<synthetic>"
 
 
 def codex_folder():
-    return Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex").expanduser()
+    try:
+        return Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex").expanduser().absolute()
+    except (RuntimeError, OSError):
+        return None
 
 
 def codex_installed():
-    return os.path.isdir(codex_folder())  # not Path.is_dir: on Python 3.9 it raises PermissionError under a folder the user cannot enter
+    folder = codex_folder()
+    return folder is not None and os.path.isdir(folder)  # not Path.is_dir: on Python 3.9 it raises PermissionError under a folder the user cannot enter
 
 
 def parse(text):

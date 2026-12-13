@@ -275,27 +275,59 @@ def test_codex_installed_never_raises():
             assert agents.codex_folder() == tmp / "x"
 
 
+def test_invalid_codex_home_is_unavailable_to_readers():
+    with tempfile.TemporaryDirectory() as tmp, mock.patch.object(test_codex, "BASE", int(time.time()) - 100):
+        write_log(Path(tmp) / ".codex", "default", running())
+        with mock.patch.dict(os.environ, {"HOME": tmp, "CODEX_HOME": "~_pals_no_such_user_6d85/codex"}):
+            assert codex.sessions() == []
+            assert codex.read() == {}
+
+
+def test_invalid_codex_home_is_unavailable_to_studio():
+    with tempfile.TemporaryDirectory() as tmp, mock.patch.object(test_codex, "BASE", int(time.time()) - 100):
+        root = use_root(tmp)
+        write_log(root / ".codex", "default", running())
+        good = {"now": 1, "rooms": [{"project": "app", "agents": []}], "home": [], "today": None, "tokens": None, "plan": None}
+        with mock.patch.dict(os.environ, {"HOME": tmp, "CODEX_HOME": "~_pals_no_such_user_6d85/codex"}), \
+                mock.patch.object(agents, "claude", return_value=None), mock.patch.object(agents, "listing", LISTING):
+            with mock.patch.object(agents, "HOME", root / "missing"), mock.patch.object(board, "shared", {"state": good, "previous": None}):
+                board.refresh()
+                state = board.shared["state"]
+                assert "error" not in state and state["rooms"] == [] and state["home"] == [], state
+            with mock.patch.object(board, "shared", {"state": good, "previous": None}):
+                board.refresh()
+                assert board.shared["state"] == {**good, "error": board.NOT_FOUND}, board.shared["state"]
+
+
 def test_codex_alone_shows_its_sessions():
     now = time.time()
     done = type("Done", (), {"stdout": "[]"})
-    with tempfile.TemporaryDirectory() as tmp, codex_home(tmp) as home, mock.patch.object(test_codex, "BASE", int(now) - 100):
+    with tempfile.TemporaryDirectory() as tmp, codex_home(tmp) as home, mock.patch.object(test_codex, "BASE", int(now) - 100), \
+            mock.patch.dict(agents._followed, clear=True):
         root = use_root(tmp)
         write_log(home, "solo", running())
         reply = {"type": "assistant", "sessionId": "s1", "cwd": str(root), "timestamp": time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime(now)),
                  "message": {"id": "m1", "model": "claude-opus-5-5", "usage": {"input_tokens": 42}, "content": []}}
         transcript(root, "-x-app", "s1", [reply])  # what a Claude Code that is gone leaves behind
+        log = root / "projects" / "-x-app" / "s1.jsonl"
+        agents.follow(log)
+        assert log in agents._followed
         plan = root / "plan.json"
         plan.write_text(json.dumps({"five_hour": {"used_percentage": 5, "resets_at": now + 3600}}))
         projects = mock.Mock()
         projects.exists.side_effect = projects.glob.side_effect = PermissionError("projects")
         agents._usage.clear()
         for claude_home in (root / "missing", root):  # no folder, and a folder without its command
+            stale_room = {"stale": ["app", now - agents.KEEP_SECONDS - 1]}
             with mock.patch.object(agents, "HOME", claude_home), mock.patch.object(agents, "PLAN", plan), mock.patch.object(agents, "claude", return_value=None), \
                     mock.patch.object(agents, "listing", LISTING), mock.patch.object(board, "shared", {"state": None, "previous": None}), mock.patch.object(agents.subprocess, "run", return_value=done) as run, \
                     mock.patch.object(agents, "session_info", wraps=agents.session_info) as sessions, \
                     mock.patch.object(agents, "recent_leads", wraps=agents.recent_leads) as leads, mock.patch.object(agents, "plan", wraps=agents.plan) as read_plan, \
-                    mock.patch.object(agents, "PROJECTS", projects):
+                    mock.patch.object(agents, "PROJECTS", projects), mock.patch.dict(agents._rooms, stale_room), \
+                    mock.patch.object(agents, "modified", wraps=agents.modified) as modified:
                 board.refresh()
+                assert mock.call(log) not in modified.call_args_list, "Codex-only refresh checked a cached Claude transcript"
+                assert "stale" not in agents._rooms, "Codex-only refresh did not prune a stale room"
                 state = board.shared["state"]
                 assert "error" not in state, state
                 assert [(r["project"], [a["id"] for a in r["agents"]]) for r in state["rooms"]] == [("app", ["solo"])], state["rooms"]

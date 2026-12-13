@@ -656,7 +656,7 @@ def snapshot():
                 with suppress(FileNotFoundError):
                     os.stat(cwd)  # Surface invalid paths while preserving labels for missing folders.
                 real = os.path.realpath(cwd)
-                if not _walk_unsafe(real, codex_home):
+                if codex_home is not None and not _walk_unsafe(real, codex_home):
                     where = project(real)
         except (OSError, ValueError):
             pass
@@ -668,12 +668,13 @@ def snapshot():
     _codex = found
     for sid in [k for k, v in _rooms.items() if v[1] < now - KEEP_SECONDS]:  # not on one missed listing: the agent may be back
         del _rooms[sid]
-    # A log that is gone (modified() is 0) is forgotten now. A log nobody changed for a day is forgotten when its offset is under READ, which
-    # means it was read to its end: a longer one would be read from its start again over several refreshes if its agent came back
-    for log, f in list(_followed.items()):
-        changed = modified(log)
-        if now - changed > KEEP_SECONDS and (not changed or f.offset < READ):
-            _followed.pop(log, None)
+    if here:
+        # A log that is gone (modified() is 0) is forgotten now. A log nobody changed for a day is forgotten when its offset is under READ, which
+        # means it was read to its end: a longer one would be read from its start again over several refreshes if its agent came back
+        for log, f in list(_followed.items()):
+            changed = modified(log)
+            if now - changed > KEEP_SECONDS and (not changed or f.offset < READ):
+                _followed.pop(log, None)
     with_leads(rooms)
     return {"now": now, "today": None, "tokens": None if here else tokens(now, here=False), "plan": plan(now) if here else None, "home": sorted(home, key=lambda a: a["name"].lower()),
             "rooms": [{"project": name, "agents": rows} for name, rows in sorted(rooms.items(), key=lambda r: r[0].lower())]}
