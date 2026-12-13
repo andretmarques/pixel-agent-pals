@@ -129,6 +129,7 @@ HEADLINES = [
     ("Test [::1]:8080/send?to=bob@example.com now", "Test [::1]:8080/send?to=bob@example.com now"),
     ("Use [::1]/x?to=bob@example.com", "Use [::1]/x?to=bob@example.com"),
     ("Check [fe80::1]/api?user=bob@example.com now", "Check [fe80::1]/api?user=bob@example.com now"),
+    ("Use [::1]?to=bob@example.com or [::1]#to=bob@example.com now", "Use [::1]?to=bob@example.com or [::1]#to=bob@example.com now"),
     ("Copy sites/example.com/a.php or ./example.com/a.php", "Copy sites/example.com/a.php or ./example.com/a.php"),
     ("Clone git@example.com:team/app.git from example.com", "Clone git@example.com:team/app.git from example.com"),
     ("Open https:///x/KEY now", "Open link now"),
@@ -668,6 +669,7 @@ def test_a_login_never_shows_in_more_address_forms():
     for said, shown in (("Use USRNM:SEC/RETPW@host.example now", "Use host.example now"), ("Use USRNM:SECRETPW@host.example:x now", "Use host.example now"),
                         ("Use USRNM:SECRETPW@[::1] now", "Use [::1] now"), ("Use USRNM:SECRETPW@[::1]/x now", "Use [::1] now"), ("Use USRNM:SECRETPW@[::1]:80 now", "Use [::1]:80 now"), ("See https://[::1] now", "See [::1] now"),
                         ("Use Key/USRNM:SECRETPW@host.example.com now", "Use host.example.com now"),
+                        ("Use [ab:SECRETPW]/x@host.example now", "Use [host.example now"),
                         ("Use USRNM\uff1aSECRETPW@host.example now", "Use host.example now")):
         assert agents._shorten(said) == shown, said
     assert agents._shorten("Open sites/www.h.example/a.php and x.co:80/y@z.io now") == "Open sites/www.h.example/a.php and x.co now"
