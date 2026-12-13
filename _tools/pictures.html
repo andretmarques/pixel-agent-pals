@@ -68,7 +68,7 @@
     if (scene.id === 'cast') {
       art.shell(c, w, h, 62, art.WALLS[2]);
       art.stringLights(c, w, t, false);
-      names.forEach(([family], i) => { const x = 35 + i * 50; art.desk(c, x - 25, 60, 50, 32); art.drawMascot(c, x, 61, family, ['stand', 'wave', 'stand', 'wave', 'stand', 'wave'][i], flip(2, i)); });
+      names.forEach(([family], i) => { const x = 35 + i * 50; if (family !== 'lead') art.desk(c, x - 25, 60, 50, 32); art.drawMascot(c, x, 61, family, ['stand', 'wave', 'stand', 'wave', 'stand', 'wave'][i], flip(2, i)); });
     }
     if (scene.id === 'phones') {
       art.shell(c, w, h, h - 40, art.WALLS[4]); art.stringLights(c, w, t, true);

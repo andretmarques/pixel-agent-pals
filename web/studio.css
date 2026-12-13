@@ -22,7 +22,7 @@ button { font: inherit; color: inherit; text-align: inherit; border: 0; border-r
 
 .studio { position: relative; overflow: hidden; }
 canvas { display: block; image-rendering: pixelated; }
-.sign, .plate, .bubble, .call, .helper, .more, .quiet, .corner, .lost, .gone { position: absolute; }
+.sign, .plate, .tag, .bubble, .call, .helper, .more, .quiet, .corner, .lost, .gone { position: absolute; }
 .lost { z-index: 2; top: var(--s2); left: 50%; transform: translateX(-50%); width: max-content; max-width: calc(100% - 2 * var(--s4)); padding: var(--s2) var(--s4); background: var(--alert); color: var(--alert-ink); font-weight: 700; }
 .lost:empty { display: none; }
 
@@ -30,8 +30,10 @@ canvas { display: block; image-rendering: pixelated; }
 .sign { transform: translateX(-50%); width: max-content; padding: 3px var(--s3); background: var(--wood); color: var(--sign-text); box-shadow: 0 0 0 3px var(--wood-light), 0 4px 0 3px var(--shade); font-size: var(--text-sign); line-height: 1.15; font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .sign.tight { font-size: var(--text-name); }
 
-.plate { container-type: inline-size; display: flex; flex-direction: column; justify-content: center; gap: 3px; padding: var(--s1) var(--s2); background: var(--paper); box-shadow: inset 0 0 0 2px var(--paper-edge); }
-.plate:active { box-shadow: inset 0 0 0 4px var(--wood-light); }
+.plate { container-type: inline-size; display: flex; flex-direction: column; justify-content: center; gap: 3px; padding: var(--s1) var(--s2); }
+.plate, .tag { background: var(--paper); box-shadow: inset 0 0 0 2px var(--paper-edge); }
+.plate:active, .tag:active { box-shadow: inset 0 0 0 4px var(--wood-light); }
+.tag { display: flex; align-items: center; justify-content: center; min-height: var(--tap); padding: var(--s1) 2px; font-size: var(--text-tight); line-height: 1.15; font-weight: 700; text-align: center; overflow-wrap: break-word; }
 .name { font-size: var(--text-name); line-height: 1.18; font-weight: 700; overflow-wrap: anywhere; }
 .name, .clip { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
 .line { display: flex; align-items: center; justify-content: space-between; gap: var(--s2); color: var(--ink-soft); white-space: nowrap; font-variant-numeric: tabular-nums; }
@@ -48,8 +50,8 @@ canvas { display: block; image-rendering: pixelated; }
 .plate .effort { justify-content: flex-end; min-width: 1.3125rem; }   /* the bars stay when the word goes */
 @container (max-width: 12rem) { .line { gap: 2px; font-size: var(--text-tight); } .version, .steps i { display: none; } .steps span { margin: 0; } .plate .brief { max-height: calc(1.25 * var(--text-tight)); } }
 
-/* A bubble is anchored at its tail: left and top are the point just above the mascot's head; --tail moves the tail from the middle of the box. */
-.bubble { --tip: calc(50% + var(--tail, 0px)); width: max-content; transform: translate(-50%, -100%); padding: 5px var(--s3) 13px; background: var(--paper); font-weight: 600; text-align: center; pointer-events: none;
+/* A bubble is anchored at its tail: left and top are the point just above the mascot's head. */
+.bubble { --tip: 50%; width: max-content; transform: translate(-50%, -100%); padding: 5px var(--s3) 13px; background: var(--paper); font-weight: 600; text-align: center; pointer-events: none;
   clip-path: polygon(4px 0, calc(100% - 4px) 0, calc(100% - 4px) 4px, 100% 4px, 100% calc(100% - 12px), calc(100% - 4px) calc(100% - 12px), calc(100% - 4px) calc(100% - 8px), calc(var(--tip) + 8px) calc(100% - 8px), calc(var(--tip) + 8px) calc(100% - 4px), calc(var(--tip) + 4px) calc(100% - 4px), calc(var(--tip) + 4px) 100%, calc(var(--tip) - 4px) 100%, calc(var(--tip) - 4px) calc(100% - 8px), 4px calc(100% - 8px), 4px calc(100% - 12px), 0 calc(100% - 12px), 0 4px, 4px 4px); }
 .bubble.one { padding: 2px var(--s3) 10px; line-height: 1.15; }
 .bubble.one .clip { -webkit-line-clamp: 1; }
@@ -81,7 +83,6 @@ canvas { display: block; image-rendering: pixelated; }
 .board .head { font-size: var(--text-name); line-height: 1.2; }
 .board .bar { padding: 0 var(--s1); background: linear-gradient(to right, var(--bar) var(--fill), transparent 0); }
 .board .to { overflow: hidden; text-overflow: ellipsis; }
-.cut { min-width: 0; overflow: hidden; text-overflow: ellipsis; }   /* a long project name on a coordinator's plate */
 .board .high { background: linear-gradient(to right, var(--bar-high) var(--fill), transparent 0); }
 .time { flex: none; white-space: nowrap; }
 .board:active { box-shadow: 0 0 0 4px var(--wood-light), 0 4px 0 4px var(--shade), inset 0 0 0 4px var(--wood-light); }

@@ -573,7 +573,7 @@ def snapshot():
     listed = [(agent, transcript(agent["sessionId"])) for agent in _listed]  # one search of the projects folder serves both
     gone = replaced([log for _, log in listed])
     for agent, log in listed:
-        if coordinator(log) in gone:  # its project was deleted and made again: the threads leave with its board
+        if coordinator(log) in gone:  # its project was deleted and made again: the threads leave with their coordinator
             continue
         seen = _cached(log)
         a = describe(agent, now, sessions, log, seen)

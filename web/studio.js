@@ -1,13 +1,13 @@
 import * as art from './art.js';
 
-const REFRESH = 10000, FPS = 12, WALK = 46, WAVE = 1.6, DARK = 0.8, VISIT = 6, STROLL = 4;   // seconds: the goodbye wave, the lights going out, a coordinator's stop at a desk, and its pause between steps at its board
+const REFRESH = 10000, FPS = 12, WALK = 46, WAVE = 1.6, DARK = 0.8, VISIT = 6, STROLL = 4;   // seconds: the goodbye wave, the lights going out, a coordinator's stop at a desk, and its pause between steps in its spot
 const LOBBY = 52, HIGH_WALL = 100;      // art pixels
 const PLATE = 6.5, BOARD = 19.5, SOUND = 5.5, CALL = 8, ASK = 5.6;   // rem: name plate height, whiteboard with its button, button alone, narrowest question, a call's name and three lines of its question with its padding
 // Roomy first. When a screen such as a tablet can't hold every room, desks narrow and walls drop until it does,
 // so the rooms never scroll away from the front desk: [narrowest desk in rem, lowest wall in art pixels, pixel sizes, air under each row, name plate height in rem (PLATE when left out)].
 // At the smallest pixels, desks first close up (8.75rem keeps the 124 px plate), then narrow, then the walls and plates drop.
 const FITS = [[11.75, 66, [5, 4, 3], 20], [10.5, 56, [4, 3], 8], [10.5, 46, [3, 2], 6], [8.75, 46, [2], 6], [7.375, 46, [2], 6], [7.375, 40, [2], 6, 5.75]];
-const HELPER = { big: 34, mini: 17 }, BESIDE = 24, PACE = 12;   // floor each helper needs, room for a coordinator beside a thread in line, and how far it paces at its board, in art pixels
+const HELPER = { big: 34, mini: 17 }, BESIDE = 24, PACE = 12;   // floor each helper needs, room for a coordinator beside a thread in line, and how far it paces from its spot, in art pixels
 const EFFORTS = { low: 'Low', medium: 'Medium', high: 'High', xhigh: 'Extra high', max: 'Max' };
 
 const $ = (selector) => document.querySelector(selector);
@@ -106,20 +106,25 @@ function pack(scale, [desk, wall, , , plate = PLATE] = FITS[0], counted) {
   const css = getComputedStyle(document.documentElement), rem = parseFloat(css.fontSize);
   const band = standalone ? Math.ceil(parseFloat(css.getPropertyValue('--s6')) / scale) : 0;   // art pixels kept free above everything
   const w = Math.ceil(document.documentElement.clientWidth / scale), phone = w < 180;
-  const max = Math.max(1, Math.floor(w / Math.ceil((desk * rem) / scale))), front = Math.ceil((plate * rem) / scale);
-  const rooms = data.rooms.map((room) => ({ ...room, cols: Math.min(room.agents.length, max) }));
+  // Rooms are packed in thirds of a desk: a thread's desk is 3, a coordinator's strip is 1.
+  const thirds = Math.max(3, Math.floor((3 * w) / Math.ceil((desk * rem) / scale))), front = Math.ceil((plate * rem) / scale);
+  const rooms = data.rooms.map((room) => {
+    const leads = room.agents.filter((a) => a.team).length, desks = room.agents.length - leads;
+    const cols = Math.max(1, Math.min(desks, Math.floor((thirds - leads) / 3)));   // a room left with only its coordinator keeps one empty desk column
+    return { ...room, cols, lines: Math.max(1, Math.ceil(desks / cols)), units: 3 * cols + leads };
+  });
   let rows = [];
   for (const room of rooms) {
-    if (!rows.length || phone || rows.at(-1).cols + room.cols > max) rows.push({ cols: 0, rooms: [] });
-    rows.at(-1).cols += room.cols;
+    if (!rows.length || phone || rows.at(-1).units + room.units > thirds) rows.push({ units: 0, rooms: [] });
+    rows.at(-1).units += room.units;
     rows.at(-1).rooms.push(room);
   }
   // Rooms stay in name order unless putting the biggest first saves a row.
   const tighter = [];
-  for (const room of phone ? [] : [...rooms].sort((a, b) => b.cols - a.cols)) {
-    let row = tighter.find((r) => r.cols + room.cols <= max);
-    if (!row) tighter.push(row = { cols: 0, rooms: [] });
-    row.cols += room.cols;
+  for (const room of phone ? [] : [...rooms].sort((a, b) => b.units - a.units)) {
+    let row = tighter.find((r) => r.units + room.units <= thirds);
+    if (!row) tighter.push(row = { units: 0, rooms: [] });
+    row.units += room.units;
     row.rooms.push(room);
   }
   if (!phone && tighter.length < rows.length) {
@@ -127,7 +132,7 @@ function pack(scale, [desk, wall, , , plate = PLATE] = FITS[0], counted) {
     rows = tighter.sort((a, b) => rooms.indexOf(a.rooms[0]) - rooms.indexOf(b.rooms[0]));
   }
   const lineH = front + 58;
-  for (const row of rows) row.min = wall + front + 8 + lineH * (Math.max(...row.rooms.map((r) => Math.ceil(r.agents.length / r.cols))) - 1);
+  for (const row of rows) row.min = wall + front + 8 + lineH * (Math.max(...row.rooms.map((r) => r.lines)) - 1);
   const waiting = queue().length;
   // Questions come before decoration: with a line at the desk, the plant and then the whiteboard make room.
   // Whoever still doesn't fit waits at their own desk.
@@ -173,16 +178,22 @@ function layout() {
     const floor = Math.min(Math.round(spare * 0.65), 2 * HELPER.big), wallH = Math.min(HIGH_WALL, plan.wall + spare - floor), h = row.min + spare;
     let x = 0, used = 0;
     for (const room of row.rooms) {
-      used += room.cols;
-      const right = Math.round((w * used) / row.cols), width = right - x, slot = width / room.cols;
-      const deskW = Math.min(Math.floor(slot) - 4, 66), lines = Math.ceil(room.agents.length / room.cols);
-      const seats = room.agents.map((_, i) => ({ x: Math.round(slot * ((i % room.cols) + 0.5)), y: wallH - 1 + Math.floor(i / room.cols) * lineH }));
+      used += room.units;
+      const right = Math.round((w * used) / row.units), width = right - x, slot = (3 * width) / room.units, third = width / room.units;   // not 3 * third: a room without a coordinator keeps the exact desk width
+      const deskW = Math.min(Math.floor(slot) - 4, 66), lines = room.lines;
+      let d = 0, k = 0;
+      // Threads fill the desk grid in order. Each coordinator stands in a strip a third of a desk wide at the right end of the first line.
+      const seats = room.agents.map((a) => {
+        if (!a.team) { const at = d++; return { x: Math.round(slot * ((at % room.cols) + 0.5)), y: wallH - 1 + Math.floor(at / room.cols) * lineH }; }
+        const strip = slot * room.cols + third * k++;
+        return { x: keep({ w: width }, Math.round(strip + third / 2)), y: wallH - 1, strip };
+      });
       const ground = wallH + front + 7 + (lines - 1) * lineH, most = Math.max(0, ...room.agents.map((a) => a.subagents.length));
       const big = deskW * scale >= 215 && most * HELPER.big <= h - ground;
       const pitch = big ? HELPER.big : HELPER.mini;
       // Only the last line of desks has open floor in front of it.
-      const places = room.agents.map((_, i) => (Math.floor(i / room.cols) === lines - 1 ? Math.max(0, Math.floor((h - ground) / pitch)) : 0));
-      zones.push({ ...room, x, y, w: width, h, wallH, slot, deskW, seats, ground, big, pitch, places });
+      const places = seats.map((s) => (s.y === wallH - 1 + (lines - 1) * lineH ? Math.max(0, Math.floor((h - ground) / pitch)) : 0));
+      zones.push({ ...room, x, y, w: width, h, wallH, slot, third, deskW, seats, ground, big, pitch, places });
       x = right;
     }
     y += h;
@@ -235,7 +246,7 @@ function callSpots() {
 
 /**
  * A coordinator stands at the thread of its own that has waited longest for you, holding up a question mark.
- * Otherwise it hands a ticket to a thread that just started, or looks in on one whose state just changed, and goes back to its desk.
+ * Otherwise it hands a ticket to a thread that just started, or looks in on one whose state just changed, and goes back to its spot.
  */
 function direct() {
   const here = new Map(everyone().filter((a) => !a.leaving).map((a) => [a.id, a]));
@@ -362,7 +373,7 @@ function advance(dt) {
     if (actor.leaving && !actor.path.length) { if (actor.helper) actors.delete(id); else changed = goneNow(id, dt) || changed; }
     if (actor.pace !== undefined && !actor.visit && !actor.leaving && !actor.path.length && (actor.pace -= dt) <= 0) stroll(id, actor);
     const visit = actor.visit && !actor.path.length && visits.get(id);
-    if (visit?.left !== undefined && (visit.left -= dt) <= 0) { visits.delete(id); back = true; }   // its stay is over: back to its desk
+    if (visit?.left !== undefined && (visit.left -= dt) <= 0) { visits.delete(id); back = true; }   // its stay is over: back to its spot
   }
   if (changed) render();
   else if (back) { cast(); labels(); }
@@ -374,8 +385,8 @@ function advance(dt) {
 function plateFor(a) {
   if (!nodes.has(a.id)) { const b = el('button', 'plate'); b.type = 'button'; b.dataset.open = a.id; nodes.set(a.id, b); }
   const node = nodes.get(a.id);
-  node.className = `plate ${stateClass(a)}`;
-  if (a.team) node.replaceChildren(el('span', 'name', a.name), el('span', 'line', el('span', 'to cut', a.model)), el('span', 'line brief', el('span', 'state', a.state), el('span', '', plural(a.team.length, 'thread'))));
+  node.className = a.team ? 'tag' : `plate ${stateClass(a)}`;
+  if (a.team) node.replaceChildren(el('span', 'hidden', `${a.name}, `), el('span', 'clip', a.model), el('span', 'hidden', `, ${a.state}, ${plural(a.team.length, 'thread')}`));
   else node.replaceChildren(el('span', 'name', a.name), el('span', 'line', modelMark(a), effortMark(a.effort)), el('span', 'line brief', stateLine(a), stepsMark(a.progress)));
   return node;
 }
@@ -389,14 +400,14 @@ function labels() {
     sign.style.maxWidth = `${z.w * s - 24}px`;
     const list = el('ul');
     z.agents.forEach((a, i) => {
-      const seat = z.seats[i], edge = seat.x - z.deskW / 2, item = el('li', '', put(plateFor(a), z, edge + 2, seat.y + 5, z.deskW - 4, plan.front));
+      const seat = z.seats[i], edge = seat.x - z.deskW / 2, item = el('li', '', a.team ? put(plateFor(a), z, seat.strip + 1, seat.y + 5, z.third - 2) : put(plateFor(a), z, edge + 2, seat.y + 5, z.deskW - 4, plan.front));
       const visit = visits.get(a.id), thread = visit && everyone().find((t) => t.id === visit.id), stand = thread && actors.get(a.id);
       if (visit?.kind === 'ask' && stand?.visit) {   // the coordinator holds up a question mark beside the thread that waits for you
         const where = stand.path.at(-1) ?? stand, zone = where.zone === 'lobby' ? plan.lobby : plan.zones.find((r) => r.project === where.zone);
         const ask = put(el('p', stand.path.length ? 'bubble ask walking' : 'bubble ask', '?', el('span', 'hidden', ` ${thread.name} needs you`)), zone, where.x, where.y - art.height(look(a)) - (low ? 8 : 10));
         ask.dataset.for = a.id;
         item.append(ask);
-      } else if ((a.state === 'Working' || a.state === 'Waiting') && a.activity && !stand?.visit) {
+      } else if (!a.team && (a.state === 'Working' || a.state === 'Waiting') && a.activity && !stand?.visit) {
         const bubble = put(el('p', tight ? 'bubble one' : 'bubble', el('span', 'clip', a.activity)), z, seat.x, seat.y - art.height(look(a)) - (low ? 2 : 4));
         bubble.style.maxWidth = `${z.slot * s - 12}px`;
         bubble.dataset.for = a.id;
@@ -431,7 +442,6 @@ function labels() {
       if (meets()) bubble.className = 'hidden';
     }
   });
-  for (const a of everyone()) if (a.team && actors.has(a.id)) point(a.id, actors.get(a.id));   // after the bubbles took their final width
 
   const line = queue().slice(0, plan.calls), more = queue().length - line.length, spots = callSpots(), { lobby, phone, board, from } = plan;
   if (line.length) $('.queue').replaceChildren(...line.map((a, k) => {
@@ -510,12 +520,12 @@ function drawRoom(z, t, flip, evening, lights) {
     if (actor.path.length && !actor.helper && !atDesk(actor)) walker(actor, look(everyone().find((a) => a.id === id)), flip);
     else if (actor.visit && !actor.path.length) visitor(actor, look(everyone().find((a) => a.id === id)));
   }
-  z.agents.forEach((a, i) => {
-    const s = z.seats[i], actor = actors.get(a.id), seated = !a.leaving && !actor.visit && actor.zone === z.project && !actor.path.length, busy = seated && a.state === 'Working';
-    if (a.team) {   // a coordinator has no desk: it stands behind its board, which carries the name plate
+  const order = z.agents.map((_, i) => i).sort((p, q) => !z.agents[p].team - !z.agents[q].team);   // a coordinator first, so a thread is drawn over it
+  order.forEach((i) => {
+    const a = z.agents[i], s = z.seats[i], actor = actors.get(a.id), seated = !a.leaving && !actor.visit && actor.zone === z.project && !actor.path.length, busy = seated && a.state === 'Working';
+    if (a.team) {   // a coordinator has no desk: it stands in its strip, its name tag at its feet
       if (seated) { art.drawMascot(ctx, actor.x, s.y + 3, look(a), 'stand', 0, (t + i * 1.7) % 4.3 < 0.15); art.clipboard(ctx, actor.x - 17, s.y - 14); }
       else if (atDesk(actor)) art.drawMascot(ctx, s.x, s.y + 3, look(a), 'wave', flip(3));
-      art.board(ctx, s.x - z.deskW / 2, s.y + 4, z.deskW, plan.front);
       return;
     }
     const laptop = !(a.leaving && actor.wave <= 0);   // it takes the laptop when it starts walking
@@ -557,26 +567,17 @@ function drawRoom(z, t, flip, evening, lights) {
 
 const atDesk = (actor) => actor.leaving && actor.stay && actor.wave > 0;
 
-/** Between visits a coordinator paces from one side of its board to the other while its threads work. */
+/** Between visits a coordinator paces to one side of its spot and back while its threads work. */
 function stroll(id, actor) {
   actor.pace = STROLL;
   const z = plan.zones.find((r) => r.project === actor.zone), i = z?.agents.findIndex((a) => a.id === id) ?? -1;
   if (i < 0 || z.agents[i].state !== 'Waiting' || still.matches) return;
-  const reach = Math.max(0, Math.min(PACE, z.deskW / 2 - 8)), seat = z.seats[i].x;
+  const reach = PACE, seat = z.seats[i].x;
   actor.side = actor.side === 1 ? -1 : 1;   // the side it walks to next; the offset from the seat can be 0 at an end of the room
   const x = keep(z, seat + actor.side * reach);
   if (Math.round(x) === Math.round(actor.x)) return;
   actor.stroll = x - seat;
   actor.path = [{ zone: z.project, x, y: actor.y }];
-  point(id, actor);
-}
-
-/** Moves a coordinator's own bubble toward where it stands, as far as its place in the room allows; the tail points the rest of the way. */
-function point(id, actor) {
-  const bubble = [...document.querySelectorAll('.bubble:not(.ask)')].find((b) => b.dataset.for === id), z = plan.zones.find((r) => r.agents.some((a) => a.id === id)), i = z?.agents.findIndex((a) => a.id === id) ?? -1;   // the room of its board, wherever it stands
-  if (!bubble || i < 0) return;
-  const shift = ((actor.path.at(-1) ?? actor).x - z.seats[i].x) * plan.scale, air = Math.max(0, (parseFloat(bubble.style.maxWidth) - bubble.offsetWidth) / 2), box = Math.max(-air, Math.min(air, shift));
-  bubble.style.marginLeft = `${box}px`; bubble.style.setProperty('--tail', `${shift - box}px`);
 }
 
 /** Keeps a mascot, with its clipboard, inside its room. */
@@ -785,6 +786,7 @@ function fillLead(a, note) {
   face.width = portrait.width; face.height = portrait.height; face.getContext('2d').drawImage(portrait, 0, 0); face.setAttribute('aria-hidden', 'true');
   const project = projectOf(a.id), parts = [el('div', 'who', face, el('div', '', heading(a.name), el('p', '', [a.model, project].filter(Boolean).join(' · '))))];
   if (note) parts.push(el('p', 'asking', note));
+  parts.push(el('div', `facts ${stateClass(a)}`, el('span', 'state', a.activity || a.state)));
   const visit = visits.get(a.id), thread = visit && everyone().find((t) => t.id === visit.id);
   if (thread && !note) parts.push(el('p', 'asking', `${visit.kind === 'ask' ? 'Standing with' : visit.kind === 'ticket' ? 'Handing a ticket to' : 'Looking in on'} ${thread.name}${visit.kind === 'ask' ? ', which needs you' : ''}`));
   parts.push(el('p', 'note', 'It runs in the cloud, so this computer only sees the threads it started here. When there\'s room, it walks over to them, and waits beside one that needs you.'));
