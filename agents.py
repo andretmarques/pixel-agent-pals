@@ -8,7 +8,7 @@ import calendar, collections, itertools, json, mmap, os, re, shutil, subprocess,
 from contextlib import suppress
 from pathlib import Path
 
-from common import DATA, HISTORY_BYTES, SYNTHETIC, _items, _message, _number, _synthetic, _uses, modified, parse, plural
+from common import DATA, HISTORY_BYTES, SYNTHETIC, _items, _message, _number, _synthetic, _uses, codex_folder, codex_installed, modified, parse, plural
 from clean import LOCATIONS, PATH, QUOTED, _asked, _condense, _headline, _location, _shorten, _title
 from shell import _runs_check
 from turns import PLAN_TOOLS, activity, context, describe_tool, finished, progress, question
@@ -612,14 +612,17 @@ def _walk_unsafe(real, codex_home):
 
 def snapshot():
     now = time.time()
-    rows = listing()
+    try:
+        rows = listing()
+    except _ClaudeNotFound:
+        if not codex_installed():
+            raise
+        rows = None  # Claude Code's folder without its command: show Codex alone
+    here = rows is not None
     global _listed, _codex
-    if rows is None:
-        _listed, _codex = [], {}
-        return {"now": now, "today": None, "tokens": tokens(now, here=False), "plan": None, "home": [], "rooms": []}
-    sessions = session_info()
-    rooms, home, leads = {}, [], recent_leads(now)
-    _listed = rows  # a detail request reads this, so it starts no command of its own
+    sessions = session_info() if here else {}
+    rooms, home, leads = {}, [], recent_leads(now) if here else {}  # an empty listing still calls it: it prunes _places
+    _listed = rows = rows if here else []  # a detail request reads this, so it starts no command of its own
     listed = [(agent, transcript(agent["sessionId"])) for agent in rows]  # one search of the projects folder serves both
     gone = replaced([log for _, log in listed])
     for agent, log in listed:
@@ -638,7 +641,7 @@ def snapshot():
             rooms.setdefault(where, []).append(a)
     shown = {a["id"] for people in rooms.values() for a in people} | {a["id"] for a in home}
     found = {}
-    codex_home = os.environ.get("CODEX_HOME") or Path.home() / ".codex"
+    codex_home = codex_folder()
     for a, cwd in codex.sessions(now):
         if a["id"] in shown:
             continue  # shortcut: resumed sessions can have two logs, newest first; remove once the reader deduplicates
@@ -669,7 +672,7 @@ def snapshot():
         if now - changed > KEEP_SECONDS and (not changed or f.offset < READ):
             _followed.pop(log, None)
     with_leads(rooms)
-    return {"now": now, "today": None, "tokens": None, "plan": plan(now), "home": sorted(home, key=lambda a: a["name"].lower()),
+    return {"now": now, "today": None, "tokens": None if here else tokens(now, here=False), "plan": plan(now) if here else None, "home": sorted(home, key=lambda a: a["name"].lower()),
             "rooms": [{"project": name, "agents": rows} for name, rows in sorted(rooms.items(), key=lambda r: r[0].lower())]}
 
 

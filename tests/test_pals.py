@@ -252,7 +252,8 @@ def bare_command(wifi, root):
         install = stack.enter_context(mock.patch.object(pals, "install_service"))
         stack.enter_context(mock.patch.object(pals.time, "sleep"))
         stack.enter_context(mock.patch.object(pals.webbrowser, "open"))
-        stack.enter_context(mock.patch.object(agents, "claude", return_value="/x/claude"))
+        stack.enter_context(mock.patch.object(agents, "present", return_value="/x/claude"))
+        stack.enter_context(mock.patch.object(agents, "codex_installed", return_value=False))
         stack.enter_context(mock.patch.object(server, "address", return_value="studio.local" if wifi else None))
         stack.enter_context(mock.patch.object(server, "ip_address", return_value="192.0.2.1" if wifi else None))
         stack.enter_context(contextlib.redirect_stdout(output))
@@ -263,6 +264,24 @@ def assert_studio_link(output, wifi, port):
     host = "studio.local" if wifi else "localhost"
     links = [line for line in output.getvalue().splitlines() if line.startswith("The studio:")]
     assert links == [f"The studio: http://{host}:{port}/{TEST_KEY}/"], links
+
+
+def test_show_names_what_was_found():
+    lines = {(True, True): "It shows your Claude Code agents and Codex sessions.", (True, False): "It shows your Claude Code agents.",
+             (False, True): "It shows your Codex sessions.",
+             (False, False): "Neither Claude Code nor Codex was found on this computer. The studio stays empty until one of them is installed."}
+    for claude, present in ((True, {"return_value": "/x/claude"}), (False, {"return_value": None}), (False, {"side_effect": agents._ClaudeNotFound("claude")}),
+                            (False, {"side_effect": PermissionError(13, "denied")})):
+        for codex in (True, False):
+            with tempfile.TemporaryDirectory() as tmp, bare_command(False, tmp) as (settings, output, stop, install), \
+                    mock.patch.object(agents, "present", **present), mock.patch.object(agents, "codex_installed", return_value=codex):
+                pals.show({"wifi": False, "port": 7257})
+                out = output.getvalue()
+                assert [l for l in out.splitlines() if l in lines.values()] == [lines[claude, codex]], out
+                assert "wasn't found on this computer" not in out
+                output.truncate(0)
+                pals.show({"wifi": False, "port": 7257}, demo=True)
+                assert not [l for l in output.getvalue().splitlines() if l in lines.values()]
 
 
 def test_main_recovers_busy_port():
@@ -594,6 +613,11 @@ def test_service_file():
         plist = plistlib.loads(pals.service_file())
         assert plist["ProgramArguments"][-1] == "serve" and plist["EnvironmentVariables"]["PATH"] == os.environ["PATH"]
         assert plist["RunAtLoad"] is True
+        with mock.patch.dict(os.environ, {"CODEX_HOME": "/x/codex home"}):
+            assert plistlib.loads(pals.service_file())["EnvironmentVariables"]["CODEX_HOME"] == "/x/codex home"
+            pals.MAC = False
+            assert 'Environment="CODEX_HOME=/x/codex home"' in pals.service_file().decode()
+            pals.MAC = True
         keepalive = plist["KeepAlive"]
         assert isinstance(keepalive, dict) and list(keepalive) == ["SuccessfulExit"], keepalive
         assert keepalive["SuccessfulExit"] is False, keepalive

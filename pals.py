@@ -107,9 +107,9 @@ def quiet(*command):
 
 
 def service_file():
-    """What the computer runs at login. PATH is kept so `claude` is found there too."""
+    """What the computer runs at login. PATH is kept so `claude` is found there too, and CODEX_HOME so the service reads the same Codex folder."""
     command = [str(LAUNCHER), "serve"] if LAUNCHER.exists() else [sys.executable, str(Path(__file__).resolve()), "serve"]
-    env = {k: os.environ[k] for k in ("PATH", "CLAUDE_CONFIG_DIR", "PIXEL_AGENT_PALS_HOME") if os.environ.get(k)}
+    env = {k: os.environ[k] for k in ("PATH", "CLAUDE_CONFIG_DIR", "CODEX_HOME", "PIXEL_AGENT_PALS_HOME") if os.environ.get(k)}
     if MAC:
         return plistlib.dumps({"Label": LABEL, "ProgramArguments": command, "EnvironmentVariables": env, "RunAtLoad": True, "KeepAlive": {"SuccessfulExit": False},
                                "StandardOutPath": str(LOG), "StandardErrorPath": str(LOG)})
@@ -165,6 +165,11 @@ def start(wifi=None, port=None):
     sys.exit(f"The studio didn't start. {done.stderr.strip()}\nTo see why, run: pixel-agent-pals serve")
 
 
+FOUND = {(True, True): "It shows your Claude Code agents and Codex sessions.", (True, False): "It shows your Claude Code agents.",
+         (False, True): "It shows your Codex sessions.",
+         (False, False): "Neither Claude Code nor Codex was found on this computer. The studio stays empty until one of them is installed."}
+
+
 def show(chosen, demo=False):
     """Prints the link and its code, and opens the scan page when a person is watching."""
     import qr, server  # not loaded by statusline, which runs after every reply
@@ -179,8 +184,11 @@ def show(chosen, demo=False):
     print(f"\nThe studio: {link}")
     if not demo:
         print("It starts by itself when you log in. Remove it with: pixel-agent-pals uninstall")
-        if not agents.claude():
-            print("Claude Code wasn't found on this computer. The studio stays empty until it's installed.")
+        try:
+            claude = agents.present() is not None
+        except OSError:  # a folder without its command (FileNotFoundError) or one the system blocks
+            claude = False
+        print(FOUND[claude, agents.codex_installed()])
     sys.stdout.flush()
     screen = MAC or os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")
     if sys.stdout.isatty() and screen and not os.environ.get("SSH_CONNECTION"):
