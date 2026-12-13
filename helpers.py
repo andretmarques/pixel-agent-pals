@@ -38,6 +38,7 @@ def _read(path, now, lifetime):
         os.close(fd)
     if len(raw) > LIMIT:
         raise ValueError("helper store is too large")
+    now = int(time.time() if now is None else now)
     live = {}
     for line in raw.decode("ascii").splitlines(keepends=True):
         stamp, pair = _parse(line)
@@ -50,7 +51,7 @@ def _read(path, now, lifetime):
 
 def reports(data, now, lifetime):
     try:
-        return _read(data / FILE, int(now), lifetime)
+        return _read(data / FILE, now, lifetime)
     except (OSError, ValueError):
         return {}
 

@@ -103,6 +103,31 @@ def test_attach_store():
             assert_write_fails(helpers, home)
         assert path.read_bytes() == good
 
+        # A writer can wait across a clock tick while a newer report goes in first.
+        import fcntl
+        clock = [100]
+        flock = fcntl.flock
+
+        def lock_then_tick(fd, mode):
+            flock(fd, mode)
+            clock[0] = 101
+
+        path.write_text(f"101 {XP} {CC}\n")
+        with mock.patch.object(fcntl, "flock", side_effect=lock_then_tick), mock.patch.object(helpers.time, "time", side_effect=lambda: clock[0]):
+            helpers.report(home, CP, XC, None, 120)
+        assert helpers.reports(home, 101, 120) == {(XP, CC): 101, (CP, XC): 101}
+
+        # The reader validates the inode it opened against a clock sampled after that open.
+        clock[0] = 100
+
+        def open_then_tick(*args, **kwargs):
+            fd = open_path(*args, **kwargs)
+            clock[0] = 101
+            return fd
+
+        with mock.patch.object(os, "open", side_effect=open_then_tick), mock.patch.object(helpers.time, "time", side_effect=lambda: clock[0]):
+            assert helpers.reports(home, None, 120) == {(XP, CC): 101, (CP, XC): 101}
+
 
 def assert_write_fails(helpers, home):
     try:

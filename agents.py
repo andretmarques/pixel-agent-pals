@@ -624,7 +624,7 @@ def _walk_unsafe(real, codex_home):
 
 def build_snapshot():
     now = time.time()
-    reported = helpers.reports(DATA, now, ACTIVE_SECONDS)
+    reported = helpers.reports(DATA, None, ACTIVE_SECONDS)
     try:
         rows = listing()
     except _ClaudeNotFound:
