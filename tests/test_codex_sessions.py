@@ -1,0 +1,257 @@
+"""Checks that Codex sessions sit in the snapshot, the detail and the recap beside Claude's agents. Run with the others: python3 tests/test_agents.py"""
+import ast, io, json, os, re, tempfile, time
+from unittest import mock
+
+import agents, codex, demo, test_codex, test_readme
+from test_agents import LISTING, NOON, lines_of, text, transcript, use_root, within
+from test_codex import ESC, PLAIN, call, codex_home, ctx, ev, item, output, rec, ri, running, write_log
+
+
+def test_codex_sessions_sit_beside_claude():
+    now = time.time()
+    with tempfile.TemporaryDirectory() as tmp, codex_home(tmp) as home, mock.patch.object(test_codex, "BASE", int(now) - 100):
+        root = use_root(tmp)
+        transcript(root, "-x-app", "s1", [text("hi")])
+        rows = [{"sessionId": "s1", "cwd": "/x/app", "name": "Alpha", "status": "busy"}]
+        with mock.patch.object(agents, "listing", return_value=rows):
+            assert agents.detail("a") is None
+            write_log(home, "w", running(item("CommandExecution", 2)))
+            write_log(home, "a", running(call(2, "c1", ESC)))
+            write_log(home, "f", running(ev("task_complete", 5)))
+            write_log(home, "sub", running(), meta={"source": {"subagent": {"thread_spawn": {}}}})
+            write_log(home, "old", [ev("task_started", -4100), ctx(t=-4099), ev("task_complete", -4000)])
+            write_log(home, "dup-old", running(), mtime=now - 50, meta={"id": "dup"})
+            write_log(home, "dup-new", running(ev("task_complete", 5)), mtime=now - 10, meta={"id": "dup"})
+            write_log(home, "missing", [ev("task_started", 0)], meta={"cwd": None})
+            for sid, cwd in (("empty", ""), ("relative", "x/app"), ("nul", "/x/\0bad"),
+                             ("long", "/" + "a" * 5000), ("surrogate", "/x/\udc80")):
+                write_log(home, sid, [ev("task_started", 0), rec("turn_context", 1, model="gpt-6.2-sol", cwd=cwd)])
+            state = agents.snapshot()
+            rooms = {r["project"]: r["agents"] for r in state["rooms"]}
+            app = {a["id"]: a for a in rooms["app"]}
+            assert app.keys() >= {"s1", "w", "a", "f", "dup"}, app.keys()
+            ids = [a["id"] for _, a in agents.people(state)]
+            assert ids.count("dup") == 1, ids
+            assert "sub" not in ids, ids
+            assert (app["w"]["state"], app["w"]["activity"]) == ("Working", "Running a command")
+            assert (app["a"]["state"], app["a"]["activity"]) == ("Needs you", "Allow mkdir in build?")
+            for sid in ("f", "dup"):
+                assert app[sid]["state"] == "Idle" and app[sid]["done"] is True, app[sid]
+            assert [(a["id"], a["project"]) for a in state["home"]] == [("old", "app")]
+            unplaced = {a["id"] for a in rooms.get("No project", [])}
+            assert unplaced >= {"missing", "empty", "relative", "nul", "long", "surrogate"}, unplaced
+            assert agents.detail("a") == {**app["a"], "steps": [], "message": None}
+            assert agents.detail("sub") is None
+            write_log(home, "dup-resumed", [ev("task_started", 0)], mtime=now - 5,
+                      meta={"id": "dup", "cwd": "/x/other"})
+            resumed_rooms = [project for project, a in agents.people(agents.snapshot()) if a["id"] == "dup"]
+            assert resumed_rooms == ["other"], resumed_rooms
+            with mock.patch.dict(os.environ, {"CODEX_HOME": str(home / "missing")}):
+                agents.snapshot()
+                assert agents.detail("a") is None
+
+
+def test_no_codex_changes_nothing():
+    with tempfile.TemporaryDirectory() as tmp, codex_home(tmp) as home:
+        root = use_root(tmp)
+        transcript(root, "-x-app", "s1", [text("hi")])
+        rows = [{"sessionId": "s1", "cwd": "/x/app", "name": "Alpha", "status": "busy"}]
+
+        def without_now():
+            agents._labels.clear()
+            agents._known.clear()
+            state = agents.snapshot()
+            del state["now"]
+            return state
+
+        with mock.patch.object(agents, "listing", return_value=rows):
+            home.rmdir()
+            missing = without_now()
+            home.mkdir()
+            mode = home.stat().st_mode & 0o777
+            home.chmod(0)
+            try:
+                blocked = without_now()
+            finally:
+                home.chmod(mode)
+            (home / "config.toml").write_text("config")
+            (home / "auth.json").write_text("{}")
+            (home / "sessions").mkdir()
+            empty = without_now()
+            with mock.patch.object(codex, "sessions", return_value=[]):
+                claude_only = without_now()
+            assert missing == blocked == empty == claude_only
+
+        with mock.patch.object(test_codex, "BASE", int(time.time()) - 100):
+            write_log(home, "without-claude", running())
+        with mock.patch.object(agents, "listing", return_value=[]):
+            agents.snapshot()
+            assert agents.detail("without-claude") is not None
+        with mock.patch.object(agents, "HOME", root / "missing"), mock.patch.object(agents, "listing", LISTING):
+            state = agents.snapshot()
+            assert state["rooms"] == state["home"] == []
+            assert agents.detail("without-claude") is None
+
+
+def test_codex_snapshot_reads_only_its_files():
+    with tempfile.TemporaryDirectory() as tmp, codex_home(tmp) as home, mock.patch.object(test_codex, "BASE", int(time.time()) - 100):
+        root = use_root(tmp)
+        (home / "config.toml").write_text("MARKER-CONFIG")
+        (home / "auth.json").write_text('{"token":"MARKER-AUTH"}')
+        (home / "archived_sessions").mkdir()
+        arch = write_log(root / "elsewhere", "arch", running())
+        arch.rename(home / "archived_sessions" / arch.name)
+        workspace = home / "workspace"
+        git = workspace / ".git"
+        git.mkdir(parents=True)
+        (git / "config").write_text('[remote "origin"]\n    url = https://example.invalid/team/project.git\n')
+        real_root = root.resolve()
+        alias = real_root / "workspace-link"
+        alias.symlink_to(workspace, target_is_directory=True)
+        write_log(home, "ok", [ev("task_started", 0), ri("reasoning", 2, encrypted_content="MARKER-REASON"),
+                               call(3, "c", PLAIN), ri("custom_tool_call_output", 4, call_id="c", output="MARKER-OUTPUT"),
+                               item("CommandExecution", 5, aggregated_output="MARKER-OUTPUT"),
+                               item("AgentMessage", 6, text="MARKER-AGENT")],
+                  meta={"cwd": str(alias), "creator_account_id": "MARKER-ACCOUNT", "creator_user_id": "MARKER-USER"})
+        expected = [("No project", "ok")]
+        for folder in (home, home.parent):
+            (folder / ".git").mkdir()
+            (folder / ".git" / "config").write_text("MARKER-GIT")
+        (root / "outside" / ".git").mkdir(parents=True)
+        (root / "notes" / "sub").mkdir(parents=True)
+        (home / "link").symlink_to(root / "notes" / "sub", target_is_directory=True)
+        person = real_root / "person"
+        (person / ".git").mkdir(parents=True)
+        (person / ".git" / "config").write_text("MARKER-PERSON")
+        (person / "notes").mkdir()
+        (real_root / "person-link").symlink_to(person, target_is_directory=True)
+        for sid, cwd, room in (("inside", workspace / "..", "No project"),
+                               ("up-two", workspace / "../..", "Home folder"),
+                               ("up-one", home / "..", "Home folder"),
+                               ("outside", home / "../outside", "outside"),
+                               ("linked", home / "link/..", "notes"),
+                               ("person", person, "person"),
+                               ("person-notes", person / "notes", "person"),
+                               ("person-link", real_root / "person-link", "person")):
+            write_log(home, sid, [ev("task_started", 0)], meta={"cwd": str(cwd)})
+            expected.append((room, sid))
+        case_alias = home.resolve().with_name(home.name.swapcase()) / workspace.name
+        if os.path.exists(case_alias):
+            write_log(home, "case-alias", [ev("task_started", 0)], meta={"cwd": str(case_alias)})
+            expected.append(("No project", "case-alias"))
+        opened, real = [], io.open
+
+        def spy(file, *args, **kwargs):
+            if isinstance(file, (str, os.PathLike)):
+                opened.append(os.path.realpath(file))
+            return real(file, *args, **kwargs)
+
+        with mock.patch("builtins.open", spy), mock.patch("io.open", spy), mock.patch.object(agents, "listing", return_value=[]):
+            with mock.patch.dict(os.environ, {"HOME": str(real_root)}):
+                state = agents.snapshot()
+                detail = agents.detail("ok")
+        assert os.path.realpath(home.parent / ".git" / "config") not in opened, opened
+        inside = os.path.realpath(home / "sessions") + os.sep
+        index = os.path.realpath(home / "session_index.jsonl")
+        home_prefixes = (os.path.realpath(home) + os.sep, os.path.realpath(case_alias.parent) + os.sep)
+        codex_paths = [p for p in opened if p.startswith(home_prefixes)]
+        assert any(p.startswith(inside) for p in codex_paths), "the spy saw no Codex logs"
+        assert all(p.startswith(inside) or p == index for p in codex_paths), codex_paths
+        seated = [(project, a["id"]) for project, a in agents.people(state)]
+        assert sorted(seated) == sorted(expected), seated
+        assert detail is not None and detail["id"] == "ok"
+        assert "MARKER" not in json.dumps(state)
+        assert "MARKER" not in json.dumps(detail)
+
+        opened.clear()
+        with mock.patch("builtins.open", spy), mock.patch("io.open", spy), mock.patch.object(agents, "listing", return_value=[]):
+            with mock.patch.dict(os.environ, {"HOME": str(real_root / "person-link")}):
+                state = agents.snapshot()
+        assert os.path.realpath(person / ".git" / "config") not in opened, opened
+        unplaced = {a["id"] for project, a in agents.people(state) if project == "No project"}
+        assert {"person", "person-notes", "person-link"} <= unplaced, unplaced
+
+
+def test_codex_work_reaches_the_day_recap():
+    agents._counted.clear()
+    with tempfile.TemporaryDirectory() as tmp, codex_home(tmp) as home, mock.patch.object(test_codex, "BASE", int(time.time()) - 100):
+        use_root(tmp)
+        write_log(home, "recap", running())
+        with mock.patch.object(agents, "listing", return_value=[]):
+            (_, working), = agents.people(agents.snapshot())
+            a = {**working, "id": "cx", "family": "codex-sol", "since": NOON - 100}
+            idle = {**a, "state": "Idle", "since": NOON + 10, "done": True}
+            with mock.patch.object(codex, "sessions", return_value=[(a, "/x/app")]):
+                first = {**agents.snapshot(), "now": NOON}
+            agents.record(agents.HISTORY, None, first, NOON)
+            with mock.patch.object(codex, "sessions", return_value=[(idle, "/x/app")]):
+                second = {**agents.snapshot(), "now": NOON + 20}
+            agents.record(agents.HISTORY, first, second, NOON + 20)
+        assert [(x["id"], x["project"], x["family"], x["seconds"]) for x in lines_of(agents.HISTORY)] == [
+            ("cx", "app", "codex-sol", 110)]
+        recap = agents.recap(agents.HISTORY, NOON + 20, second["rooms"])
+        project = next(p for p in recap["projects"] if p["project"] == "app")
+        assert [(x["name"], x["seconds"]) for x in project["agents"]] == [(a["name"], 110)]
+
+
+def test_codex_refresh_faster_than_claude():
+    with tempfile.TemporaryDirectory() as tmp, codex_home(tmp) as home, within(60), mock.patch.object(test_codex, "BASE", int(time.time()) - 100):
+        root = use_root(tmp)
+        rows = []
+        for n in range(200):
+            body, claude = [], []
+            for turn in range(2):
+                t = turn * 10
+                body += [ev("task_started", t), ctx()]
+                claude.append({"type": "user", "message": {"role": "user", "content": "go"}})
+                for k in range(5):
+                    body += [ri("reasoning", t + k, encrypted_content="r" * 1500), call(t + k, f"c{k}", PLAIN),
+                             output(t + k, f"c{k}"), item("CommandExecution", t + k, aggregated_output="o" * 2000)]
+                    claude += [{"type": "assistant", "message": {"model": "claude-opus-5-5", "content": [{"type": "thinking", "thinking": "t" * 1500}]}},
+                               {"type": "assistant", "message": {"model": "claude-opus-5-5", "content": [{"type": "tool_use", "id": f"t{turn}{k}", "name": "Bash", "input": {"command": "ls"}}]}},
+                               {"type": "user", "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": f"t{turn}{k}", "content": "r" * 4000}]}}]
+                if n % 2 or turn == 0:
+                    body.append(ev("task_complete", t + 9))
+            write_log(home, f"s{n}", body, meta={"base_instructions": "b" * 20_000})
+            transcript(root, "-x-app", f"c{n}", claude)
+            rows.append({"sessionId": f"c{n}", "cwd": "/x/app", "status": "busy"})
+
+        best = {"codex": float("inf"), "claude": float("inf")}
+        with mock.patch.object(agents, "listing", return_value=[]):
+            for _ in range(3):
+                start = time.process_time()
+                state = agents.snapshot()
+                best["codex"] = min(best["codex"], time.process_time() - start)
+                assert len(agents.people(state)) == 200, "Codex snapshot must show 200 agents"
+        with mock.patch.object(agents, "listing", return_value=rows), mock.patch.object(codex, "sessions", return_value=[]):
+            for _ in range(3):
+                agents._digests.clear()
+                agents._followed.clear()
+                agents._names.clear()
+                start = time.process_time()
+                state = agents.snapshot()
+                best["claude"] = min(best["claude"], time.process_time() - start)
+                assert len(agents.people(state)) == 200, "Claude snapshot must show 200 agents"
+        assert best["codex"] < best["claude"], f"codex {best['codex']:.3f} s, claude {best['claude']:.3f} s"
+
+
+def test_demo_seats_codex_beside_claude():
+    pictures = ast.parse((test_readme.ROOT / "_tools/pictures.py").read_text())
+    crowd = next(ast.literal_eval(n.value) for n in pictures.body
+                 if isinstance(n, ast.Assign) and getattr(n.targets[0], "id", "") == "CROWD")
+    for cast in (demo.CAST, demo.CAST + crowd):
+        with mock.patch.object(demo, "CAST", cast), mock.patch.object(demo, "clock", return_value=demo.LOOP + 25):
+            room = next(r for r in demo.snapshot()["rooms"] if r["project"] == "recipe-box")
+            families = [a["family"].startswith("codex") for a in room["agents"]]
+            assert any(families) and not all(families), room
+
+
+def test_readme_names_codex_sessions():
+    def names_codex(readme):
+        intro = readme.split("# pixel-agent-pals\n", 1)[1].strip().split("\n\n", 1)[0]
+        cast = readme.split("## Who's who\n", 1)[1].split("![", 1)[0]
+        return all("codex session" in prose.lower() for prose in (intro, cast))
+
+    readme = test_readme.README
+    assert names_codex(readme), "Name Codex sessions in the introduction and Who's who"
+    assert not names_codex(re.sub("codex session", "codex run", readme, flags=re.I))

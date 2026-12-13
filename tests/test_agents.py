@@ -17,6 +17,7 @@ if __name__ == "__main__":  # a time zone where it is two seconds past midnight,
     # shortcut: a test that needs an older day is caught only if it starts before 00:01 (about 58 seconds into the run); a test that starts later needs a faked clock
 
 LISTING = agents.listing  # other tests replace it
+os.environ["CODEX_HOME"] = os.path.join(tempfile.gettempdir(), f"pixel-agent-pals-no-codex-{os.getpid()}")  # the real ~/.codex is never read
 
 
 def call(name, id, **inp):
