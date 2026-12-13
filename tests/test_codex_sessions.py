@@ -105,7 +105,8 @@ def test_codex_snapshot_reads_only_its_files():
         git = workspace / ".git"
         git.mkdir(parents=True)
         (git / "config").write_text('[remote "origin"]\n    url = https://example.invalid/team/project.git\n')
-        alias = root / "workspace-link"
+        real_root = root.resolve()
+        alias = real_root / "workspace-link"
         alias.symlink_to(workspace, target_is_directory=True)
         write_log(home, "ok", [ev("task_started", 0), ri("reasoning", 2, encrypted_content="MARKER-REASON"),
                                call(3, "c", PLAIN), ri("custom_tool_call_output", 4, call_id="c", output="MARKER-OUTPUT"),
@@ -119,14 +120,22 @@ def test_codex_snapshot_reads_only_its_files():
         (root / "outside" / ".git").mkdir(parents=True)
         (root / "notes" / "sub").mkdir(parents=True)
         (home / "link").symlink_to(root / "notes" / "sub", target_is_directory=True)
+        person = real_root / "person"
+        (person / ".git").mkdir(parents=True)
+        (person / ".git" / "config").write_text("MARKER-PERSON")
+        (person / "notes").mkdir()
+        (real_root / "person-link").symlink_to(person, target_is_directory=True)
         for sid, cwd, room in (("inside", workspace / "..", "No project"),
                                ("up-two", workspace / "../..", "Home folder"),
                                ("up-one", home / "..", "Home folder"),
                                ("outside", home / "../outside", "outside"),
-                               ("linked", home / "link/..", "notes")):
+                               ("linked", home / "link/..", "notes"),
+                               ("person", person, "person"),
+                               ("person-notes", person / "notes", "person"),
+                               ("person-link", real_root / "person-link", "person")):
             write_log(home, sid, [ev("task_started", 0)], meta={"cwd": str(cwd)})
             expected.append((room, sid))
-        case_alias = home.with_name(home.name.swapcase()) / workspace.name
+        case_alias = home.resolve().with_name(home.name.swapcase()) / workspace.name
         if os.path.exists(case_alias):
             write_log(home, "case-alias", [ev("task_started", 0)], meta={"cwd": str(case_alias)})
             expected.append(("No project", "case-alias"))
@@ -138,7 +147,7 @@ def test_codex_snapshot_reads_only_its_files():
             return real(file, *args, **kwargs)
 
         with mock.patch("builtins.open", spy), mock.patch("io.open", spy), mock.patch.object(agents, "listing", return_value=[]):
-            with mock.patch.dict(os.environ, {"HOME": str(root.resolve())}):
+            with mock.patch.dict(os.environ, {"HOME": str(real_root)}):
                 state = agents.snapshot()
                 detail = agents.detail("ok")
         assert os.path.realpath(home.parent / ".git" / "config") not in opened, opened
@@ -153,6 +162,14 @@ def test_codex_snapshot_reads_only_its_files():
         assert detail is not None and detail["id"] == "ok"
         assert "MARKER" not in json.dumps(state)
         assert "MARKER" not in json.dumps(detail)
+
+        opened.clear()
+        with mock.patch("builtins.open", spy), mock.patch("io.open", spy), mock.patch.object(agents, "listing", return_value=[]):
+            with mock.patch.dict(os.environ, {"HOME": str(real_root / "person-link")}):
+                state = agents.snapshot()
+        assert os.path.realpath(person / ".git" / "config") not in opened, opened
+        unplaced = {a["id"] for project, a in agents.people(state) if project == "No project"}
+        assert {"person", "person-notes", "person-link"} <= unplaced, unplaced
 
 
 def test_codex_work_reaches_the_day_recap():

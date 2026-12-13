@@ -597,11 +597,13 @@ _listed = None  # the list the last snapshot read; None before the first one
 _codex = {}  # id -> the Codex agent the last snapshot showed, for detail
 
 
-def _inside_codex_home(real, home):
+def _walk_unsafe(real, codex_home):
+    """True when places.project's walk up from the resolved folder would pass $CODEX_HOME, or the home folder under a spelling places.py does not compare as home."""
+    me = Path.home()
     path = Path(real)
     for ancestor in (path, *path.parents):
         try:
-            if os.path.samefile(ancestor, home):
+            if os.path.samefile(ancestor, codex_home) or ancestor != me and os.path.samefile(ancestor, me):
                 return True
         except (OSError, ValueError):
             continue
@@ -648,7 +650,7 @@ def snapshot():
                 with suppress(FileNotFoundError):
                     os.stat(cwd)  # Surface invalid paths while preserving labels for missing folders.
                 real = os.path.realpath(cwd)
-                if not _inside_codex_home(real, codex_home):
+                if not _walk_unsafe(real, codex_home):
                     where = project(real)
         except (OSError, ValueError):
             pass
