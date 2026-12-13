@@ -2,7 +2,7 @@
 import argparse, json, os, plistlib, shutil, socket, subprocess, sys, threading, time, webbrowser
 from pathlib import Path
 
-import agents, qr, server
+import agents
 
 DATA = agents.DATA
 LAUNCHER = DATA / "run"           # written by install.sh
@@ -92,6 +92,7 @@ def start(wifi=None, port=None):
             break
         time.sleep(0.1)
     chosen["port"] = free_port(chosen["port"])
+    import server
     server.key()
     SETTINGS.write_text(json.dumps(chosen))
     done = install_service()
@@ -105,6 +106,7 @@ def start(wifi=None, port=None):
 
 def show(chosen, demo=False):
     """Prints the link and its code, and opens the scan page when a person is watching."""
+    import qr, server  # not loaded by statusline, which runs after every reply
     place, port = server.address(chosen["wifi"]), chosen["port"]
     link = f"http://{place or 'localhost'}:{port}/{server.key()}/"
     if chosen["wifi"] and place:
@@ -125,6 +127,7 @@ def show(chosen, demo=False):
 
 
 def serve(chosen):
+    import server
     server.serve("0.0.0.0" if chosen["wifi"] else "127.0.0.1", chosen["port"])
 
 
@@ -202,7 +205,7 @@ def main():
     elif given.command == "serve":
         serve(chosen)
     elif given.command == "demo":
-        import demo
+        import demo, server
         server.source = demo
         chosen = {"wifi": chosen["wifi"] if given.wifi is None else given.wifi, "port": free_port(given.port or chosen["port"])}
         threading.Thread(target=serve, args=[chosen], daemon=True).start()
