@@ -91,8 +91,6 @@ def _shorten(said):
 def _location(m):
     if m["address"]:  # only the site: the rest can hold a key
         body = m["address"]
-        if m.re is BARE and body[:1] == "[":  # an IPv6 address after a login stays whole, as without one
-            return body
         if m.re is LOCATIONS and (login := URL_LOGIN.match(body)):
             body = body[login.end():]
         address = body.rstrip(")]}>\"'`.,;:!?*_")
@@ -100,7 +98,7 @@ def _location(m):
             address = body[:body.find("]") + 1]
         parts = re.split(r"[/?#\\]", address, maxsplit=1)
         site = re.split("[%s]" % AT, parts[0])[-1 if m.re is LOCATIONS else 0]  # BARE starts at the site; a web address ends its login at the last at-sign
-        site = re.sub(r"(?i)^www\.", "", re.match(r"\[[\da-fA-F:.]*\]|[\w.-]*", site)[0])
+        site = re.sub(r"(?i)^www\.", "", re.match(r"\[[\da-fA-F:.]*\]" + (r"(?::\d+)?" if m.re is BARE else "") + r"|[\w.-]*", site)[0])
         tail = body[len(address):]
         if len(parts) > 1:  # after a path the key can end in _ or *, or close a bracket it opened
             tail = "".join(c for c in tail if c not in "_*" and OPENS.get(c, "\n") not in address)
