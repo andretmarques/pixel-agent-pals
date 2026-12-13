@@ -280,6 +280,8 @@ def test_codex_cache_dedupe_and_home():
             f.write(json.dumps(ev("task_complete", 9)) + "\n")
         os.utime(a, (now - 30, now - 30))  # only the size changed
         assert set(reads()) == {a.name}, "a grown log is read again"
+        with mock.patch.object(agents, "CAP", 2048):
+            assert a.name in reads(), "a changed CAP reads the log again"
         assert by_id(codex.sessions(now))["a"]["state"] == "Idle", "state follows the new content"
         b.unlink()
         reads()
@@ -318,9 +320,11 @@ def test_codex_faster_than_claude():
         assert len(codex.sessions(now)) == 200 and len(logs) == 200
         best = {"codex": float("inf"), "claude": float("inf")}
         for _ in range(3):
-            start = time.process_time()
             codex._cache.clear()  # a cold read, as the Claude loop below is
-            codex.sessions(now)
+            with mock.patch.object(codex, "_parse", wraps=codex._parse) as parsed:
+                start = time.process_time()
+                codex.sessions(now)
+            assert parsed.call_count == 200, "every log was parsed, so the timing is cold"
             best["codex"] = min(best["codex"], time.process_time() - start)
             agents._digests.clear(), agents._followed.clear(), agents._names.clear()
             start = time.process_time()
