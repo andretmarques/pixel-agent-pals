@@ -673,6 +673,7 @@ def test_a_login_never_shows_in_more_address_forms():
                         ("Use Key/USRNM:SECRETPW@host.example.com now", "Use host.example.com now"),
                         ("Use [ab:dead]/x@host.example now", "Use [host.example now"),
                         ("Use [ab:dead:beef]/x@host.example now", "Use [host.example now"),
+                        ("Use [ab::cd]~dead@host.example now", "Use [host.example now"),
                         ("Use [a::b::c]/x@host.example now", "Use [host.example now"),
                         ("Use [ab:dead:::beef]/x@host.example now", "Use [host.example now"),
                         ("Use [ab:0123456789abcdef:dead]/x@host.example now", "Use [host.example now"),
