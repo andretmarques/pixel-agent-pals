@@ -1,5 +1,5 @@
 """Checks for the command, the status line and the login service. Run with the others: python3 tests/test_agents.py"""
-import contextlib, errno, http.client, io, json, os, plistlib, select, socket, socketserver, subprocess, sys, tempfile, threading, time
+import contextlib, errno, io, json, os, plistlib, select, socket, socketserver, struct, subprocess, sys, tempfile, threading, time
 from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 from unittest import mock
@@ -315,132 +315,108 @@ def test_main_shows_running_studio():
             assert pals.answers(port)
 
 
-def test_studio_answers():
-    icon = (PACKAGED_WEB / "icon.png").read_bytes()
-    status = b"HTTP/1.0 200 OK\r\n"
-    length = f"Content-Length: {len(icon)}\r\n".encode()
-    headers = status + length + b"\r\n"
+@contextlib.contextmanager
+def icon_peer(respond):
     requests = []
-    connections = []
-    timers = []
-    real_connect = http.client.HTTPConnection
-    real_timer = threading.Timer
-
-    def connection(*args, **kwargs):
-        client = real_connect(*args, **kwargs)
-        client.close = mock.Mock(wraps=client.close)
-        connections.append(client)
-        return client
-
-    def timer(delay, callback):
-        fired = threading.Event()
-
-        def expire():
-            callback()
-            fired.set()
-
-        worker = real_timer(delay, expire)
-        timers.append((worker, fired))
-        return worker
-
-    def assert_closed(port):
-        connect.assert_called_with("127.0.0.1", port, timeout=1)
-        assert connections[-1].sock is None
-        connections[-1].close.assert_called()
-        assert not timers[-1][0].is_alive()
-
-    reply = b""
 
     class Peer(socketserver.StreamRequestHandler):
+        timeout = 2
+
         def handle(self):
-            request = self.rfile.readline()
-            if not request:
-                return
-            while (line := self.rfile.readline()) not in (b"\r\n", b""):
-                request += line
-            requests.append(request)
+            request = b""
             try:
-                self.wfile.write(reply)
-            except OSError:
-                pass  # the client may close before reading the body
+                while (line := self.rfile.readline()) not in (b"\r\n", b""):
+                    request += line
+            except socket.timeout:
+                return
+            if line == b"\r\n":
+                requests.append(request + line)
+                respond(self.connection)
 
+    with mock.patch.object(server, "WEB", PACKAGED_WEB), \
+            running(socketserver.TCPServer(("127.0.0.1", 0), Peer)) as port:
+        yield port, requests
+
+
+ICON = (PACKAGED_WEB / "icon.png").read_bytes()
+ICON_STATUS = b"HTTP/1.0 200 OK\r\n"
+ICON_LENGTH = f"Content-Length: {len(ICON)}\r\n".encode()
+ICON_HEADERS = ICON_STATUS + ICON_LENGTH + b"\r\n"
+
+
+def test_studio_answers_sends_only_a_keyless_loopback_get():
     proxies = dict.fromkeys(("http_proxy", "HTTP_PROXY", "ALL_PROXY", "all_proxy"), "http://127.0.0.1:1")
-    with mock.patch.dict(os.environ, proxies), mock.patch.object(server, "WEB", PACKAGED_WEB), \
-            mock.patch.object(http.client, "HTTPConnection", side_effect=connection) as connect, \
-            mock.patch.object(threading, "Timer", side_effect=timer):
-        with running(socketserver.TCPServer(("127.0.0.1", 0), Peer)) as port:
-            for reply, expected in (
-                (headers + icon, True),
-                (b"HTTP/1.0 302 Found\r\nLocation: /icon.png\r\n" + length + b"\r\n" + icon, False),
-                (status + b"Content-Length: 1\r\n\r\n" + icon, False),
-                (headers, False),
-                (b"", False),
-                (b"nonsense\r\n", False),
-                (status + length + b"Malformed header\r\n\r\n" + icon, False),
-                (status + length + b"Content-Length: 1\r\n\r\n" + icon, False),
-                (status + b"Content-Length: +" + str(len(icon)).encode() + b"\r\n\r\n" + icon, False),
-                (status + length + b"Transfer-Encoding: bogus\r\n\r\n" + icon, False),
-            ):
-                assert pals.studio_answers(port) is expected, reply[:100]
-                assert_closed(port)
-            assert len(requests) == 10
-            for request in requests:
-                assert request == (f"GET /icon.png HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n"
-                                   "Accept-Encoding: identity\r\n").encode(), request
+    for version in (b"HTTP/1.0", b"HTTP/1.1"):
+        closed = []
 
-        for error in (ConnectionResetError, socket.timeout):
-            with running(socketserver.TCPServer(("127.0.0.1", 0), Peer)) as port, \
-                    mock.patch.object(real_connect, "getresponse", side_effect=error):
-                assert not pals.studio_answers(port)
-                assert_closed(port)
+        def respond(peer):
+            peer.sendall(version + b" 200 OK\r\n" + ICON_LENGTH + b"\r\n" + ICON)
+            closed.append(peer.recv(1) == b"")
 
-        for chunks in (
-            [status] + [b"X-Test: value\r\n"] * 8 + [length + b"\r\n" + icon],
-            [headers] + [icon[i:i + 384] for i in range(0, len(icon), 384)],
-        ):
-            finished = threading.Event()
-            peer_closed = threading.Event()
-            stop_sender = threading.Event()
-            real_monotonic = time.monotonic
-            offset = 0
-            open_connection = real_connect.connect
+        with mock.patch.dict(os.environ, proxies), icon_peer(respond) as (port, requests):
+            assert pals.studio_answers(port)
+        assert requests == [b"GET /icon.png HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n"], requests
+        assert closed == [True], closed
 
-            def slow_connect(client):
-                nonlocal offset
-                open_connection(client)
-                offset = 0.25
 
-            class Trickle(Peer):
-                def handle(self):
-                    while (line := self.rfile.readline()) not in (b"\r\n", b""):
-                        pass
-                    try:
-                        for index, chunk in enumerate(chunks):
-                            self.wfile.write(chunk)
-                            if index == len(chunks) - 1:
-                                finished.set()
-                                return
-                            readable, _, _ = select.select([self.connection], [], [], 0.3)
-                            if readable and not self.connection.recv(1):
-                                peer_closed.set()
-                                return
-                            if stop_sender.is_set():
-                                return
-                    except OSError:
-                        return
+def test_studio_answers_rejects_malformed_status():
+    accepted = []
+    for status in (b"HTTP/1.0 +200 OK", b"HTTP/1.0 0200 OK", b"HTTP/1.xyz 200 OK"):
+        reply = status + b"\r\n" + ICON_LENGTH + b"\r\n" + ICON
+        with icon_peer(lambda peer: peer.sendall(reply)) as (port, _):
+            if pals.studio_answers(port):
+                accepted.append(status)
+    assert not accepted, accepted
 
-            with running(socketserver.TCPServer(("127.0.0.1", 0), Trickle)) as port, \
-                    mock.patch.object(real_connect, "connect", slow_connect), \
-                    mock.patch.object(pals.time, "monotonic", side_effect=lambda: real_monotonic() + offset):
-                try:
-                    assert not pals.studio_answers(port)
-                    assert_closed(port)
-                    worker, fired = timers[-1]
-                    assert 0 < worker.interval <= 0.75, worker.interval
-                    assert fired.is_set()
-                    assert peer_closed.wait(1) and not finished.is_set()
-                finally:
-                    stop_sender.set()
+
+def test_studio_answers_rejects_bad_replies():
+    for reply in (
+        b"HTTP/1.0 302 Found\r\nLocation: /icon.png\r\n" + ICON_LENGTH + b"\r\n" + ICON,
+        ICON_STATUS + b"Content-Length: 1\r\n\r\n" + ICON,
+        ICON_HEADERS,
+        b"",
+        b"nonsense\r\n",
+        ICON_STATUS + ICON_LENGTH + b"Malformed header\r\n\r\n" + ICON,
+        ICON_STATUS + ICON_LENGTH + b"Content-Length: 1\r\n\r\n" + ICON,
+        ICON_STATUS + b"Content-Length: +" + str(len(ICON)).encode() + b"\r\n\r\n" + ICON,
+        ICON_STATUS + ICON_LENGTH + b"Transfer-Encoding: bogus\r\n\r\n" + ICON,
+    ):
+        with icon_peer(lambda peer: peer.sendall(reply)) as (port, requests):
+            assert not pals.studio_answers(port), reply[:100]
+        assert len(requests) == 1, requests
+
+
+def test_studio_answers_rejects_a_reset():
+    def reset(peer):
+        peer.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
+
+    with icon_peer(reset) as (port, _):
+        assert not pals.studio_answers(port)
+
+
+def test_studio_answers_deadline():
+    for chunks in (
+        [ICON_HEADERS, ICON],
+        [ICON_STATUS] + [b"X-Test: value\r\n"] * 8 + [ICON_LENGTH + b"\r\n" + ICON],
+        [ICON_HEADERS] + [ICON[i:i + 384] for i in range(0, len(ICON), 384)],
+    ):
+        closed = []
+        interval = 2 if len(chunks) == 2 else 0.3
+
+        def trickle(peer):
+            for chunk in chunks:
+                peer.sendall(chunk)
+                readable, _, _ = select.select([peer], [], [], interval)
+                if readable:
+                    closed.append(peer.recv(1) == b"")
+                    return
+
+        with icon_peer(trickle) as (port, _):
+            started = time.monotonic()
+            assert not pals.studio_answers(port)
+            elapsed = time.monotonic() - started
+            assert elapsed < 1.5, elapsed
+        assert closed == [True], closed
 
 
 def test_main_start_options():
@@ -461,9 +437,9 @@ def test_main_start_options():
                     probe.assert_not_called()
                     service.touch()
             with mock.patch.object(server, "WEB", PACKAGED_WEB), mock.patch.object(sys, "argv", ["pals"]), \
-                    mock.patch.object(http.client.HTTPConnection, "connect", side_effect=ConnectionRefusedError) as connect:
+                    mock.patch.object(socket.socket, "connect", side_effect=ConnectionRefusedError) as connect:
                 pals.main()
-            connect.assert_called_once_with()
+            connect.assert_called_once_with(("127.0.0.1", pals.settings()["port"]))
             start.assert_called_once_with(None, None)
             show.assert_not_called()
 
