@@ -110,16 +110,96 @@ def test_poller_keeps_last_good_rooms_on_error():
 
 
 def test_history_failure_keeps_the_page():
-    real, kept = (agents.snapshot, agents.record), dict(board.shared)
+    real, kept = (agents.build_snapshot, agents.record), dict(board.shared)
     def full(*a):
         raise OSError("disk full")
-    agents.snapshot, agents.record = (lambda: {"now": 1, "rooms": [], "today": None}), full
+    agents.build_snapshot, agents.record = (lambda: ({"now": 1, "rooms": [], "today": None}, ([], {}))), full
     try:
         board.refresh()
         assert "error" not in board.shared["state"] and board.shared["previous"]["now"] == 1
     finally:
-        agents.snapshot, agents.record = real
+        agents.build_snapshot, agents.record = real
         board.shared.clear(); board.shared.update(kept)
+
+
+def test_codex_refresh_publication():
+    from test_codex import codex_home, ev, running, spawned, write_log
+
+    now = int(time.time())
+    with tempfile.TemporaryDirectory() as tmp, codex_home(tmp) as home, \
+            mock.patch.object(board, "shared", {"state": {}, "previous": None}):
+        root = use_root(tmp)
+        alpha = {"sessionId": "claude", "cwd": "/x/app", "name": "Alpha", "status": "busy"}
+        transcript(root, "-x-app", "claude", [text("Claude A.")])
+        listing = mock.Mock(return_value=[alpha])
+        agents.listing = listing
+        path = write_log(home, "root", running(ev("task_complete", 5, last_agent_message="First reply.")), now)
+        helper = write_log(home, "helper", running(), now, spawned("root", "First helper"))
+        board.refresh()
+        good, old = board.shared["state"], agents.detail("root")
+        assert old["message"] == "First reply." and old["subagents"][0]["name"] == "First helper"
+
+        write_log(home, "root", running(ev("task_complete", 5, last_agent_message="Second reply.")), now + 1)
+        write_log(home, "helper", running(), now + 1, spawned("root", "Second helper"))
+        new = write_log(home, "new", running(), now)
+        listing.return_value = []
+        arrived, release = threading.Event(), threading.Event()
+
+        def fail_recap(*args):
+            arrived.set()
+            assert release.wait(5)
+            raise RuntimeError("recap failed")
+
+        with mock.patch.object(agents, "recap", side_effect=fail_recap), \
+                mock.patch.object(agents, "record", wraps=agents.record) as record:
+            worker = threading.Thread(target=board.refresh)
+            worker.start()
+            try:
+                assert arrived.wait(5), "refresh did not reach recap"
+                assert board.shared["state"] == good
+                assert agents.detail("root") == old and agents.detail("new") is None
+                assert agents.detail("claude")["name"] == "Alpha"
+            finally:
+                release.set()
+                worker.join(5)
+                assert not worker.is_alive()
+            assert board.shared["state"] == {**good, "error": board.UNREADABLE}
+            assert agents.detail("root") == old and agents.detail("new") is None
+            record.assert_called_once()
+            candidate = record.call_args.args[2]
+            assert board.shared["previous"] is candidate
+
+        with mock.patch.object(agents, "with_leads", side_effect=RuntimeError("snapshot failed")):
+            try:
+                agents.snapshot()
+            except RuntimeError as error:
+                assert str(error) == "snapshot failed"
+            else:
+                assert False, "snapshot succeeded after a late failure"
+            assert agents.detail("root") == old and agents.detail("new") is None
+
+        with mock.patch.object(agents, "record", wraps=agents.record) as record:
+            board.refresh()
+            assert record.call_args.args[1] is candidate
+        assert "error" not in board.shared["state"]
+        fresh = agents.detail("root")
+        assert fresh["message"] == "Second reply." and fresh["subagents"][0]["name"] == "Second helper"
+        assert agents.detail("new") is not None and agents.detail("claude") is None
+
+        new.unlink()
+        listing.return_value = [{**alpha, "sessionId": "root"}]
+        transcript(root, "-x-app", "root", [text("Claude wins.")])
+        board.refresh()
+        assert agents.detail("new") is None
+        assert agents.detail("root")["message"] == "Claude wins."
+        assert [a["id"] for _, a in agents.people(board.shared["state"])] == ["root"]
+
+        path.unlink()
+        helper.unlink()
+        listing.return_value = []
+        board.refresh()
+        assert not board.shared["state"]["rooms"] and not board.shared["state"]["home"]
+        assert agents.detail("root") is None
 
 
 def test_key_file_is_private_and_stable():
@@ -165,15 +245,15 @@ def test_http_content_types_and_missing_files():
 
 
 def test_missing_claude_says_so():
-    real, kept = agents.snapshot, dict(board.shared)
+    real, kept = agents.build_snapshot, dict(board.shared)
     def missing():
         raise FileNotFoundError("claude")
-    agents.snapshot = missing
+    agents.build_snapshot = missing
     try:
         board.refresh()
         assert board.shared["state"]["error"] == board.NOT_FOUND
     finally:
-        agents.snapshot = real
+        agents.build_snapshot = real
         board.shared.clear(); board.shared.update(kept)
 
 

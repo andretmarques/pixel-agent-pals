@@ -50,9 +50,12 @@ def _agent(index, now):
     began, state, activity = [step for step in story if step[0] <= into][-1]
     state, _, mark = state.rpartition(" ") if state.endswith((" done", " trouble")) else (state, "", "")
     working, home = state == "Working", state == "Home"
-    helpers = HELPERS if index == 0 and into < 70 else []
+    helpers = [("Pip", "codex-luna", "low")] if index == 6 else []
+    if index == 0 and into < 70:
+        helpers = HELPERS
+    context = None if CAST[index] in ROBOTS else CONTEXT[index] if index < len(CONTEXT) else 0.25
     return {"id": f"demo-{index}", "name": name, "family": family, "model": MODELS[family], "effort": effort, "state": "Idle" if home else state, "activity": activity,
-            "done": mark == "done", "context": CONTEXT[index] if index < len(CONTEXT) else 0.25, "trouble": mark == "trouble", "pulls": PULLS.get(index, []),
+            "done": mark == "done", "context": context, "trouble": mark == "trouble", "pulls": PULLS.get(index, []),
             "progress": [min(total, done + (working and into >= 30)), total], "since": now - minutes * 60 - (into - began if home else 0) if working or home else now - into + began - 60,
             "link": None if CAST[index] in ROBOTS else "https://claude.ai/code",
             "subagents": [{"id": f"h{i}", "name": n, "family": f, "model": MODELS[f], "effort": e, "state": "Working"} for i, (n, f, e) in enumerate(helpers)],
@@ -91,6 +94,8 @@ def detail(agent_id):
     for i, (_, _, _, _, _, _, _, story, *_) in enumerate(CAST):
         if agent_id == f"demo-{i}":
             agent = _agent(i, now)
+            if CAST[i] in ROBOTS:
+                return {**agent, "steps": [], "message": "The river route avoids the steepest hill." if i == 6 else None}
             steps = [agent["activity"] or "Commit the change"] + [text for _, state, text in story[::-1] if state == "Working" and text != agent["activity"]]
             return {**agent, "steps": steps + ["Run the tests", "Reading README.md", "Look at how the project is set up"],
                     "message": "The layout works at all three widths now. One thing is left to decide before I finish: on a phone the crater photo pushes the sign-up button below the first screen."

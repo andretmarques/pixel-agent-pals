@@ -419,7 +419,8 @@ function labels() {
       }
       a.subagents.slice(0, z.places[i]).forEach((h, n) => {
         const spot = helperSpot(z, i, n), gap = z.big ? 17 : 9;
-        const card = put(el('div', 'helper', el('b', '', h.name), el('span', 'line', h.model.split(' ')[0], effortMark(h.effort))), z, spot.x + gap, spot.y - (z.big ? 18 : 13));
+        const label = art.isRobot(h.family) ? familyLabel(h.family) : h.model.split(' ')[0];
+        const card = put(el('div', 'helper', el('b', '', h.name), el('span', 'line', label, effortMark(h.effort))), z, spot.x + gap, spot.y - (z.big ? 18 : 13));
         card.style.maxWidth = `${(edge + z.deskW - spot.x - gap) * s}px`;
         card.dataset.for = `${a.id}/${h.id}`;
         item.append(card);
@@ -750,10 +751,11 @@ function fillPanel(a, note) {
   const project = projectOf(a.id), parts = [el('div', 'who', face, el('div', '', heading(a.name), project ? el('p', '', project) : ''))];
   if (note) parts.push(el('p', 'asking', note));
   if (a.state) {
+    const said = a.message?.replace(/\*\*|`|^#+ /gm, '').trim();
     parts.push(el('div', `facts ${stateClass(a)}`, stateLine(a), el('span', '', a.model), effortMark(a.effort), stepsMark(a.progress),
       a.context != null ? el('span', '', `Context ${percent(a.context)} full`) : ''));
     if (a.state === 'Needs you') parts.push(el('p', 'asking', a.activity));
-    if (a.done) parts.push(el('p', 'note', 'It finished its turn. Its last message is below.'));
+    if (a.done) parts.push(el('p', 'note', said ? 'It finished its turn. Its last message is below.' : 'It finished its turn.'));
     if (a.trouble) parts.push(el('p', 'asking', 'The last test or build it ran failed.'));
     if (a.link) {
       const open = el('a', 'open', 'Open in Claude');
@@ -768,8 +770,7 @@ function fillPanel(a, note) {
       return el('li', '', to);
     }))));
     if (a.subagents?.length) parts.push(el('section', '', el('h3', '', 'Helpers'), el('ul', '', ...a.subagents.map((h) => el('li', '', el('div', '', h.name), el('span', 'line', h.model, effortMark(h.effort)))))));
-    if (a.message) {
-      const said = a.message.replace(/\*\*|`|^#+ /gm, '');
+    if (said) {
       parts.push(el('section', '', el('h3', '', 'Last message'), el('p', 'said', a.message.length >= 600 ? `${said}…` : said)));
     }
     if (a.steps?.length) parts.push(el('section', '', el('h3', '', 'Recent steps'), el('ol', '', ...a.steps.map((step) => el('li', '', step)))));

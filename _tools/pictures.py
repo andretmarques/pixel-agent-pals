@@ -128,7 +128,8 @@ def main():
             save(team, "team")
             demo.CAST = few
             at(25)
-            page.click(".call")
+            page.click('.plate[data-open="demo-6"]')
+            page.wait_for_selector(".said")
             page.wait_for_timeout(500)
             save(page, "details")
             page = studio(browser, 1180, 820, 50)  # two have gone home; the sign at the front desk opens the list

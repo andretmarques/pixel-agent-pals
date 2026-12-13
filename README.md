@@ -30,7 +30,7 @@ An agent with a question stops working until you notice. Here it walks to the fr
 
 ### Keep track of several projects at once
 
-Every desk shows the agent's name, model, effort, status, time on the task and how far through its task list it is. On a narrow desk, the time and the word beside the effort bars give way when there's no room, and with large text the step count can too. Tap the agent to see all of it. The speech bubble says what it's doing right now. On a crowded screen it takes one line and disappears when there's no room above the mascot. Tap a Claude Code agent to see its recent steps. A Codex session’s panel shows no steps or last message yet. Six projects with twelve agents fit on one screen the size of an iPad, whichever way you hold it. When the rooms run short of space, the desks get narrower and the walls lower, so the rooms never scroll and the front desk stays at the bottom. An agent sits in the room of the project its last tool calls touched, which may not be the folder it started in. A Codex session sits with the Claude Code agents in the room for the working folder in its newest log. An agent keeps the name you gave it. Without one it gets the title Claude Code wrote for the session, or its first request until a title arrives. A Codex session shows the name Codex gave its thread, or its first request. Links in those show only the site's name. When two projects share a folder name, the second one to appear shows the folder above it too. Clones of the same repository, such as a temporary one, share a room. Each room picks its wall color, curtains, posters and shelf from the project's name, so you can tell rooms apart at a glance.
+Every desk shows the agent's name, model, effort, status, time on the task and how far through its task list it is. On a narrow desk, the time and the word beside the effort bars give way when there's no room, and with large text the step count can too. Tap the agent to see all of it. The speech bubble says what it's doing right now. On a crowded screen it takes one line and disappears when there's no room above the mascot. Tap an agent for its last message and helpers. Tap a Claude Code agent for recent steps. Six projects with twelve agents fit on one screen the size of an iPad, whichever way you hold it. When the rooms run short of space, the desks get narrower and the walls lower, so the rooms never scroll and the front desk stays at the bottom. An agent sits in the room of the project its last tool calls touched, which may not be the folder it started in. A Codex session sits with the Claude Code agents in the room for the working folder in its newest log. An agent keeps the name you gave it. Without one it gets the title Claude Code wrote for the session, or its first request until a title arrives. A Codex session shows the name Codex gave its thread, or its first request. Links in those show only the site's name. When two projects share a folder name, the second one to appear shows the folder above it too. Clones of the same repository, such as a temporary one, share a room. Each room picks its wall color, curtains, posters and shelf from the project's name, so you can tell rooms apart at a glance.
 
 The desks tell you how it's going without reading a word:
 
@@ -61,9 +61,9 @@ It prints the limits at the bottom of Claude Code. If you already have a status 
 
 ### See what an agent has been up to
 
-Tap a Claude Code agent for its question, last message and recent steps. A Codex session’s panel shows no steps or last message yet. With Remote Control on, the Open in Claude button takes you to that session so you can reply.
+Tap an agent for its question, helpers and last message when available. For Codex, the last message is the latest usable assistant update or completed reply in its log, cleaned and limited to 600 characters. Recent steps, context usage and pull request links come from Claude Code. With Remote Control on, the Open in Claude button takes you to that session so you can reply.
 
-![The details panel open beside the studio](docs/details.png)
+![A Codex session's panel with its Luna helper Pip and its last message](docs/details.png)
 
 ### Let finished agents go home
 
@@ -89,7 +89,7 @@ On a TV across the room, add `?tv` to the end of the link. When an agent asks a 
 
 For Claude Code, the hat tells you the model. Fable wears a wizard hat, Opus a crown, Sonnet a beret and Haiku a sprout. The bars next to the model show the effort level. Subagents show up as small helpers in front of the desk they work for. A project coordinator is violet and wears a headset because your computer can't see which model a coordinator uses. It has no desk. It stands at the end of its threads' first row with its project's name on a tag at its feet.
 
-Codex sessions are robots. Astra carries a star, Sol a sun, Terra a mountain and Luna a crescent moon. Other Codex models use a plain robot. An unknown model is grey and has no hat.
+Codex sessions are robots. Helpers with a recorded parent appear at that agent’s desk while their logs are at most 120 seconds old. A helper can belong to the desk through another helper. A standalone session keeps its own desk even when it works in the same folder. An active helper keeps an idle agent at its desk. Astra carries a star, Sol a sun, Terra a mountain and Luna a crescent moon. Other Codex models use a plain robot. An unknown model is grey and has no hat.
 
 ![Top row shows Claude Code looks. Fable wears a wizard hat, Opus a crown, Sonnet a beret and Haiku a sprout. Unknown is grey with no hat. The violet coordinator wears a headset and has no desk. Bottom row shows Codex robots. Astra has a star, Sol a sun, Terra a mountain and Luna a crescent moon. The plain robot has a square antenna tip.](docs/cast.png)
 
@@ -123,7 +123,7 @@ Your link contains a random key. Anyone on your network who has the link can rea
 ## Good to know
 
 - Claude Code and Codex don't document the files the studio reads. An update to either can break a label until the studio catches up. The studio was built against Claude Code 2.1.
-- Codex sessions show up with or without Claude Code. The token count, the plan's limits, helpers, coordinators and the Open in Claude button come from Claude Code, so a studio with only Codex leaves them out. Codex sub-threads stay out of the studio.
+- Codex sessions show up with or without Claude Code. Token counts, plan limits, coordinators and the Open in Claude button come from Claude Code.
 - Codex writes no record when it closes. A session closed mid-turn can show as working for up to 30 minutes. A finished session stays on the gone-home list for a day.
 - Some permission prompts don't show as "Needs you", because Claude Code still reports the agent as busy.
 - Browsers only allow sound after you tap the page once. An iPad or iPhone needs another tap after it locks.
@@ -137,7 +137,7 @@ Your link contains a random key. Anyone on your network who has the link can rea
 
 ### If the studio can't find Claude Code
 
-If `~/.claude` exists but the studio can't find the `claude` command, it says "Can't find Claude Code on this computer." The rooms from the last successful refresh stay on screen until the next successful refresh. When Codex is installed, the studio shows your Codex sessions instead, with no message.
+If `~/.claude` exists but the studio can't find the `claude` command, it says "Can't find Claude Code on this computer." The rooms from the last successful refresh stay on screen until the next successful refresh. When Codex is installed, the studio shows your Codex sessions without that error.
 
 ### If it says your computer is blocking access
 

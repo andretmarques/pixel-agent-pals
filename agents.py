@@ -593,8 +593,7 @@ def plan(now):
     return out or None
 
 
-_listed = None  # the list the last snapshot read; None before the first one
-_codex = {}  # id -> the Codex agent the last snapshot showed, for detail
+_lookup = None  # Claude listing and accepted Codex rows from the last published snapshot.
 
 
 def _walk_unsafe(real, codex_home):
@@ -610,7 +609,7 @@ def _walk_unsafe(real, codex_home):
     return False
 
 
-def snapshot():
+def build_snapshot():
     now = time.time()
     try:
         rows = listing()
@@ -619,13 +618,11 @@ def snapshot():
             raise
         rows = None  # Claude Code's folder without its command: show Codex alone
     here = rows is not None
-    global _listed, _codex
     sessions = session_info() if here else {}
     rooms, home = {}, []
     leads = recent_leads(now) if here else {}  # an empty listing still calls it: it prunes _places
     if not here:
         rows = []
-    _listed = rows  # a detail request reads this, so it starts no command of its own
     listed = [(agent, transcript(agent["sessionId"])) for agent in rows]  # one search of the projects folder serves both
     gone = replaced([log for _, log in listed])
     for agent, log in listed:
@@ -645,10 +642,10 @@ def snapshot():
     shown = {a["id"] for people in rooms.values() for a in people} | {a["id"] for a in home}
     found = {}
     codex_home = codex_folder()
-    for a, cwd in codex.sessions(now):
-        if a["id"] in shown:
-            continue  # shortcut: resumed sessions can have two logs, newest first; remove once the reader deduplicates
-        shown.add(a["id"])
+    for sid, row in codex.read(now, studio=True).items():
+        a, cwd, *_ = row
+        if sid in shown:
+            continue  # Claude takes precedence when both readers report the same id.
         where = UNPLACED[0]
         try:
             if cwd and os.path.isabs(cwd):
@@ -660,12 +657,11 @@ def snapshot():
                     where = project(real)
         except (OSError, ValueError):
             pass
-        if a["state"] == "Idle" and now - a["since"] > HOME_SECONDS:
+        if a["state"] == "Idle" and not a["subagents"] and now - a["since"] > HOME_SECONDS:
             home.append({**a, "project": where})
         else:
             rooms.setdefault(where, []).append(a)
-        found[a["id"]] = a
-    _codex = found
+        found[sid] = row
     for sid in [k for k, v in _rooms.items() if v[1] < now - KEEP_SECONDS]:  # not on one missed listing: the agent may be back
         del _rooms[sid]
     if here:
@@ -676,23 +672,38 @@ def snapshot():
             if now - changed > KEEP_SECONDS and (not changed or f.offset < READ):
                 _followed.pop(log, None)
     with_leads(rooms)
-    return {"now": now, "today": None, "tokens": None if here else tokens(now, here=False), "plan": plan(now) if here else None, "home": sorted(home, key=lambda a: a["name"].lower()),
-            "rooms": [{"project": name, "agents": rows} for name, rows in sorted(rooms.items(), key=lambda r: r[0].lower())]}
+    state = {"now": now, "today": None, "tokens": None if here else tokens(now, here=False), "plan": plan(now) if here else None,
+             "home": sorted(home, key=lambda a: a["name"].lower()),
+             "rooms": [{"project": name, "agents": people} for name, people in sorted(rooms.items(), key=lambda r: r[0].lower())]}
+    return state, (rows, found)
+
+
+def publish(lookup):
+    global _lookup
+    _lookup = lookup
+
+
+def snapshot():
+    state, lookup = build_snapshot()
+    publish(lookup)
+    return state
 
 
 def detail(session_id):
     """The panel for one listed agent. The id is only matched, never turned into a path."""
     now = time.time()
-    rows = _listed
-    if rows is None:
+    lookup = _lookup
+    if lookup is None:
         try:
             rows = listing()
         except (_ClaudeNotFound, _ProjectsBlocked):
             return None
+        found = {}
+    else:
+        rows, found = lookup
     agent = next((a for a in (rows or []) if a.get("sessionId") == session_id), None)
     if agent is None:
-        hit = _codex.get(session_id)
-        return {**hit, "steps": [], "message": None} if hit is not None else None
+        return codex.detail(session_id, found)
     log = transcript(session_id)
     seen = _cached(log)  # once: each read of a long log moves on in it
     steps, message = [], None

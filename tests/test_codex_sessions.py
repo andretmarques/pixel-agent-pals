@@ -53,6 +53,70 @@ def test_codex_sessions_sit_beside_claude():
                 assert agents.detail("a") is None
 
 
+def test_studio_codex_helpers():
+    now = int(time.time())
+    with tempfile.TemporaryDirectory() as tmp, codex_home(tmp) as home, mock.patch.object(test_codex, "BASE", now):
+        root = use_root(tmp)
+        transcript(root, "-x-app", "claude", [text("Claude reply.")])
+        claude = {"sessionId": "claude", "cwd": "/x/app", "name": "Alpha", "status": "busy"}
+        write_log(home, "root", running(ev("task_complete", -agents.HOME_SECONDS - 1)), now)
+        write_log(home, "worker", running(test_codex.asked("Helper 1")), now)
+        for i, parent in enumerate(("root", "helper-0", "root")):
+            write_log(home, f"helper-{i}", [ctx("gpt-6-luna", "low")], now - 120,
+                      test_codex.spawned(parent, f"Helper {i + 1}"))
+        write_log(home, "orphan", running(), now, test_codex.spawned("absent", "Orphan"))
+        for listing, ids in ((None, ["root", "worker"]), ([claude], ["claude", "root", "worker"])):
+            with mock.patch.object(agents, "listing", return_value=listing), mock.patch.object(agents.time, "time", return_value=now):
+                state = agents.snapshot()
+                detail = agents.detail("root")
+                assert [h["name"] for h in detail["subagents"]] == ["Helper 1", "Helper 2", "Helper 3"]
+                desks = [a for _, a in agents.people(state)]
+                assert sorted(a["id"] for a in desks) == ids
+                assert next(a for a in desks if a["id"] == "root")["subagents"] == detail["subagents"]
+                assert agents.detail("worker")["subagents"] == []
+                assert agents.detail("helper-0") is None
+        with mock.patch.object(agents, "listing", return_value=None), mock.patch.object(agents.time, "time", return_value=now + 1):
+            state = agents.snapshot()
+            assert [a["id"] for a in state["home"]] == ["root"]
+            assert agents.detail("root")["subagents"] == []
+
+
+def test_studio_codex_fields():
+    now = int(time.time())
+    with tempfile.TemporaryDirectory() as tmp, codex_home(tmp) as home, mock.patch.object(test_codex, "BASE", now - 10):
+        use_root(tmp)
+        hidden = [{"type": "output_text", "text": "MARKER-MESSAGE"}]
+        path = write_log(home, "root", running(
+            ri("message", 2, role="assistant", content=[{"type": "output_text", "text": "Visible reply."}]),
+            ri("reasoning", 3, content=hidden), ri("custom_tool_call_output", 4, output="MARKER-OUTPUT"),
+            item("CommandExecution", 5, command="gh pr create /srv/MARKER-DIR/project",
+                 aggregated_output="https://github.com/orchard/bench/pull/42"),
+            ev("token_count", 6, info={"last_token_usage": {"total_tokens": 25}, "model_context_window": 100}),
+            ri("message", 7, role="developer", content=hidden), ri("message", 8, role="user", content=hidden),
+            ri("message", 9, role="assistant", phase="private", content=hidden),
+            ev("message", 10, role="assistant", content=hidden),
+            ri("message", 11, role="assistant", content=[{"type": "input_text", "text": "MARKER-INPUT"}, []]),
+            ri("message", 12, role="assistant", content=hidden[0]),
+        ), now)
+        with mock.patch.object(agents, "listing", return_value=None), mock.patch.object(codex, "read", wraps=codex.read) as read, \
+                mock.patch.object(codex, "_projects", wraps=codex._projects) as projects, mock.patch.object(agents.time, "time", return_value=now):
+            state = agents.snapshot()
+            path.unlink()
+            detail = agents.detail("root")
+            assert detail["message"] == "Visible reply."
+            assert detail == agents.detail("root")
+            assert (detail["steps"], detail["context"], detail["pulls"]) == ([], None, [])
+            assert "MARKER" not in json.dumps([state, detail])
+            assert "Visible reply." not in json.dumps(state)
+            read.assert_called_once_with(now, studio=True)
+            projects.assert_not_called()
+        agents.record(agents.HISTORY, None, state, now)
+        agents.record(agents.HISTORY, state, {"rooms": [], "home": []}, now + 10)
+        history = agents.HISTORY.read_text()
+        assert history.splitlines()
+        assert "Visible reply." not in history and "MARKER" not in history
+
+
 def test_no_codex_changes_nothing():
     with tempfile.TemporaryDirectory() as tmp, codex_home(tmp) as home:
         root = use_root(tmp)
@@ -80,7 +144,7 @@ def test_no_codex_changes_nothing():
             (home / "auth.json").write_text("{}")
             (home / "sessions").mkdir()
             empty = without_now()
-            with mock.patch.object(codex, "sessions", return_value=[]):
+            with mock.patch.object(codex, "read", return_value={}):
                 claude_only = without_now()
             assert missing == blocked == empty == claude_only
 
@@ -179,10 +243,10 @@ def test_codex_work_reaches_the_day_recap():
             (_, working), = agents.people(agents.snapshot())
             a = {**working, "id": "cx", "family": "codex-sol", "since": NOON - 100}
             idle = {**a, "state": "Idle", "since": NOON + 10, "done": True}
-            with mock.patch.object(codex, "sessions", return_value=[(a, "/x/app")]):
+            with mock.patch.object(codex, "read", return_value={"cx": (a, "/x/app", [], [], None)}):
                 first = {**agents.snapshot(), "now": NOON}
             agents.record(agents.HISTORY, None, first, NOON)
-            with mock.patch.object(codex, "sessions", return_value=[(idle, "/x/app")]):
+            with mock.patch.object(codex, "read", return_value={"cx": (idle, "/x/app", [], [], None)}):
                 second = {**agents.snapshot(), "now": NOON + 20}
             agents.record(agents.HISTORY, first, second, NOON + 20)
         assert [(x["id"], x["project"], x["family"], x["seconds"]) for x in lines_of(agents.HISTORY)] == [
@@ -221,7 +285,7 @@ def test_codex_refresh_faster_than_claude():
                 state = agents.snapshot()
                 best["codex"] = min(best["codex"], time.process_time() - start)
                 assert len(agents.people(state)) == 200, "Codex snapshot must show 200 agents"
-        with mock.patch.object(agents, "listing", return_value=rows), mock.patch.object(codex, "sessions", return_value=[]):
+        with mock.patch.object(agents, "listing", return_value=rows), mock.patch.object(codex, "read", return_value={}):
             for _ in range(3):
                 agents._digests.clear()
                 agents._followed.clear()
