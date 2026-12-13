@@ -680,6 +680,17 @@ def test_a_login_after_long_padding_never_shows_in_a_name():
     assert agents._title("https://example.com/" + "x" * 5000) is None, "no word boundary in the first 4000 characters: no name"
 
 
+def test_a_cut_inside_a_link_or_login_with_a_wide_mark_shows_none_of_it():
+    for mark in ("\uff01", "\uff0c"):
+        said = "[](x)" * 790 + "[](SEC" + mark + "RETPW,x)" + "y" * 100
+        assert "SEC" not in agents._headline(said) and "RETPW" not in agents._headline(said), mark
+        for size in range(3940, 4000):
+            said = "\n" * size + "USRNM:SEC" + mark + "RETPW@host.example" + "x" * 100
+            for name in (agents._title(said, True), agents._title(said), agents._condense(agents._headline(agents._asked(said)))):
+                assert not any(secret in (name or "") for secret in SECRETS), (size, mark, name)
+    assert agents._title("请" * 5000) is not None, "a long request with no space and no address mark keeps its name"
+
+
 def test_a_login_form_costs_little_time():
     for bomb in ("a:" * 2000, "u:@" + "a." * 1300, "u:p/" * 1000 + "@h.example", "USRNM\uff1a" * 600, "a/b:c@" * 650, "u:" + "@a" * 1990, "https://u:" + "/@" * 1990, "[::1]:" * 650, "a\uff1a" * 2000 + "@h.example", "https://" + "a:" * 1990 + "@h.example", "a/" * 2000 + "u:p@h.example", "/a:b" * 1000 + "@h.example", "u:" + "a." * 1999 + "@h"):
         for name in (agents._shorten, lambda said: agents._title(said, True), lambda said: agents._headline(agents._asked(said))):
