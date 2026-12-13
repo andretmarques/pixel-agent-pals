@@ -23,8 +23,8 @@ def _head(said):
     keep = re.match(r"(?s).*\s", said[:PREFIX + 1])  # back to the last space: a wide mark can sit inside a login or a link
     if keep:
         return keep[0]
-    # shortcut: with no space, text holding a colon, at-sign or bracket gets no name, as it may be a login or link; upgrade when a spaceless script needs one
-    return "" if re.search(r"[:@\uff20\ufe6b(\[]", said[:PREFIX]) else said[:PREFIX]
+    # shortcut: with no space, text holding a colon (full-width too), at-sign or bracket gets no name, as it may be a login or link; upgrade when a spaceless script needs one
+    return "" if re.search(r"[:\uff1a@\uff20\ufe6b(\[]", said[:PREFIX]) else said[:PREFIX]
 
 
 def _asked(said):

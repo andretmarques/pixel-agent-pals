@@ -688,6 +688,10 @@ def test_a_cut_inside_a_link_or_login_with_a_wide_mark_shows_none_of_it():
             said = "\n" * size + "USRNM:SEC" + mark + "RETPW@host.example" + "x" * 100
             for name in (agents._title(said, True), agents._title(said), agents._condense(agents._headline(agents._asked(said)))):
                 assert not any(secret in (name or "") for secret in SECRETS), (size, mark, name)
+    for colon in (":", "\uff1a"):
+        said = "/" + "x" * 3984 + "/USRNM" + colon + "SECRETPW@host.example"
+        for name in (agents._title(said, True), agents._title(said), agents._condense(agents._headline(said))):
+            assert not any(secret in (name or "") for secret in SECRETS), (colon, name)
     assert agents._title("请" * 5000) is not None, "a long request with no space and no address mark keeps its name"
 
 
