@@ -20,7 +20,7 @@ def _head(said):
     said = INVISIBLE.sub("", said)
     if len(said) <= PREFIX:
         return said
-    keep = re.match("(?s).*[" + ENDS + "]", said[:PREFIX + 1])  # back to the last space or mark that ends an address
+    keep = re.match("(?s).*[" + ENDS.replace("：", "") + "]", said[:PREFIX + 1])  # back to the last space or mark that ends an address; not a full-width colon, which can follow a user name
     return keep[0] if keep else ""
 
 

@@ -673,9 +673,10 @@ def test_a_login_after_long_padding_never_shows_in_a_name():
         for lead in ("", "Fix "):
             for size in range(3940, 4000, 3):
                 padding = ("https://a.b/" + "x" * 4000)[:size - 1] + "\uff0c" if pad == "url" else (pad * size)[:size]
-                said = lead + padding + "USRNM:SECRETPW@host.example.com now"
-                for name in (agents._title(said, True), agents._title(said), agents._condense(agents._headline(agents._asked(said)))):
-                    assert not any(secret in (name or "") for secret in SECRETS), (len(said), pad, name)
+                for colon in (":", "\uff1a"):
+                    said = lead + padding + "USRNM" + colon + "SECRETPW@host.example.com now"
+                    for name in (agents._title(said, True), agents._title(said), agents._condense(agents._headline(agents._asked(said)))):
+                        assert not any(secret in (name or "") for secret in SECRETS), (len(said), pad, name)
     assert agents._title("https://example.com/" + "x" * 5000) is None, "no word boundary in the first 4000 characters: no name"
 
 
