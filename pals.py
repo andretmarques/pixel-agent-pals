@@ -88,11 +88,11 @@ def studio_answers(port: int) -> bool:
 
             while len(body) < len(icon):
                 set_remaining_timeout()
-                chunk = peer.recv(len(icon) - len(body))
+                chunk = peer.recv(len(icon) - len(body) + 1)
                 if not chunk:
                     return False
                 body.extend(chunk)
-            return body[:len(icon)] == icon and time.monotonic() < deadline
+            return body == icon and time.monotonic() < deadline
     except OSError:
         return False
 

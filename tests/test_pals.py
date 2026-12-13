@@ -279,9 +279,12 @@ def test_main_recovers_busy_port():
         def log_message(self, *_):
             pass
 
+    class OtherServer(server.Server):
+        request_queue_size = 64  # Startup can make 50 probes with the waits mocked out.
+
     for wifi in (True, False):
         with tempfile.TemporaryDirectory() as tmp, bare_command(wifi, tmp) as (settings, output, stop, install), \
-                running(server.Server(("127.0.0.1", 0), OtherService)) as busy, contextlib.ExitStack() as stack:
+                running(OtherServer(("127.0.0.1", 0), OtherService)) as busy, contextlib.ExitStack() as stack:
             settings.write_text(json.dumps({"wifi": wifi, "port": busy}))
 
             def install_on_free_port():
@@ -373,6 +376,7 @@ def test_studio_answers_rejects_bad_replies():
     for reply in (
         b"HTTP/1.0 302 Found\r\nLocation: /icon.png\r\n" + ICON_LENGTH + b"\r\n" + ICON,
         ICON_STATUS + b"Content-Length: 1\r\n\r\n" + ICON,
+        ICON_HEADERS + ICON + b"extra",
         ICON_HEADERS,
         b"",
         b"nonsense\r\n",
@@ -415,8 +419,23 @@ def test_studio_answers_deadline():
             started = time.monotonic()
             assert not pals.studio_answers(port)
             elapsed = time.monotonic() - started
-            assert elapsed < 1.5, elapsed
+            assert elapsed < 1.2, elapsed
         assert closed == [True], closed
+
+
+def test_studio_answers_deadline_includes_connect():
+    connect = socket.socket.connect
+    clock = mock.Mock()
+    clock.monotonic.return_value = 100
+
+    def slow_connect(peer, address):
+        connect(peer, address)
+        clock.monotonic.return_value = 101
+
+    with icon_peer(lambda peer: peer.sendall(ICON_HEADERS + ICON)) as (port, requests), \
+            mock.patch.object(pals, "time", clock), mock.patch.object(socket.socket, "connect", slow_connect):
+        assert not pals.studio_answers(port)
+    assert requests == [], requests
 
 
 def test_main_start_options():
