@@ -23,7 +23,8 @@ def test_codex_sessions_sit_beside_claude():
             write_log(home, "dup-old", running(), mtime=now - 50, meta={"id": "dup"})
             write_log(home, "dup-new", running(ev("task_complete", 5)), mtime=now - 10, meta={"id": "dup"})
             write_log(home, "missing", [ev("task_started", 0)], meta={"cwd": None})
-            for sid, cwd in (("empty", ""), ("relative", "x/app"), ("nul", "/x/\0bad"), ("long", "/" + "a" * 5000)):
+            for sid, cwd in (("empty", ""), ("relative", "x/app"), ("nul", "/x/\0bad"),
+                             ("long", "/" + "a" * 5000), ("surrogate", "/x/\udc80")):
                 write_log(home, sid, [ev("task_started", 0), rec("turn_context", 1, model="gpt-6.2-sol", cwd=cwd)])
             state = agents.snapshot()
             rooms = {r["project"]: r["agents"] for r in state["rooms"]}
@@ -38,7 +39,7 @@ def test_codex_sessions_sit_beside_claude():
                 assert app[sid]["state"] == "Idle" and app[sid]["done"] is True, app[sid]
             assert [(a["id"], a["project"]) for a in state["home"]] == [("old", "app")]
             unplaced = {a["id"] for a in rooms.get("No project", [])}
-            assert unplaced >= {"missing", "empty", "relative"}, unplaced
+            assert unplaced >= {"missing", "empty", "relative", "nul", "long", "surrogate"}, unplaced
             assert agents.detail("a") == {**app["a"], "steps": [], "message": None}
             assert agents.detail("sub") is None
             write_log(home, "dup-resumed", [ev("task_started", 0)], mtime=now - 5,
@@ -111,6 +112,11 @@ def test_codex_snapshot_reads_only_its_files():
                                item("CommandExecution", 5, aggregated_output="MARKER-OUTPUT"),
                                item("AgentMessage", 6, text="MARKER-AGENT")],
                   meta={"cwd": str(alias), "creator_account_id": "MARKER-ACCOUNT", "creator_user_id": "MARKER-USER"})
+        expected = [("No project", "ok")]
+        case_alias = home.with_name(home.name.swapcase()) / workspace.name
+        if os.path.exists(case_alias):
+            write_log(home, "case-alias", [ev("task_started", 0)], meta={"cwd": str(case_alias)})
+            expected.append(("No project", "case-alias"))
         opened, real = [], io.open
 
         def spy(file, *args, **kwargs):
@@ -123,10 +129,12 @@ def test_codex_snapshot_reads_only_its_files():
             detail = agents.detail("ok")
         inside = os.path.realpath(home / "sessions") + os.sep
         index = os.path.realpath(home / "session_index.jsonl")
-        codex_paths = [p for p in opened if p.startswith(os.path.realpath(home) + os.sep)]
+        home_prefixes = (os.path.realpath(home) + os.sep, os.path.realpath(case_alias.parent) + os.sep)
+        codex_paths = [p for p in opened if p.startswith(home_prefixes)]
         assert any(p.startswith(inside) for p in codex_paths), "the spy saw no Codex logs"
         assert all(p.startswith(inside) or p == index for p in codex_paths), codex_paths
-        assert [(project, a["id"]) for project, a in agents.people(state)] == [("No project", "ok")]
+        seated = [(project, a["id"]) for project, a in agents.people(state)]
+        assert sorted(seated) == sorted(expected), seated
         assert detail is not None and detail["id"] == "ok"
         assert "MARKER" not in json.dumps(state)
         assert "MARKER" not in json.dumps(detail)

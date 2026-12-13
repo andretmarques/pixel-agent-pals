@@ -5,6 +5,7 @@ The other parts live in common, clean, shell, turns, places, history and leads. 
 Claude Code's files under ~/.claude are undocumented, so every read tolerates missing or half-written data.
 """
 import calendar, collections, itertools, json, mmap, os, re, shutil, subprocess, threading, time
+from contextlib import suppress
 from pathlib import Path
 
 from common import DATA, HISTORY_BYTES, SYNTHETIC, _items, _message, _number, _synthetic, _uses, modified, parse, plural
@@ -596,6 +597,17 @@ _listed = None  # the list the last snapshot read; None before the first one
 _codex = {}  # id -> the Codex agent the last snapshot showed, for detail
 
 
+def _inside_codex_home(cwd, home):
+    path = Path(os.path.realpath(cwd))
+    for ancestor in (path, *path.parents):
+        try:
+            if os.path.samefile(ancestor, home):
+                return True
+        except (OSError, ValueError):
+            continue
+    return False
+
+
 def snapshot():
     now = time.time()
     rows = listing()
@@ -624,15 +636,21 @@ def snapshot():
             rooms.setdefault(where, []).append(a)
     shown = {a["id"] for people in rooms.values() for a in people} | {a["id"] for a in home}
     found = {}
-    codex_home = os.path.realpath(os.environ.get("CODEX_HOME") or Path.home() / ".codex")
+    codex_home = os.environ.get("CODEX_HOME") or Path.home() / ".codex"
     for a, cwd in codex.sessions(now):
         if a["id"] in shown:
             continue  # shortcut: resumed sessions can have two logs, newest first; remove once the reader deduplicates
         shown.add(a["id"])
         where = UNPLACED[0]
-        if cwd and os.path.isabs(cwd) and "\0" not in cwd:
-            if os.path.commonpath((os.path.realpath(cwd), codex_home)) != codex_home:
-                where = project(cwd)
+        try:
+            if cwd and os.path.isabs(cwd):
+                cwd.encode("utf-8")  # Filesystem calls can accept surrogate-escaped bytes.
+                with suppress(FileNotFoundError):
+                    os.stat(cwd)  # Surface invalid paths while preserving labels for missing folders.
+                if not _inside_codex_home(cwd, codex_home):
+                    where = project(cwd)
+        except (OSError, ValueError):
+            pass
         if a["state"] == "Idle" and now - a["since"] > HOME_SECONDS:
             home.append({**a, "project": where})
         else:
