@@ -314,7 +314,8 @@ def test_serve_other_error():
 import errno, pals, server
 from unittest import mock
 
-with mock.patch.object(server, "serve", side_effect=OSError(errno.EACCES, "bind denied")):
+with mock.patch.object(pals, "answers", return_value=False), \
+     mock.patch.object(server, "serve", side_effect=OSError(errno.EACCES, "bind denied")):
     pals.main()
 """
     with tempfile.TemporaryDirectory() as tmp:
