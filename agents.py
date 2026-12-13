@@ -453,10 +453,15 @@ def claude():
     return shutil.which("claude") or next((str(p) for p in usual if p.exists()), None)
 
 
+def present():
+    """Claude Code's command when it is installed and has been used, else None: without it nothing of Claude's is shown."""
+    return HOME.exists() and claude() or None
+
+
 def listing():
-    command = claude()
-    if not command or not HOME.exists():
-        return []  # no Claude Code here: an empty studio, not a command that fails every refresh
+    command = present()
+    if not command:
+        return []  # an empty studio, not a command that fails every refresh
     done = subprocess.run([command, "agents", "--json"], capture_output=True, text=True, timeout=20, check=True)
     # A background agent left over from an old run has neither a process nor a transcript: nothing to show or open.
     return [a for a in json.loads(done.stdout) if a.get("pid") or transcript(a["sessionId"])]
@@ -523,6 +528,8 @@ def tokens(now):
     """Tokens Claude Code sent and received since midnight, helpers included: the total and by project, most first.
     A session counts in the room it sits in, else the project of its folder. Each refresh reads at most USAGE_LIMIT bytes of logs,
     but it finishes a line that is begun, so it can pass the limit by one line."""
+    if not present():
+        return {"total": 0, "projects": []}  # transcripts left behind by a Claude Code that is gone are not counted
     midnight, day = time.mktime(time.localtime(now)[:3] + (0, 0, 0, 0, 0, -1)), time.localtime(now)[:3]
     logs = [*PROJECTS.glob("*/*.jsonl"), *PROJECTS.glob("*/*/subagents/**/agent-*.jsonl")]
     names, left = set(logs), USAGE_LIMIT
@@ -598,7 +605,7 @@ def snapshot():
         if now - changed > KEEP_SECONDS and (not changed or f.offset < READ):
             _followed.pop(log, None)
     with_leads(rooms)
-    return {"now": now, "today": None, "tokens": None, "plan": plan(now), "home": sorted(home, key=lambda a: a["name"].lower()),
+    return {"now": now, "today": None, "tokens": None, "plan": plan(now) if present() else None, "home": sorted(home, key=lambda a: a["name"].lower()),
             "rooms": [{"project": name, "agents": rows} for name, rows in sorted(rooms.items(), key=lambda r: r[0].lower())]}
 
 

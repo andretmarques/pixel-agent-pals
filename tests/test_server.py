@@ -1,5 +1,5 @@
 """Checks for the server, the key, the QR code and the poller. Run with the others: python3 tests/test_agents.py"""
-import http.client, json, os, tempfile, threading
+import http.client, json, os, tempfile, threading, time
 from unittest import mock
 
 import agents, qr
@@ -230,7 +230,10 @@ def test_a_studio_without_claude_code_is_empty_not_broken():
     with tempfile.TemporaryDirectory() as tmp:
         root = use_root(tmp)
         board.make_server("127.0.0.1", 0).server_close()
-        transcript(root, "-x-app", "s1", [text("hi")])
+        reply = text("hi")
+        reply["timestamp"], reply["sessionId"] = time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime()), "s1"
+        reply["message"].update({"id": "m1", "usage": {"input_tokens": 42}})
+        transcript(root, "-x-app", "s1", [reply])
         rows = [{"sessionId": "s1", "cwd": "/x/app", "name": "Alpha", "status": "busy", "pid": 7}]
         done = type("Done", (), {"stdout": json.dumps(rows)})
         agents.listing = lambda: []
@@ -240,8 +243,9 @@ def test_a_studio_without_claude_code_is_empty_not_broken():
         agents.listing = LISTING
         with mock.patch.object(agents, "claude", return_value="/x/claude"), mock.patch.object(agents.subprocess, "run", return_value=done):
             board.refresh()
-        assert [a["name"] for r in board.shared["state"]["rooms"] for a in r["agents"]] == ["Alpha"]
+        assert [a["name"] for r in board.shared["state"]["rooms"] for a in r["agents"]] == ["Alpha"] and board.shared["state"]["tokens"]["total"] == 42
         with mock.patch.object(agents, "claude", return_value=None), mock.patch.object(agents.subprocess, "run") as run:  # gone between two refreshes
             board.refresh()
         assert run.call_count == 0 and "error" not in board.shared["state"]
-        assert {k: v for k, v in board.shared["state"].items() if k != "now"} == empty
+        got = {k: v for k, v in board.shared["state"].items() if k != "now"}
+        assert got == {**empty, "tokens": {"total": 0, "projects": []}}, (got, empty)  # the studio of no agents, and the left transcript is not counted
