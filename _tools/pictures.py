@@ -17,7 +17,7 @@ work = Path(tempfile.mkdtemp())
 import agents
 agents.DATA = work
 import demo, server
-from playwright.sync_api import sync_playwright
+from playwright.sync_api import Error as PlaywrightError, sync_playwright
 
 server.KEY_FILE, server.source = work / "key", demo
 server.KEY_FILE.write_text("not-a-real-key-just-a-demo")
@@ -113,7 +113,8 @@ def main():
     with sync_playwright() as p:
         try:
             browser = p.chromium.launch()
-        except Exception:  # a sandbox can stop the default launch; on the Mac these flags break new_page, so only retry them
+        except PlaywrightError as e:  # a sandbox can stop the default launch; on the Mac these flags break new_page, so only retry them
+            print(f"default launch failed, retrying single-process: {str(e).splitlines()[0]}")
             browser = p.chromium.launch(args=["--single-process", "--no-zygote"])
         save = lambda page, name, **k: page.screenshot(path=OUT / f"{name}.png", **k)
         if not only or "stills" in only:
