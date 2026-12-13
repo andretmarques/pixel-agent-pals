@@ -209,15 +209,20 @@ def mixed():
 
 
 def test_mixed_desks():
-    from test_agents import launch
+    from test_agents import launch, named, spawned, text, transcript
     from test_codex import ctx, running, write_log
 
     with mixed() as f:
+        team = "chan_01Kitchen"
+        for endpoint in (CP, CC):
+            transcript(f.root, "recipes", sid(endpoint), [spawned("session_01Kitchen"), named("Kitchen", team), text("Prep")])
         ordinary = desks(f.snapshot())
+        assert ordinary[team]["team"] == [sid(CC), sid(CP)]
         f.save((CP, XC), (XP, CC), (CP, XC))
         state = f.snapshot()
         attached = desks(state)
-        assert set(attached) == {sid(CP), sid(XP), "control"} and not state["home"], attached
+        assert set(attached) == {sid(CP), sid(XP), "control", team} and not state["home"], attached
+        assert attached[team]["team"] == [sid(CP)]
         assert all(r["agents"] for r in state["rooms"])
         for parent, child in ((CP, XC), (XP, CC)):
             previous = ordinary[sid(parent)]
