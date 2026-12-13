@@ -133,8 +133,11 @@ def test_codex_names_and_question():
             "await-tools": ESC.replace("tools.exec", "await tools.exec_command").replace("cmd:", "command:"),
             "const-await": ESC.replace("tools.exec", "const result = await tools.exec_command")
                               .replace('cmd: "mkdir build"', 'timeout_ms: 2000, command: "mkdir build {a,b}"'),
+            "hex-literal": ESC.replace("{", "{hex: 0xFF, octal: 0O17, binary: 0b10, power: 1e+3, half: .5, whole: 5., ", 1),
+            "unicode-key": ESC.replace("{", "{étiquette: true, $tag: null, _flag: false, ", 1),
             "exec-command": ESC.replace("tools.exec", "exec_command").replace("cmd:", "command:"),
             "leading-comments": "// before\n/* before */ " + ESC,
+            "dotted-trivia": ESC.replace("tools.exec", "tools /* before dot */ . // after dot\n exec"),
             "text-await": "text(" + ESC.replace("tools.exec", "await tools.exec_command") + ")",
         }
         for name, args in approval_forms.items():
@@ -154,6 +157,7 @@ def test_codex_names_and_question():
         }.items():
             write_log(home, name, running(call(2, "c", args)))
         prefix_cases = {
+            "numeric-separator": ESC.replace("{", "{hex: 0x1_ff, ", 1),
             "regex-before": 'x({pattern: /}/, sandbox_permissions:"require_escalated"})',
             "nested-before": 'x({options:{timeout_ms:2000}, sandbox_permissions:"require_escalated"})',
             "concatenation": 'x({sandbox_permissions:"require_" + "escalated"})',
@@ -179,7 +183,7 @@ def test_codex_names_and_question():
             assert result == ("Needs you", "Allow mkdir in build?"), (name, result)
         assert got["await-answered"]["state"] == "Working"
         assert got["division"]["state"] == "Working"
-        for name in ("regex-before", "nested-before", "concatenation"):
+        for name in ("regex-before", "nested-before", "concatenation", "numeric-separator"):
             assert got[name]["state"] == "Working", name
         assert (got["nested-after"]["state"], got["nested-after"]["activity"]) == ("Needs you", "Waiting for your answer")
         assert got["regex"]["state"] == "Working"

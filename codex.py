@@ -28,11 +28,13 @@ QUOTED = r"""(?:"[^"\\]*(?:\\.[^"\\]*)*"|'[^'\\]*(?:\\.[^'\\]*)*')"""
 OBJECT = re.compile(
     rf"{GAP}(?:(?:const\b{GAP}{IDENTIFIER}{GAP}={GAP})?"
     rf"(?:text{GAP}\({GAP}await\b{GAP}|await\b{GAP})?"
-    rf"{IDENTIFIER}(?:\.{IDENTIFIER})*{GAP}\({GAP})?\{{", re.S
+    rf"{IDENTIFIER}(?:{GAP}\.{GAP}{IDENTIFIER})*{GAP}\({GAP})?\{{", re.S
 )
-KEY = re.compile(rf"{GAP}(?:({IDENTIFIER})|({QUOTED})){GAP}:", re.S)
+KEY = re.compile(rf"{GAP}(?:([\w$]+)|({QUOTED})){GAP}:", re.S)
 VALUE = re.compile(
-    rf"{GAP}(?:({QUOTED})|-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?|true|false|null)"
+    rf"{GAP}(?:({QUOTED})|true|false|null|"
+    r"-?(?:0[xX][0-9a-fA-F]+|0[oO][0-7]+|0[bB][01]+|"
+    r"(?:(?:0|[1-9][0-9]*)(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?))"
     rf"{GAP}([,}}])", re.S
 )
 WAITING = "Waiting for your answer"
@@ -151,6 +153,8 @@ def _question(text):
     pos, fields = start.end(), {}
     while key_match := KEY.match(text, pos):
         bare, quoted = key_match.groups()
+        if bare is not None and not (bare[0].isalpha() or bare[0] in "$_"):
+            break
         key = bare if bare is not None else _string(quoted)
         if key is None:
             break
