@@ -405,12 +405,15 @@ def test_visible_codex_message():
             reply(2, "Fallback."), reply(3, " " * codex.PREFIX + "Beyond the prefix."),
         ), now)
         markup = ("```\n```", "**", "```python\n \n```", "~~~text\n\n~~~", "# \n## ", "**" * 300 + "Beyond the panel cap.")
+        markup += ("**" * 299 + "\r\nX",)
+        for end in ("\n", "\r\n", "\r", "\u2028", "\u2029"):
+            markup += ("**" + end + "# **", "~~~text" + end + "~~~")
         for i, blank in enumerate(markup):
             write_log(home, f"markup-{i}", running(
                 ev("task_complete", 2, last_agent_message="Still readable."), reply(3, blank, phase="commentary"),
             ), now)
         write_log(home, "markup-only", running(ev("task_complete", 2, last_agent_message="&#96;&#96;&#96;\n```")), now)
-        formatted = "# Result\n```python\nprint(1)\n```\n**Done.**"
+        formatted = "# Result\r\n```python\rprint(1)\u2028```\u2029**Done.**"
         write_log(home, "formatted", running(ev("task_complete", 2, last_agent_message=formatted)), now)
         write_log(home, "emoji", running(reply(2, "**✅**")), now)
         rows = codex.read(now)
