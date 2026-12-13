@@ -1,5 +1,5 @@
 """pixel-agent-pals: your Claude Code agents as a pixel studio, on any screen on your network."""
-import argparse, errno, json, os, plistlib, shutil, socket, subprocess, sys, threading, time, webbrowser
+import argparse, errno, json, os, plistlib, re, shutil, socket, subprocess, sys, threading, time, webbrowser
 from pathlib import Path
 
 import agents
@@ -35,6 +35,67 @@ def answers(port):
     with socket.socket() as s:
         s.settimeout(1)
         return s.connect_ex(("127.0.0.1", port)) == 0
+
+
+def studio_answers(port: int) -> bool:
+    """Checks the public icon before showing a saved link."""
+    import server
+
+    try:
+        icon = (server.WEB / "icon.png").read_bytes()
+        deadline = time.monotonic() + 1
+        with socket.socket() as peer:
+            def set_remaining_timeout():
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise TimeoutError
+                peer.settimeout(remaining)
+
+            set_remaining_timeout()
+            peer.connect(("127.0.0.1", port))
+            set_remaining_timeout()
+            peer.sendall(b"GET /icon.png HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n")
+
+            response = bytearray()
+            header_limit = 64 * 1024
+            while b"\r\n\r\n" not in response:
+                if len(response) == header_limit:
+                    return False
+                set_remaining_timeout()
+                chunk = peer.recv(min(4096, header_limit - len(response)))
+                if not chunk:
+                    return False
+                response.extend(chunk)
+
+            headers, _, body = response.partition(b"\r\n\r\n")
+            status, *fields = headers.split(b"\r\n")
+            if not re.fullmatch(rb"HTTP/1\.[01] 200 [\t\x20-\x7e\x80-\xff]*", status):
+                return False
+            lengths = []
+            for field in fields:
+                header = re.fullmatch(rb"([!#$%&'*+.^_`|~0-9A-Za-z-]+):([\t\x20-\x7e\x80-\xff]*)", field)
+                if header is None:
+                    return False
+                name, value = header.groups()
+                name = name.lower()
+                if name == b"transfer-encoding":
+                    return False
+                if name == b"content-length":
+                    lengths.append(value.strip())
+            length = lengths[0] if len(lengths) == 1 else b""
+            if not length.isdigit() or length.lstrip(b"0") != str(len(icon)).encode():
+                return False
+
+            while len(body) < len(icon):
+                set_remaining_timeout()
+                chunk = peer.recv(len(icon) - len(body))
+                if not chunk:
+                    return False
+                body.extend(chunk)
+            set_remaining_timeout()
+            return body == icon and peer.recv(1) == b"" and time.monotonic() < deadline
+    except OSError:
+        return False
 
 
 def free_port(port):
@@ -220,7 +281,7 @@ def main():
         show(chosen, demo=True)
         print("This is the demo. Press Ctrl+C to close it.", flush=True)
         threading.Event().wait()
-    elif given.command is None and given.wifi is None and given.port is None and SERVICE.exists() and answers(chosen["port"]):
+    elif given.command is None and given.wifi is None and given.port is None and SERVICE.exists() and studio_answers(chosen["port"]):
         show(chosen)
     else:
         start(given.wifi, given.port)
