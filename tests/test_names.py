@@ -661,7 +661,7 @@ def test_a_login_never_shows_in_more_address_forms():
                     for name in (agents._title(said, True), agents._title(said), agents._condense(agents._headline(agents._asked(said))), agents._shorten(html.unescape(said))):  # the names decode first
                         assert not any(secret in (name or "") for secret in SECRETS), (said, name)
     for said, shown in (("Use USRNM:SEC/RETPW@host.example now", "Use host.example now"), ("Use USRNM:SECRETPW@host.example:x now", "Use host.example now"),
-                        ("Use USRNM:SECRETPW@[::1] now", "Use [::1] now"), ("Use USRNM:SECRETPW@[::1]/x now", "Use [::1]/x now"), ("Use USRNM:SECRETPW@[::1]:80 now", "Use [::1]:80 now"), ("See https://[::1] now", "See [::1] now"),
+                        ("Use USRNM:SECRETPW@[::1] now", "Use [::1] now"), ("Use USRNM:SECRETPW@[::1]/x now", "Use [::1] now"), ("Use USRNM:SECRETPW@[::1]:80 now", "Use [::1]:80 now"), ("See https://[::1] now", "See [::1] now"),
                         ("Use Key/USRNM:SECRETPW@host.example.com now", "Use Key/host.example.com now"), ("Use https://USRNM:SEC/RETPW@host.example/x now", "Use host.example now"),
                         ("Use USRNM\uff1aSECRETPW@host.example now", "Use host.example now")):
         assert agents._shorten(said) == shown, said
@@ -707,5 +707,8 @@ def test_a_cut_login_leaves_other_names_as_before():
                         ("See https://USRNM@ now", "See link now"), ("See https://USRNM:SEC/RETPW@ now", "See link now"),
                         ("Use USRNM:SECRETPW@host.example@x.co now", "Use host.example now"), ("Open [::1]/x now", "Open [::1]/x now"),
                         ("请发到邮箱：alice@example.com", "请发到邮箱：alice@example.com"), ("メール：bob@example.co.jp まで", "メール：bob@example.co.jp まで"),
-                        ("请看https://example.com：联系我alice@example.com", "请看example.com：联系我alice@example.com")):
+                        ("请看https://example.com：联系我alice@example.com", "请看example.com：联系我alice@example.com"),
+                        ("Use USRNM:SECRETPW@[::1]/x now", "Use [::1] now"), ("Use USRNM:SECRETPW@[::1]/x?token=SECRETKEY now", "Use [::1] now"),
+                        ("Use USRNM:SECRETPW@[::1]/x?token=SECRETKEY&email=alice@host.example/x now", "Use [::1] now"),
+                        ("Use USRNM:SECRETPW@[::1]:80/x now", "Use [::1]:80 now"), ("Use USRNM:SECRETPW@[::1]:80 now", "Use [::1]:80 now")):
         assert agents._shorten(said) == shown, said
