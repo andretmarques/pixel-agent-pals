@@ -89,7 +89,7 @@ def use_root(tmp):
     agents._labels.clear()
     agents._known.clear()
     agents._loaded[0] = False
-    agents._listed = None
+    agents._lookup = None
     agents.PROJECTS = root / "projects"
     agents.SESSIONS = root / "sessions"
     agents.HOME = root
@@ -291,7 +291,7 @@ def test_without_claude_code_nothing_runs_and_nothing_fails():
                         projects = mock.Mock()
                         projects.exists.side_effect = projects.glob.side_effect = PermissionError("projects")
                         if not home:
-                            agents._listed = [{"sessionId": "s1", "cwd": "/x/app", "name": "Alpha"}]
+                            agents._lookup = ([{"sessionId": "s1", "cwd": "/x/app", "name": "Alpha"}], {})
                         with mock.patch.object(agents, "PROJECTS", projects), \
                                 mock.patch.object(agents, "session_info", wraps=agents.session_info) as sessions, \
                                 mock.patch.object(agents, "plan", wraps=agents.plan) as read_plan:
@@ -304,7 +304,7 @@ def test_without_claude_code_nothing_runs_and_nothing_fails():
                                     assert False, "HOME without the command must report it missing"
                             else:
                                 s = agents.snapshot()
-                                assert agents._listed == [] and agents.detail("s1") is None
+                                assert agents._lookup == ([], {}) and agents.detail("s1") is None
                                 assert s["tokens"] == {"total": 0, "projects": []}
                             projects.exists.assert_not_called()
                             projects.glob.assert_not_called()
@@ -697,6 +697,6 @@ if __name__ == "__main__":
     for name, fn in [*globals().items(), *(item for m in others for item in vars(m).items())]:
         if name.startswith("test_") and callable(fn):
             agents._labels.clear(), agents._known.clear()  # room names outlive a test's folders
-            agents._loaded[0], agents._listed = False, None
+            agents._loaded[0], agents._lookup = False, None
             fn()
     print("ok")

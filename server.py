@@ -15,6 +15,7 @@ NOT_FOUND = "Can't find Claude Code on this computer."
 BLOCKED = "Your computer is blocking access to Claude Code's files. The README says how to allow it."
 UNREADABLE = "Can't read the agents right now. This may be out of date."
 shared = {"state": {"now": None, "rooms": [], "home": [], "today": None, "tokens": None, "plan": None}, "previous": None}
+_state_lock = threading.Lock()
 source = agents  # the demo module takes its place in demo mode
 
 
@@ -54,8 +55,9 @@ def ip_address():
 def refresh():
     """Reads the agents once. A failure keeps the last good rooms and adds an error string."""
     try:
-        current = source.snapshot()
-        if source is agents:
+        real = source is agents
+        if real:
+            current, lookup = agents.build_snapshot()
             try:
                 agents.record(agents.HISTORY, shared["previous"], current, current["now"])
             except OSError as e:  # a full disk costs the recap a line, not the whole page
@@ -68,14 +70,20 @@ def refresh():
                     current["tokens"] = agents.tokens(current["now"], here=True)
                 except OSError as e:  # a transcript that can't be read costs the count, not the whole page
                     print(f"tokens: {e}", file=sys.stderr)
+        else:
+            current = source.snapshot()
     except Exception as e:
         message = NOT_FOUND if isinstance(e, FileNotFoundError) else BLOCKED if isinstance(e, PermissionError) else UNREADABLE
         if shared["state"].get("error") != message:  # once per outage, not every 10 seconds
             print(f"{type(e).__name__}: {e} (running {sys.executable})", file=sys.stderr, flush=True)
-        shared["state"] = {**shared["state"], "error": message}
+        with _state_lock:
+            shared["state"] = {**shared["state"], "error": message}
         return
     shared["previous"] = current
-    shared["state"] = current
+    with _state_lock:
+        if real:
+            agents.publish(lookup)
+        shared["state"] = current
 
 
 def poll():
@@ -106,7 +114,9 @@ def make_server(host, port):
         if rest == "":
             return static("studio.html", "text/html; charset=utf-8")
         if rest == "state.json":
-            return as_json(shared["state"])
+            with _state_lock:
+                current = shared["state"]
+            return as_json(current)
         if rest == "scan":
             return scan_page(secret, host != "127.0.0.1", port)
         found = re.fullmatch(r"agent/([^/]+)\.json", rest)

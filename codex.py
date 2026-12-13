@@ -16,7 +16,9 @@ from turns import describe_tool
 
 HEAD = 1_000_000  # bytes read from a log's start, as agents.first_request reads
 TIERS = re.compile(r"(?<![a-z])(astra|sol|terra|luna)(?![a-z])")
-WANT = re.compile(rb'"(?:task_started|task_complete|turn_aborted|turn_context|item_completed|token_count|custom_tool_call)')
+BLANK_FENCE = re.compile(r"^[ \t]*((`|~)\2{2,})[^`\n]*\n[ \t\n]*\1\2*[ \t]*$", re.M)
+PANEL_MARKS = re.compile(r"\*\*|`|^#+(?: |$)", re.M)
+WANT = re.compile(rb'"(?:task_started|task_complete|turn_aborted|turn_context|item_completed|token_count|custom_tool_call|output_text)')
 CONTEXT_RECORD = re.compile(rb'"turn_context"')
 INDEX_NAME = re.compile(rb'"thread_name"')
 ENDS = {"task_complete", "turn_aborted"}
@@ -327,6 +329,30 @@ def _projects(calls, cwd, home):
     return found
 
 
+def _visible_message(top, payload):
+    if top == "event_msg" and payload.get("type") == "task_complete":
+        said = _text(payload.get("last_agent_message"))[:PREFIX]
+    elif top == "response_item" and payload.get("type") == "message" and payload.get("role") == "assistant":
+        content = payload.get("content")
+        if payload.get("phase") not in (None, "commentary", "final_answer", "legacy") or not isinstance(content, list):
+            return None
+        parts, remaining = [], PREFIX
+        for block in content:
+            block = _dict(block)
+            if block.get("type") == "output_text" and isinstance(block.get("text"), str):
+                parts.append(block["text"][:remaining])
+                remaining -= len(parts[-1]) + 1
+                if remaining <= 0:
+                    break
+        said = "\n".join(parts)
+    else:
+        return None
+    said = _shorten(INVISIBLE.sub("", html.unescape(said))).strip()[:600]
+    # Check what studio.js can display, keeping the original formatting for usable replies.
+    visible = re.sub(r"\r\n?|[\u2028\u2029]", "\n", said)
+    return said if PANEL_MARKS.sub("", BLANK_FENCE.sub("", visible)).strip() else None
+
+
 def _parse(path, size):
     """Facts that depend only on this version of the log."""
     head, tail = _parts(path, size, HEAD)
@@ -365,10 +391,8 @@ def _parse(path, size):
                         pulls.append(link[0])
         if top == "event_msg" and kind == "token_count" and context is None:
             context = _context(p)
-        if top == "event_msg" and kind == "task_complete" and message is None:
-            said = _text(p.get("last_agent_message"))[:PREFIX]
-            if said:
-                message = _shorten(INVISIBLE.sub("", html.unescape(said))).strip()[:600] or None
+        if message is None:
+            message = _visible_message(top, p)
         if not current:
             continue
         if top == "event_msg" and isinstance(kind, str) and (kind == "task_started" or kind in ENDS):
@@ -417,7 +441,7 @@ def _root_agent(facts, size, mtime, now, names):
              "progress": None, "since": float(next(s for s in stamps if s is not None)), "link": None, "subagents": [], "lead": None, "team": None}
 
 
-def _collect(now, enriched):
+def _collect(now, mode):
     now = time.time() if now is None else now
     home = codex_folder()
     if home is None:
@@ -456,12 +480,15 @@ def _collect(now, enriched):
             agent = _root_agent(facts, size, mtime, now, names)
             cwd = facts.ctx.get("cwd", facts.cwd)
             cwd = cwd if isinstance(cwd, str) else None
-            if enriched:
+            if mode == "full":
                 agent.update(model=model_name(facts.ctx.get("model")), context=facts.context, pulls=list(facts.pulls))
                 roots[sid] = (agent, cwd, _projects(facts.calls, cwd, home), list(facts.steps), facts.message)
+            elif mode == "studio":
+                agent["model"] = model_name(facts.ctx.get("model"))
+                roots[sid] = (agent, cwd, [], [], facts.message)
             else:
                 roots[sid] = (agent, cwd)
-        elif enriched:
+        elif mode != "sessions":
             model = facts.ctx.get("model")
             helper = {"id": sid, "name": facts.nickname or "Subagent", "family": family(model), "model": model_name(model),
                       "effort": facts.ctx.get("effort"), "state": "Working"}
@@ -490,12 +517,12 @@ def _attach(roots, children, now):
 
 def sessions(now=None):
     """(agent, folder) pairs for recent Codex sessions, newest log first."""
-    return list(_collect(now, False).values())
+    return list(_collect(now, "sessions").values())
 
 
-def read(now=None):
+def read(now=None, *, studio=False):
     """Rows for a snapshot, newest root first."""
-    return _collect(now, True)
+    return _collect(now, "studio" if studio else "full")
 
 
 def detail(session_id, rows):

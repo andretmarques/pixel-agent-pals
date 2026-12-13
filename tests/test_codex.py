@@ -376,6 +376,66 @@ def test_codex_panel():
         assert codex.detail("panel", rows) == panel
 
 
+def test_visible_codex_message():
+    def reply(t, words, **fields):
+        return ri("message", t, role="assistant", content=[{"type": "output_text", "text": words}], **fields)
+
+    now = time.time()
+    with tempfile.TemporaryDirectory() as tmp, codex_home(tmp) as home:
+        write_log(home, "root", running(
+            ev("task_complete", 2, last_agent_message="Older completion."), ev("task_started", 3),
+            reply(4, "Newest visible update.", phase="commentary"), ev("task_started", 5),
+        ), now)
+        for i, phase in enumerate(({}, {"phase": None}, {"phase": "legacy"}, {"phase": "final_answer"})):
+            write_log(home, f"phase-{i}", running(reply(2, "Visible.", **phase)), now)
+        write_log(home, "later", running(
+            reply(5, "Earlier in file."), ev("task_complete", 4, last_agent_message="Later in file."),
+            reply(6, " ", phase="commentary"), reply(7, [], phase="final_answer"),
+            reply(8, "Hidden.", phase=["commentary"]), reply(9, "Hidden.", phase="private"),
+        ), now)
+        write_log(home, "empty", running(reply(2, "Hidden.", phase="unknown")), now)
+        write_log(home, "parts", running(ri("message", 2, role="assistant", content=[
+            {"type": "output_text", "text": "Read &amp; check​."}, None,
+            {"type": "input_text", "text": "MARKER-INPUT"}, {"type": "output_text", "text": {}},
+            {"type": "output_text", "text": "See https://demo:MARKER-LOGIN@host.example/MARKER-PATH and /srv/MARKER-DIR/page.py."},
+        ])), now)
+        for size in (599, 600, 601):
+            write_log(home, str(size), running(reply(2, "x" * size)), now)
+        write_log(home, "prefix", running(
+            reply(2, "Fallback."), reply(3, " " * codex.PREFIX + "Beyond the prefix."),
+        ), now)
+        markup = ("```\n```", "**", "```python\n \n```", "~~~text\n\n~~~", "# \n## ", "**" * 300 + "Beyond the panel cap.")
+        markup += ("**" * 299 + "\r\nX",)
+        for end in ("\n", "\r\n", "\r", "\u2028", "\u2029"):
+            markup += ("**" + end + "# **", "~~~text" + end + "~~~")
+        for i, blank in enumerate(markup):
+            write_log(home, f"markup-{i}", running(
+                ev("task_complete", 2, last_agent_message="Still readable."), reply(3, blank, phase="commentary"),
+            ), now)
+        write_log(home, "markup-only", running(ev("task_complete", 2, last_agent_message="&#96;&#96;&#96;\n```")), now)
+        formatted = "# Result\r\n```python\rprint(1)\u2028```\u2029**Done.**"
+        write_log(home, "formatted", running(ev("task_complete", 2, last_agent_message=formatted)), now)
+        write_log(home, "emoji", running(reply(2, "**✅**")), now)
+        rows = codex.read(now)
+        assert codex.detail("root", rows)["message"] == "Newest visible update."
+        for i in range(4):
+            assert codex.detail(f"phase-{i}", rows)["message"] == "Visible."
+        assert codex.detail("later", rows)["message"] == "Later in file."
+        assert codex.detail("empty", rows)["message"] is None
+        parts = codex.detail("parts", rows)["message"]
+        assert parts.startswith("Read & check.\nSee ") and "host.example" in parts and "page.py" in parts
+        assert "MARKER" not in parts
+        for size in (599, 600, 601):
+            assert codex.detail(str(size), rows)["message"] == "x" * min(size, 600)
+        assert codex.detail("prefix", rows)["message"] == "Fallback."
+        for messages in (rows, codex.read(now, studio=True)):
+            for i, blank in enumerate(markup):
+                assert codex.detail(f"markup-{i}", messages)["message"] == "Still readable.", repr(blank)
+            assert codex.detail("markup-only", messages)["message"] is None
+            assert codex.detail("formatted", messages)["message"] == formatted
+            assert codex.detail("emoji", messages)["message"] == "**✅**"
+
+
 def test_codex_context_and_pulls():
     def count(used, window):
         return ev("token_count", 3, info={"last_token_usage": {"total_tokens": used}, "model_context_window": window,
