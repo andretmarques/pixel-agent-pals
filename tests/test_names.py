@@ -657,6 +657,7 @@ LOGINS = [  # a login the names cut in more address forms: its parts, as a perso
     "Key/USRNM:SECRETPW@host.example.com", "Key/USRNM:SECRETPW@host.example.com/x", "https://USRNM:SECRETPW@/x",
     "USRNM:SEC@RETPW.example@host.example/x", "USRNM:SEC@[::1]@host.example/x", "USRNM:SEC@RETPW.x@host.example/x", "USRNM:SEC@RETPW.example@host.example",
     "USRNM/x:SECRETPW@host.example", "USRNM/x\uff1aSECRETPW@host.example",
+    "[::1]?USRNM\ufe55SECRETPW@host.example", "[::1]/x?USRNM\ufe55SECRETPW@host.example", "USRNM\ufe55SECRETPW@host.example",
 ]
 SECRETS = ("USRNM", "SEC", "RETPW")
 
@@ -700,14 +701,16 @@ def test_a_cut_inside_a_link_or_login_with_a_wide_mark_shows_none_of_it():
         said = "[](x)" * 790 + "[](SEC" + mark + "RETPW,x)" + "y" * 100
         assert "SEC" not in agents._headline(said) and "RETPW" not in agents._headline(said), mark
         for size in range(3940, 4000):
-            said = "\n" * size + "USRNM:SEC" + mark + "RETPW@host.example" + "x" * 100
+            said = "Fix " + "\n" * size + "USRNM:SEC" + mark + "RETPW@host.example" + "x" * 100  # the lead keeps the cut: _head strips leading whitespace
             for name in (agents._title(said, True), agents._title(said), agents._condense(agents._headline(agents._asked(said)))):
                 assert not any(secret in (name or "") for secret in SECRETS), (size, mark, name)
-    for colon in (":", "\uff1a"):
+    for colon in (":", "\uff1a", "\ufe55"):
         said = "/" + "x" * 3984 + "/USRNM" + colon + "SECRETPW@host.example"
         for name in (agents._title(said, True), agents._title(said), agents._condense(agents._headline(said))):
             assert not any(secret in (name or "") for secret in SECRETS), (colon, name)
     assert agents._title("请" * 5000) is not None, "a long request with no space and no address mark keeps its name"
+    for lead in (" ", "\n"):
+        assert agents._title(lead + "x" * 5000) and agents._headline(lead + "x" * 5000), "a leading space does not take the name away"
     for mark in ("\uff20", "\ufe6b"):
         assert agents._title("x" * 10 + mark + "x" * 5000) is None, "a spaceless cut text holding a wide at-sign gets no name"
 
@@ -719,7 +722,7 @@ def test_open_brackets_cost_little_time():
 
 
 def test_a_login_form_costs_little_time():
-    for bomb in ("a:" * 2000, "u:@" + "a." * 1300, "u:p/" * 1000 + "@h.example", "USRNM\uff1a" * 600, "a/b:c@" * 650, "u:" + "@a" * 1990, "https://u:" + "/@" * 1990, "[::1]:" * 650, "a\uff1a" * 2000 + "@h.example", "https://" + "a:" * 1990 + "@h.example", "a/" * 2000 + "u:p@h.example", "/a:b" * 1000 + "@h.example", "u:" + "a." * 1999 + "@h", "u:p@" * 1000, "a:b@c" * 800, "u:" + "@a." * 1300, "u:p" + "@a.b;" * 790, "a/" * 1990 + ":@h.example", "u:" + "@a.b/" * 800):
+    for bomb in ("a:" * 2000, "u:@" + "a." * 1300, "u:p/" * 1000 + "@h.example", "USRNM\uff1a" * 600, "USRNM\ufe55" * 600, "a/b:c@" * 650, "u:" + "@a" * 1990, "https://u:" + "/@" * 1990, "[::1]:" * 650, "a\uff1a" * 2000 + "@h.example", "https://" + "a:" * 1990 + "@h.example", "a/" * 2000 + "u:p@h.example", "/a:b" * 1000 + "@h.example", "u:" + "a." * 1999 + "@h", "u:p@" * 1000, "a:b@c" * 800, "u:" + "@a." * 1300, "u:p" + "@a.b;" * 790, "a/" * 1990 + ":@h.example", "u:" + "@a.b/" * 800):
         for name in (agents._shorten, lambda said: agents._title(said, True), lambda said: agents._headline(agents._asked(said))):
             with within(0.2):
                 name(bomb)
@@ -745,5 +748,7 @@ def test_a_cut_login_leaves_other_names_as_before():
                         ("Use USRNM:SECRETPW@host.exa_mple/x?t=a@SECRET.KEY now", "Use host.exa_mple now"), ("Use USRNM:SECRETPW@host.example:x/x@SECRET.KEY now", "Use host.example now"),
                         ("Use USRNM:SECRETPW@[::1]:x/x@SECRET.KEY now", "Use [::1] now"), ("Use USRNM:SEC/RETPW@host.md/x@SECRET.KEY now", "Use host.md now"),
                         ("Use USRNM:SEC@RETPW.example;x@host.example now", "Use host.example now"), ("Use USRNM:SEC@a.b:x?k=@host.example now", "Use host.example now"),
-                        ("Use USRNM:SEC/RE@TPW.example@host.example now", "Use host.example now")):
+                        ("Use USRNM:SEC/RE@TPW.example@host.example now", "Use host.example now"),
+                        ("Use USRNM\ufe55SECRETPW@host.example now", "Use host.example now"), ("请发到邮箱\ufe55alice@example.com", "请发到邮箱\ufe55alice@example.com"),
+                        ("Write to bob\ufe55 alice@example.com today", "Write to bob\ufe55 alice@example.com today")):
         assert agents._shorten(said) == shown, said
