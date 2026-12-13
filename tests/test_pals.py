@@ -316,6 +316,7 @@ def test_main_shows_running_studio():
             assert settings.read_bytes() == saved
             assert_studio_link(output, wifi, port)
             assert pals.answers(port)
+            assert pals.studio_answers(port)
 
 
 @contextlib.contextmanager
@@ -354,6 +355,7 @@ def test_studio_answers_sends_only_a_keyless_loopback_get():
 
         def respond(peer):
             peer.sendall(version + b" 200 OK\r\n" + ICON_LENGTH + b"\r\n" + ICON)
+            peer.shutdown(socket.SHUT_WR)
             closed.append(peer.recv(1) == b"")
 
         with mock.patch.dict(os.environ, proxies), icon_peer(respond) as (port, requests):
@@ -390,6 +392,16 @@ def test_studio_answers_rejects_bad_replies():
         assert len(requests) == 1, requests
 
 
+def test_studio_answers_rejects_delayed_extra_byte():
+    def respond(peer):
+        peer.sendall(ICON_HEADERS + ICON)
+        time.sleep(0.05)
+        peer.sendall(b"x")
+
+    with icon_peer(respond) as (port, _):
+        assert not pals.studio_answers(port)
+
+
 def test_studio_answers_rejects_a_reset():
     def reset(peer):
         peer.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
@@ -400,12 +412,13 @@ def test_studio_answers_rejects_a_reset():
 
 def test_studio_answers_deadline():
     for chunks in (
+        [ICON_HEADERS + ICON],
         [ICON_HEADERS, ICON],
         [ICON_STATUS] + [b"X-Test: value\r\n"] * 8 + [ICON_LENGTH + b"\r\n" + ICON],
         [ICON_HEADERS] + [ICON[i:i + 384] for i in range(0, len(ICON), 384)],
     ):
         closed = []
-        interval = 2 if len(chunks) == 2 else 0.3
+        interval = 2 if len(chunks) <= 2 else 0.3
 
         def trickle(peer):
             for chunk in chunks:
