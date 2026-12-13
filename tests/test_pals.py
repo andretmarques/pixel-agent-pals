@@ -1,5 +1,5 @@
 """Checks for the command, the status line and the login service. Run with the others: python3 tests/test_agents.py"""
-import json, os, plistlib, subprocess, sys, tempfile, threading
+import errno, json, os, plistlib, socket, subprocess, sys, tempfile, threading
 from pathlib import Path
 from unittest import mock
 
@@ -216,14 +216,72 @@ def test_uninstall_leaves_other_folders_alone():
             pals.DATA = kept
 
 
+def test_serve_taken_port():
+    with socket.socket() as listener, tempfile.TemporaryDirectory() as tmp:
+        listener.bind(("127.0.0.1", 0))
+        listener.listen()
+        port = listener.getsockname()[1]
+        settings = Path(tmp) / "settings.json"
+        settings.write_text(json.dumps({"wifi": False, "port": port}))
+        saved = settings.read_bytes()
+        locked = Path(tmp) / "locked"  # an unreadable projects folder must not add a second line
+        (locked / "projects").mkdir(parents=True)
+        (locked / "projects").chmod(0)
+        try:
+            for config in (Path(tmp) / "missing", locked):
+                env = {**os.environ, "PIXEL_AGENT_PALS_HOME": tmp, "CLAUDE_CONFIG_DIR": str(config)}
+                r = subprocess.run([sys.executable, pals.__file__, "serve"], capture_output=True, text=True, env=env, timeout=10)
+                assert r.returncode == 0, r
+                assert r.stdout == "", r.stdout
+                assert r.stderr == f"Port {port} is already in use. Run pixel-agent-pals start\n", r.stderr
+        finally:
+            (locked / "projects").chmod(0o700)
+        assert settings.read_bytes() == saved
+
+
+def test_serve_failed_bind_skips_poller():
+    started = []
+    with mock.patch.object(server, "make_server", side_effect=OSError(errno.EADDRINUSE, "taken")), \
+         mock.patch.object(server.threading, "Thread", lambda *a, **k: started.append(k) or mock.Mock()):
+        try:
+            server.serve("127.0.0.1", 1)
+            assert False, "it must raise"
+        except OSError:
+            pass
+    assert started == [], "the poller must not start before the port is bound"
+
+
+def test_serve_other_error():
+    code = """
+import errno, pals, server
+from unittest import mock
+
+with mock.patch.object(server, "serve", side_effect=OSError(errno.EACCES, "bind denied")):
+    pals.main()
+"""
+    with tempfile.TemporaryDirectory() as tmp:
+        env = {**os.environ, "PIXEL_AGENT_PALS_HOME": tmp, "CLAUDE_CONFIG_DIR": str(Path(tmp) / "missing")}
+        r = subprocess.run([sys.executable, "-c", code, "serve"], capture_output=True, text=True, env=env,
+                           cwd=Path(pals.__file__).parent, timeout=10)
+        assert r.returncode != 0, r
+        assert "PermissionError" in r.stderr and "bind denied" in r.stderr, r.stderr
+        assert "Run pixel-agent-pals start" not in r.stdout + r.stderr, r
+
+
 def test_service_file():
     kept = pals.MAC
     try:
         pals.MAC = True
         plist = plistlib.loads(pals.service_file())
         assert plist["ProgramArguments"][-1] == "serve" and plist["EnvironmentVariables"]["PATH"] == os.environ["PATH"]
+        assert plist["RunAtLoad"] is True
+        keepalive = plist["KeepAlive"]
+        assert isinstance(keepalive, dict) and list(keepalive) == ["SuccessfulExit"], keepalive
+        assert keepalive["SuccessfulExit"] is False, keepalive
         pals.MAC = False
         unit = pals.service_file().decode()
         assert 'serve"\n' in unit and 'Environment="PATH=' in unit and "WantedBy=default.target" in unit
+        assert [line for line in unit.splitlines() if line.startswith("Restart=")] == ["Restart=on-failure"], unit
+        assert [line for line in unit.splitlines() if line.startswith("RestartSec=")] == ["RestartSec=5"], unit
     finally:
         pals.MAC = kept
