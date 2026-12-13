@@ -108,7 +108,11 @@ Codex sessions are robots. Astra carries a star, Sol a sun, Terra a mountain and
 
 To update, run the install command again. Your link and settings stay the same.
 
+When the studio is running, `pixel-agent-pals` shows its link without checking for tools again. Run `pixel-agent-pals start` to apply a new Codex folder and see which tools it finds.
+
 Set `CODEX_HOME` before installing or running `pixel-agent-pals start` to use a custom Codex folder. The login service saves the absolute path, expanding `~` and interpreting relative paths from the directory where you run the command. If the path names an unknown user, the studio skips Codex even when `~/.codex` exists.
+
+On Linux, if a login environment value contains an ASCII control character or invalid UTF-8, the command names the variable and exits. The running studio and its saved settings stay as they are.
 
 ## Privacy
 

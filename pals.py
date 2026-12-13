@@ -117,6 +117,9 @@ def service_file():
     if MAC:
         return plistlib.dumps({"Label": LABEL, "ProgramArguments": command, "EnvironmentVariables": env, "RunAtLoad": True, "KeepAlive": {"SuccessfulExit": False},
                                "StandardOutPath": str(LOG), "StandardErrorPath": str(LOG)})
+    for name, value in env.items():
+        if re.search(r"[\x00-\x1f\x7f\ud800-\udfff]", value):
+            sys.exit(f"Cannot start the studio. Use a value for {name} without control characters or invalid UTF-8 on Linux.")
     quote = lambda s: '"' + s.replace("\\", "\\\\").replace('"', '\\"').replace("%", "%%") + '"'
     lines = ["[Unit]", "Description=pixel-agent-pals", "[Service]", "ExecStart=" + " ".join(map(quote, command)).replace("$", "$$"),
              *(f"Environment={quote(f'{k}={v}')}" for k, v in env.items()), "Restart=on-failure", "RestartSec=5", "[Install]", "WantedBy=default.target"]
@@ -132,9 +135,9 @@ def stop():
     SERVICE.unlink(missing_ok=True)
 
 
-def install_service():
+def install_service(payload):
     SERVICE.parent.mkdir(parents=True, exist_ok=True)
-    SERVICE.write_bytes(service_file())
+    SERVICE.write_bytes(payload)
     if not MAC:
         quiet("systemctl", "--user", "daemon-reload")
         return quiet("systemctl", "--user", "enable", "--now", LABEL)
@@ -150,6 +153,7 @@ def start(wifi=None, port=None):
     """Runs the studio now and at every login. Choices are remembered for updates."""
     chosen = settings()
     chosen.update({k: v for k, v in (("wifi", wifi), ("port", port)) if v is not None})
+    payload = service_file()
     running = SERVICE.exists()
     stop()
     for _ in range(50 if running else 0):
@@ -160,7 +164,7 @@ def start(wifi=None, port=None):
     import server
     server.key()
     SETTINGS.write_text(json.dumps(chosen))
-    done = install_service()
+    done = install_service(payload)
     for _ in range(50):
         if answers(chosen["port"]):
             return show(chosen)
@@ -174,7 +178,7 @@ FOUND = {(True, True): "It shows your Claude Code agents and Codex sessions.", (
          (False, False): "Neither Claude Code nor Codex was found on this computer. The studio stays empty until one of them is installed."}
 
 
-def show(chosen, demo=False):
+def show(chosen, demo=False, *, reopening=False):
     """Prints the link and its code, and opens the scan page when a person is watching."""
     import qr, server  # not loaded by statusline, which runs after every reply
     place, port = server.address(chosen["wifi"]), chosen["port"]
@@ -188,7 +192,8 @@ def show(chosen, demo=False):
     print(f"\nThe studio: {link}")
     if not demo:
         print("It starts by itself when you log in. Remove it with: pixel-agent-pals uninstall")
-        print(FOUND[agents.claude() is not None, agents.codex_installed()])
+        if not reopening:
+            print(FOUND[agents.claude() is not None, agents.codex_installed()])
     sys.stdout.flush()
     screen = MAC or os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")
     if sys.stdout.isatty() and screen and not os.environ.get("SSH_CONNECTION"):
@@ -290,7 +295,7 @@ def main():
         print("This is the demo. Press Ctrl+C to close it.", flush=True)
         threading.Event().wait()
     elif given.command is None and given.wifi is None and given.port is None and SERVICE.exists() and studio_answers(chosen["port"]):
-        show(chosen)
+        show(chosen, reopening=True)
     else:
         start(given.wifi, given.port)
 
