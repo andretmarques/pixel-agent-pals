@@ -454,7 +454,10 @@ def claude():
 
 
 def listing():
-    done = subprocess.run([claude() or "claude", "agents", "--json"], capture_output=True, text=True, timeout=20, check=True)
+    command = claude()
+    if not command or not HOME.exists():
+        return []  # no Claude Code here: an empty studio, not a command that fails every refresh
+    done = subprocess.run([command, "agents", "--json"], capture_output=True, text=True, timeout=20, check=True)
     # A background agent left over from an old run has neither a process nor a transcript: nothing to show or open.
     return [a for a in json.loads(done.stdout) if a.get("pid") or transcript(a["sessionId"])]
 

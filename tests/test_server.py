@@ -1,9 +1,10 @@
 """Checks for the server, the key, the QR code and the poller. Run with the others: python3 tests/test_agents.py"""
 import http.client, json, os, tempfile, threading
+from unittest import mock
 
 import agents, qr
 import server as board
-from test_agents import call, row, text, transcript, use_root
+from test_agents import LISTING, call, row, text, transcript, use_root
 
 
 def test_the_poller_survives_a_damaged_history():
@@ -223,3 +224,24 @@ def test_blocked_folder_says_so():
         finally:
             agents.os.listdir = listdir
             board.shared.clear(); board.shared.update(kept)
+
+
+def test_a_studio_without_claude_code_is_empty_not_broken():
+    with tempfile.TemporaryDirectory() as tmp:
+        root = use_root(tmp)
+        board.make_server("127.0.0.1", 0).server_close()
+        transcript(root, "-x-app", "s1", [text("hi")])
+        rows = [{"sessionId": "s1", "cwd": "/x/app", "name": "Alpha", "status": "busy", "pid": 7}]
+        done = type("Done", (), {"stdout": json.dumps(rows)})
+        agents.listing = lambda: []
+        board.shared["previous"] = None
+        board.refresh()
+        empty = {k: v for k, v in board.shared["state"].items() if k != "now"}  # what main shows with no agents
+        agents.listing = LISTING
+        with mock.patch.object(agents, "claude", return_value="/x/claude"), mock.patch.object(agents.subprocess, "run", return_value=done):
+            board.refresh()
+        assert [a["name"] for r in board.shared["state"]["rooms"] for a in r["agents"]] == ["Alpha"]
+        with mock.patch.object(agents, "claude", return_value=None), mock.patch.object(agents.subprocess, "run") as run:  # gone between two refreshes
+            board.refresh()
+        assert run.call_count == 0 and "error" not in board.shared["state"]
+        assert {k: v for k, v in board.shared["state"].items() if k != "now"} == empty

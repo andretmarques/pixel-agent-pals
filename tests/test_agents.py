@@ -91,6 +91,7 @@ def use_root(tmp):
     agents._listed = None
     agents.PROJECTS = root / "projects"
     agents.SESSIONS = root / "sessions"
+    agents.HOME = root
     agents.HISTORY = places.HISTORY = root / "history.jsonl"  # places reads it to name rooms after a restart, server reads agents.HISTORY
     agents.PROJECTS.mkdir(exist_ok=True)
     agents.SESSIONS.mkdir(exist_ok=True)
@@ -223,9 +224,38 @@ def test_listing_drops_dead_background_agents():
         real = agents.subprocess.run
         agents.subprocess.run = lambda *a, **k: type("Done", (), {"stdout": json.dumps(rows)})
         try:
-            assert [a["sessionId"] for a in LISTING()] == ["open", "kept"]
+            with mock.patch.object(agents, "claude", return_value="/x/claude"):
+                assert [a["sessionId"] for a in LISTING()] == ["open", "kept"]
         finally:
             agents.subprocess.run = real
+
+
+def test_without_claude_code_nothing_runs_and_nothing_fails():
+    for found, home in ((None, False), ("/x/claude", False), (None, True)):  # no command, no folder, or only one of them
+        with tempfile.TemporaryDirectory() as tmp:
+            root = use_root(tmp)
+            agents.HOME = root if home else root / "missing"
+            agents.listing = LISTING
+            with mock.patch.object(agents, "claude", return_value=found), mock.patch.object(agents.subprocess, "run") as run:
+                s = agents.snapshot()
+                assert agents.tokens(s["now"])["total"] == 0 and agents.detail("s1") is None
+            assert run.call_count == 0 and s["rooms"] == [] and s["home"] == [], (found, home)
+
+
+def test_with_claude_code_the_listing_reaches_the_snapshot():
+    with tempfile.TemporaryDirectory() as tmp:
+        root = use_root(tmp)
+        transcript(root, "-x-app", "s1", [text("hi")])
+        rows = [{"sessionId": "s1", "cwd": "/x/app", "name": "Alpha", "status": "busy", "pid": 7}]
+        agents.listing = LISTING
+        done = type("Done", (), {"stdout": json.dumps(rows)})
+        with mock.patch.object(agents, "claude", return_value="/x/claude"), mock.patch.object(agents.subprocess, "run", return_value=done) as run:
+            real = agents.snapshot()
+        assert run.call_count == 1
+        agents.listing = lambda: rows
+        agents._labels.clear(), agents._known.clear()
+        expected = agents.snapshot()
+        assert {k: v for k, v in real.items() if k != "now"} == {k: v for k, v in expected.items() if k != "now"} and real["rooms"][0]["agents"][0]["name"] == "Alpha"
 
 
 def test_subagents_and_link():
