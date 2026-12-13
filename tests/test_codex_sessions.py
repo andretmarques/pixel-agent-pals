@@ -113,6 +113,19 @@ def test_codex_snapshot_reads_only_its_files():
                                item("AgentMessage", 6, text="MARKER-AGENT")],
                   meta={"cwd": str(alias), "creator_account_id": "MARKER-ACCOUNT", "creator_user_id": "MARKER-USER"})
         expected = [("No project", "ok")]
+        for folder in (home, home.parent):
+            (folder / ".git").mkdir()
+            (folder / ".git" / "config").write_text("MARKER-GIT")
+        (root / "outside" / ".git").mkdir(parents=True)
+        (root / "notes" / "sub").mkdir(parents=True)
+        (home / "link").symlink_to(root / "notes" / "sub", target_is_directory=True)
+        for sid, cwd, room in (("inside", workspace / "..", "No project"),
+                               ("up-two", workspace / "../..", "Home folder"),
+                               ("up-one", home / "..", "Home folder"),
+                               ("outside", home / "../outside", "outside"),
+                               ("linked", home / "link/..", "notes")):
+            write_log(home, sid, [ev("task_started", 0)], meta={"cwd": str(cwd)})
+            expected.append((room, sid))
         case_alias = home.with_name(home.name.swapcase()) / workspace.name
         if os.path.exists(case_alias):
             write_log(home, "case-alias", [ev("task_started", 0)], meta={"cwd": str(case_alias)})
@@ -125,8 +138,10 @@ def test_codex_snapshot_reads_only_its_files():
             return real(file, *args, **kwargs)
 
         with mock.patch("builtins.open", spy), mock.patch("io.open", spy), mock.patch.object(agents, "listing", return_value=[]):
-            state = agents.snapshot()
-            detail = agents.detail("ok")
+            with mock.patch.dict(os.environ, {"HOME": str(root.resolve())}):
+                state = agents.snapshot()
+                detail = agents.detail("ok")
+        assert os.path.realpath(home.parent / ".git" / "config") not in opened, opened
         inside = os.path.realpath(home / "sessions") + os.sep
         index = os.path.realpath(home / "session_index.jsonl")
         home_prefixes = (os.path.realpath(home) + os.sep, os.path.realpath(case_alias.parent) + os.sep)

@@ -597,8 +597,8 @@ _listed = None  # the list the last snapshot read; None before the first one
 _codex = {}  # id -> the Codex agent the last snapshot showed, for detail
 
 
-def _inside_codex_home(cwd, home):
-    path = Path(os.path.realpath(cwd))
+def _inside_codex_home(real, home):
+    path = Path(real)
     for ancestor in (path, *path.parents):
         try:
             if os.path.samefile(ancestor, home):
@@ -647,8 +647,9 @@ def snapshot():
                 cwd.encode("utf-8")  # Filesystem calls can accept surrogate-escaped bytes.
                 with suppress(FileNotFoundError):
                     os.stat(cwd)  # Surface invalid paths while preserving labels for missing folders.
-                if not _inside_codex_home(cwd, codex_home):
-                    where = project(cwd)
+                real = os.path.realpath(cwd)
+                if not _inside_codex_home(real, codex_home):
+                    where = project(real)
         except (OSError, ValueError):
             pass
         if a["state"] == "Idle" and now - a["since"] > HOME_SECONDS:
