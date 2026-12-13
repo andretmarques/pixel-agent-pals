@@ -3,6 +3,7 @@ import argparse, errno, json, os, plistlib, re, shutil, socket, subprocess, sys,
 from pathlib import Path
 
 import agents
+import helpers
 
 DATA = agents.DATA
 LAUNCHER = DATA / "run"           # written by install.sh
@@ -251,6 +252,7 @@ def uninstall():
     for leftover in (*DATA.glob("plan*.new"), DATA / "key.new"):  # temporary files a status line run or the server leaves when stopped before their replace
         if leftover.is_file():
             leftover.unlink(missing_ok=True)
+    helpers.cleanup(DATA)
     shutil.rmtree(DATA / "app")
     try:
         DATA.rmdir()
@@ -259,16 +261,33 @@ def uninstall():
     print("pixel-agent-pals is gone. Claude Code was never changed.")
 
 
+def attach(args):
+    if len(args) == 2:
+        try:
+            helpers.report(DATA, *args, None, agents.ACTIVE_SECONDS)
+            return
+        except ValueError:
+            pass
+        except OSError:
+            sys.exit("Could not save helper report.")
+    print("Usage: pixel-agent-pals attach PARENT CHILD", file=sys.stderr)
+    sys.exit(2)
+
+
 def main():
     parser = argparse.ArgumentParser(prog="pixel-agent-pals", description=__doc__)
-    parser.add_argument("command", nargs="?", choices=["start", "demo", "stop", "uninstall", "serve", "statusline"],
+    parser.add_argument("command", nargs="?", choices=["start", "demo", "stop", "uninstall", "serve", "statusline", "attach"],
                         help="start: run now and at login. demo: a made-up studio. stop: stop it. uninstall: remove it. statusline [your own command]: for Claude Code's status line setting, "
-                             "so the studio shows how much of your plan is used. Without a command: show the link, and start the studio if it is stopped")
+                             "so the studio shows how much of your plan is used. attach PARENT CHILD: report a cross-tool launch. Without a command: show the link, and start the studio if it is stopped")
     parser.add_argument("--local", dest="wifi", action="store_false", default=None, help="only this computer can open it")
     parser.add_argument("--wifi", dest="wifi", action="store_true", help="devices on the same network can open it (the default)")
     parser.add_argument("--port", type=port_number, help="7257 unless you choose another")
     if sys.argv[1:2] == ["statusline"]:  # everything after it is the person's own status line command
         return statusline(sys.argv[2:])
+    if sys.argv[1:2] == ["attach"]:
+        return attach(sys.argv[2:])
+    if "attach" in sys.argv[2:]:
+        return attach([])
     given = parser.parse_args()
     chosen = settings()
     if given.command == "stop":

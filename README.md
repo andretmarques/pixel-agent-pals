@@ -93,6 +93,28 @@ Codex sessions are robots. Helpers with a recorded parent appear at that agentâ€
 
 ![Top row shows Claude Code looks. Fable wears a wizard hat, Opus a crown, Sonnet a beret and Haiku a sprout. Unknown is grey with no hat. The violet coordinator wears a headset and has no desk. Bottom row shows Codex robots. Astra has a star, Sol a sun, Terra a mountain and Luna a crescent moon. The plain robot has a square antenna tip.](docs/cast.png)
 
+### Show a helper from the other tool
+
+A launcher can opt in by reporting a direct launch to the same Pals data folder the studio uses. The first ID is the launcher's root session and the second is the new session it started. Use lowercase UUIDs with the tool prefixes shown below. The variables come from your launcher.
+
+For Claude Code launching Codex, take `claude_session_id` from the caller's trusted hook input or the UUID used to launch that caller. Run the child with `codex exec --json` and take `thread_id` from its `thread.started` event on the child's own JSON output stream.
+
+```sh
+pixel-agent-pals attach "claude:$claude_session_id" "codex:$thread_id"
+```
+
+For Codex launching Claude Code, take `codex_session_id` from the caller's trusted hook input or the exact thread your launcher started. Generate a fresh lowercase UUID for `child_uuid`, then pass it to the new Claude Code session with `claude --session-id "$child_uuid"`. After the child starts, report the same UUID.
+
+```sh
+pixel-agent-pals attach "codex:$codex_session_id" "claude:$child_uuid"
+```
+
+A successful command exits silently, even if the logs have yet to appear. Repeat the command every 60 seconds while the child runs and stop renewing when it exits. Use the same pair on resume and report a new pair for a new session ID. Pals saves the two qualified IDs and the local report time in `helpers.txt` under its data folder. If you set `PIXEL_AGENT_PALS_HOME`, use the same value for the launcher and the studio.
+
+Both sessions must be visible to the studio's readers, and the child must be working with no helpers of its own. The child moves from its own desk to the parent desk and panel. Its name, mascot, model, effort and status go with it. Ordinary seating resumes when either session becomes ineligible, the report conflicts with another launch, or the report is more than 120 seconds old. That age runs from the last local report. Native Codex helper freshness runs from the last write to its log.
+
+![The recipe-box room with Luna helper Tess at a Claude Code desk and Sonnet helper Bea at a Codex desk](docs/mixed.png)
+
 ## Commands
 
 | Command | What it does |
@@ -103,6 +125,7 @@ Codex sessions are robots. Helpers with a recorded parent appear at that agentâ€
 | `pixel-agent-pals start --wifi` | Opens it to your local network again (the default) |
 | `pixel-agent-pals start --port NUMBER` | Uses another port instead of 7257 |
 | `pixel-agent-pals statusline` | Saves your plan's limits for the studio when Claude Code runs it as its status line |
+| `pixel-agent-pals attach PARENT CHILD` | Reports a direct launch between Claude Code and Codex to the local studio |
 | `pixel-agent-pals stop` | Stops it and takes it out of login |
 | `pixel-agent-pals uninstall` | Removes the app and everything it saved |
 

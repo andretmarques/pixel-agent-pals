@@ -92,6 +92,7 @@ def use_root(tmp):
     agents._lookup = None
     agents.PROJECTS = root / "projects"
     agents.SESSIONS = root / "sessions"
+    agents.DATA = root
     agents.HOME = root
     agents.claude = lambda: "/x/claude"  # tests start with Claude Code installed; one that tests its absence says otherwise
     agents.HISTORY = places.HISTORY = root / "history.jsonl"  # places reads it to name rooms after a restart, server reads agents.HISTORY
@@ -693,10 +694,12 @@ def make_repo(parent, name, worktree_of=None):
 
 if __name__ == "__main__":
     sys.modules["test_agents"] = sys.modules["__main__"]  # the other test files import their helpers from here
+    no_data = tempfile.TemporaryDirectory()
     others = [__import__(p.stem) for p in sorted(Path(__file__).parent.glob("test_*.py")) if p.stem != "test_agents"]
     for name, fn in [*globals().items(), *(item for m in others for item in vars(m).items())]:
         if name.startswith("test_") and callable(fn):
             agents._labels.clear(), agents._known.clear()  # room names outlive a test's folders
             agents._loaded[0], agents._lookup = False, None
+            agents.DATA = Path(no_data.name) / "missing"
             fn()
     print("ok")

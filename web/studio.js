@@ -340,13 +340,17 @@ function cast() {
       alive.add(id);
       if (actors.get(id)?.leaving) Object.assign(actors.get(id), { leaving: false, key: null });   // listed again: walk back from where it is
       const actor = place(id, z.project, spot, 'help');
-      Object.assign(actor, { helper: h, big: z.big });
+      Object.assign(actor, { helper: h, foreign: art.isRobot(a.family) !== art.isRobot(h.family), big: z.big });
       if (fresh) { actor.x = side(z.project, spot.x); actor.path = [{ zone: z.project, ...spot }]; }
     });
   });
-  for (const [id, actor] of actors) if (!alive.has(id) && !actor.leaving) {
-    if (actor.helper && !still.matches && plan.zones.some((z) => z.project === actor.zone)) Object.assign(actor, { leaving: true, path: exit(actor) });
-    else actors.delete(id);
+  for (const [id, actor] of actors) {
+    if (alive.has(id)) continue;
+    if (actor.foreign && alive.has(actor.helper.id)) actors.delete(id);
+    else if (!actor.leaving) {
+      if (actor.helper && !still.matches && plan.zones.some((z) => z.project === actor.zone)) Object.assign(actor, { leaving: true, path: exit(actor) });
+      else actors.delete(id);
+    }
   }
 }
 const helperSpot = (z, i, n) => ({ x: Math.round(z.seats[i].x - z.deskW / 2 + (z.big ? 14 : 8)), y: z.ground + (n + 1) * z.pitch - 2 });
@@ -882,7 +886,10 @@ function render() {
 function withLeavers(next) {
   const home = new Set(next.home.map((a) => a.id));
   const rooms = next.rooms.map((r) => ({ ...r, agents: [...r.agents] }));
+  const attached = new Set(rooms.flatMap((r) => r.agents.flatMap((a) =>
+    a.subagents.filter((h) => art.isRobot(a.family) !== art.isRobot(h.family)).map((h) => h.id))));
   for (const old of data.rooms) for (const a of old.agents) {
+    if (attached.has(a.id)) { missed.delete(a.id); actors.delete(a.id); continue; }
     const inNext = next.rooms.some((r) => r.agents.some((x) => x.id === a.id));
     if (inNext) { missed.delete(a.id); continue; }
     if (still.matches || !actors.has(a.id)) { missed.delete(a.id); continue; }   // nothing to watch: it is simply gone
