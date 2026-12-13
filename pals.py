@@ -184,11 +184,7 @@ def show(chosen, demo=False):
     print(f"\nThe studio: {link}")
     if not demo:
         print("It starts by itself when you log in. Remove it with: pixel-agent-pals uninstall")
-        try:
-            claude = agents.present() is not None
-        except OSError:  # a folder without its command (FileNotFoundError) or one the system blocks
-            claude = False
-        print(FOUND[claude, agents.codex_installed()])
+        print(FOUND[agents.claude() is not None, agents.codex_installed()])
     sys.stdout.flush()
     screen = MAC or os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")
     if sys.stdout.isatty() and screen and not os.environ.get("SSH_CONNECTION"):

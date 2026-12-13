@@ -269,7 +269,7 @@ def test_codex_installed_never_raises():
         finally:
             (tmp / "locked").chmod(0o700)
         with mock.patch.dict(os.environ, {"HOME": str(tmp)}):
-            os.environ.pop("CODEX_HOME")
+            os.environ.pop("CODEX_HOME", None)
             assert agents.codex_folder() == tmp / ".codex"
             os.environ["CODEX_HOME"] = "~/x"
             assert agents.codex_folder() == tmp / "x"

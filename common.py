@@ -4,6 +4,7 @@ from pathlib import Path
 
 
 DATA = Path(os.environ.get("PIXEL_AGENT_PALS_HOME") or Path.home() / ".local/share/pixel-agent-pals")  # key, history and settings
+SYNTHETIC = "<synthetic>"
 
 
 def codex_folder():
@@ -12,7 +13,6 @@ def codex_folder():
 
 def codex_installed():
     return os.path.isdir(codex_folder())  # not Path.is_dir: on Python 3.9 it raises PermissionError under a folder the user cannot enter
-SYNTHETIC = "<synthetic>"
 
 
 def parse(text):

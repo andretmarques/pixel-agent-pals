@@ -11,7 +11,7 @@ from pathlib import Path
 
 import agents  # looked up at call time: agents.py will import this module
 from clean import INVISIBLE, PREFIX, _asked, _condense, _headline, _shorten, _title
-from common import _number, parse
+from common import _number, codex_folder, parse
 from turns import describe_tool
 
 HEAD = 1_000_000  # bytes read from a log's start, as agents.first_request reads
@@ -419,7 +419,7 @@ def _root_agent(facts, size, mtime, now, names):
 
 def _collect(now, enriched):
     now = time.time() if now is None else now
-    home = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex").expanduser()
+    home = codex_folder()
     folder = home / "sessions"
     try:
         paths = [] if folder.is_symlink() else list(folder.glob("*/*/*/rollout-*.jsonl"))

@@ -621,8 +621,11 @@ def snapshot():
     here = rows is not None
     global _listed, _codex
     sessions = session_info() if here else {}
-    rooms, home, leads = {}, [], recent_leads(now) if here else {}  # an empty listing still calls it: it prunes _places
-    _listed = rows = rows if here else []  # a detail request reads this, so it starts no command of its own
+    rooms, home = {}, []
+    leads = recent_leads(now) if here else {}  # an empty listing still calls it: it prunes _places
+    if not here:
+        rows = []
+    _listed = rows  # a detail request reads this, so it starts no command of its own
     listed = [(agent, transcript(agent["sessionId"])) for agent in rows]  # one search of the projects folder serves both
     gone = replaced([log for _, log in listed])
     for agent, log in listed:
