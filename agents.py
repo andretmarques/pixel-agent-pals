@@ -14,6 +14,7 @@ from turns import PLAN_TOOLS, activity, context, describe_tool, finished, progre
 from places import HISTORY, UNPLACED, _known, _labels, _loaded, _rooms, label, origin, project, repository, room
 from history import KEEP_SECONDS, _counted, people, recap, record
 from leads import LEAD, _leads, coordinator, lead_names, replaced, with_leads
+import codex
 
 HOME = Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude")
 PROJECTS = HOME / "projects"
@@ -592,14 +593,15 @@ def plan(now):
 
 
 _listed = None  # the list the last snapshot read; None before the first one
+_codex = {}  # id -> the Codex agent the last snapshot showed, for detail
 
 
 def snapshot():
     now = time.time()
     rows = listing()
-    global _listed
+    global _listed, _codex
     if rows is None:
-        _listed = []
+        _listed, _codex = [], {}
         return {"now": now, "today": None, "tokens": tokens(now, here=False), "plan": None, "home": [], "rooms": []}
     sessions = session_info()
     rooms, home, leads = {}, [], recent_leads(now)
@@ -620,6 +622,19 @@ def snapshot():
             home.append({**a, "project": where, "since": sign})
         else:
             rooms.setdefault(where, []).append(a)
+    shown = {a["id"] for people in rooms.values() for a in people} | {a["id"] for a in home}
+    found = {}
+    for a, cwd in codex.sessions(now):
+        if a["id"] in shown:
+            continue  # shortcut: resumed sessions can have two logs, newest first; remove once the reader deduplicates
+        shown.add(a["id"])
+        where = room(a["id"], cwd, [], None) if cwd and os.path.isabs(cwd) else UNPLACED[0]
+        if a["state"] == "Idle" and now - a["since"] > HOME_SECONDS:
+            home.append({**a, "project": where})
+        else:
+            rooms.setdefault(where, []).append(a)
+        found[a["id"]] = a
+    _codex = found
     for sid in [k for k, v in _rooms.items() if v[1] < now - KEEP_SECONDS]:  # not on one missed listing: the agent may be back
         del _rooms[sid]
     # A log that is gone (modified() is 0) is forgotten now. A log nobody changed for a day is forgotten when its offset is under READ, which
@@ -644,7 +659,8 @@ def detail(session_id):
             return None
     agent = next((a for a in (rows or []) if a.get("sessionId") == session_id), None)
     if agent is None:
-        return None
+        hit = _codex.get(session_id)
+        return {**hit, "steps": [], "message": None} if hit is not None else None
     log = transcript(session_id)
     seen = _cached(log)  # once: each read of a long log moves on in it
     steps, message = [], None

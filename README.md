@@ -2,7 +2,7 @@
 
 # pixel-agent-pals
 
-See every Claude Code agent on your computer at a glance, on any screen on your local network: a tablet, a phone, a spare laptop or a second monitor. Each project is a room, each agent has a desk, and an agent that needs an answer gets up and walks to the front desk.
+See every Claude Code agent and Codex session on your computer at a glance, on any screen on your local network: a tablet, a phone, a spare laptop or a second monitor. Each project is a room, each agent has a desk, and an agent that needs an answer gets up and walks to the front desk.
 
 ## Install
 
@@ -24,13 +24,13 @@ It works on macOS and Linux with Python 3.9 or newer, which you most likely have
 
 ### Answer the agent that's waiting for you
 
-An agent with a question stops working until you notice. Here it walks to the front desk, plays a short chime once, and holds up the question so you can read it from your chair. A long question shows its first three lines and ends in an ellipsis; tap it to read the rest.
+An agent with a question stops working until you notice. Here it walks to the front desk, plays a short chime once, and holds up the question so you can read it from your chair. When a Codex session needs you to approve a command, it walks to the front desk and holds up the reason Codex gave for asking. A long question shows its first three lines and ends in an ellipsis; tap it to read the rest.
 
 ![A mascot at the front desk with the question: Should the crater photo stay on phones, or make room for the sign-up button?](docs/question.png)
 
 ### Keep track of several projects at once
 
-Every desk shows the agent's name, model, effort, status, time on the task and how far through its task list it is. On a narrow desk, the time and the word beside the effort bars give way when there's no room, and with large text the step count can too. Tap the agent to see all of it. The speech bubble says what it's doing right now. On a crowded screen it keeps to one line, and it is left out where its mascot has no room above it; tap the agent to see its recent steps. Six projects with twelve agents fit on one screen the size of an iPad, whichever way you hold it. When the rooms run short of space, the desks get narrower and the walls lower, so the rooms never scroll and the front desk stays at the bottom. An agent sits in the room of the project its last tool calls touched, which may not be the folder it started in. An agent keeps the name you gave it. Without one it gets the title Claude Code wrote for the session, or its first request until a title arrives. Links in those show only the site's name. When two projects share a folder name, the second one to appear shows the folder above it too. Clones of the same repository, such as a temporary one, share a room. Each room picks its wall color, curtains, posters and shelf from the project's name, so you can tell rooms apart at a glance.
+Every desk shows the agent's name, model, effort, status, time on the task and how far through its task list it is. On a narrow desk, the time and the word beside the effort bars give way when there's no room, and with large text the step count can too. Tap the agent to see all of it. The speech bubble says what it's doing right now. On a crowded screen it keeps to one line, and it is left out where its mascot has no room above it; tap the agent to see its recent steps. Six projects with twelve agents fit on one screen the size of an iPad, whichever way you hold it. When the rooms run short of space, the desks get narrower and the walls lower, so the rooms never scroll and the front desk stays at the bottom. An agent sits in the room of the project its last tool calls touched, which may not be the folder it started in. A Codex session sits with the Claude Code agents in the room for its project folder. An agent keeps the name you gave it. Without one it gets the title Claude Code wrote for the session, or its first request until a title arrives. A Codex session shows the name Codex gave its thread, or its first request. Links in those show only the site's name. When two projects share a folder name, the second one to appear shows the folder above it too. Clones of the same repository, such as a temporary one, share a room. Each room picks its wall color, curtains, posters and shelf from the project's name, so you can tell rooms apart at a glance.
 
 The desks tell you how it's going without reading a word:
 
@@ -47,7 +47,7 @@ A Claude project's coordinator runs in the cloud and starts threads, some of whi
 
 ### Watch your plan and your tokens
 
-The whiteboard shows how many tokens your agents used today and, once you turn it on, how much of your Claude plan's 5-hour and weekly limits is used. Tap it for when each limit resets, the tokens of each project, and a timeline of when each agent worked today. The token count leaves out what Claude Code reread from its cache, which counts the same text again and again.
+The whiteboard shows how many tokens your Claude Code agents used today and, once you turn it on, how much of your Claude plan's 5-hour and weekly limits is used. Tap it for when each limit resets, the tokens of each project, and a timeline of when each agent worked today. The token count leaves out what Claude Code reread from its cache, which counts the same text again and again.
 
 ![The Today panel open beside the studio, with the plan's limits, the tokens of each project and a timeline for each agent](docs/today.png)
 
@@ -89,7 +89,7 @@ On a TV across the room, add `?tv` to the end of the link. When an agent asks a 
 
 For Claude Code, the hat tells you the model. Fable wears a wizard hat, Opus a crown, Sonnet a beret and Haiku a sprout. The bars next to the model show the effort level. Subagents show up as small helpers in front of the desk they work for. A project coordinator is violet and wears a headset because your computer can't see which model a coordinator uses. It has no desk. It stands at the end of its threads' first row with its project's name on a tag at its feet.
 
-In the demo, Claude Code agents share the studio with Codex robots. Astra carries a star, Sol a sun, Terra a mountain and Luna a crescent moon. Other Codex models use a plain robot. An unknown model is grey and has no hat.
+Codex sessions are robots. Astra carries a star, Sol a sun, Terra a mountain and Luna a crescent moon. Other Codex models use a plain robot. An unknown model is grey and has no hat.
 
 ![Top row shows Claude Code looks. Fable wears a wizard hat, Opus a crown, Sonnet a beret and Haiku a sprout. Unknown is grey with no hat. The violet coordinator wears a headset and has no desk. Bottom row shows Codex robots. Astra has a star, Sol a sun, Terra a mountain and Luna a crescent moon. The plain robot has a square antenna tip.](docs/cast.png)
 
@@ -110,13 +110,15 @@ To update, run the install command again. Your link and settings stay the same.
 
 ## Privacy
 
-The studio reads Claude Code's own files on your computer and sends nothing to the internet. It is read-only: it can't reply to an agent, approve anything or edit a file. It never changes your Claude Code settings: the status line is a line you add yourself.
+The studio reads Claude Code's and Codex's own files on your computer and sends nothing to the internet. It is read-only: it can't reply to an agent, approve anything or edit a file. It never changes your Claude Code or Codex settings. You add the status line yourself.
 
 Your link contains a random key. Anyone on your network who has the link can read your project names and what your agents write, so treat it like a password. The connection isn't encrypted. On a network you don't trust, use `--local`. [SECURITY.md](SECURITY.md) has the details.
 
 ## Good to know
 
-- Claude Code doesn't document the files this reads, so an update can break a label until this project catches up. It was built against Claude Code 2.1.
+- Claude Code and Codex don't document the files the studio reads. An update to either can break a label until the studio catches up. The studio was built against Claude Code 2.1.
+- Codex sessions show up only if Claude Code is also installed. Codex sub-threads stay out of the studio.
+- Codex writes no record when it closes. A session closed mid-turn can show as working for up to 30 minutes. A finished session stays on the gone-home list for a day.
 - Some permission prompts don't show as "Needs you", because Claude Code still reports the agent as busy.
 - Browsers only allow sound after you tap the page once. An iPad or iPhone needs another tap after it locks.
 - macOS gets daily use. Linux only has the automatic tests so far, so please [report what breaks](https://github.com/andretmarques/pixel-agent-pals/issues).
