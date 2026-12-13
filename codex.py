@@ -85,7 +85,8 @@ def _question(text):
     return _title(body) or WAITING  # shortcut: a template literal (backticks) is not read, it shows "Waiting for your answer"
 
 
-def _read(path, size, mtime, now, names):
+def _parse(path):
+    """What a log says, apart from what depends on the time or the index: None for a sub-thread or a log with no id."""
     meta, asked, first = _head(path)
     sid, source = meta.get("id"), meta.get("source")
     if not isinstance(sid, str) or isinstance(source, dict) and "subagent" in source:
@@ -113,6 +114,19 @@ def _read(path, size, mtime, now, names):
             args = p.get("input")
             if isinstance(args, str) and p.get("call_id") not in outputs and ESCALATED.search(args):
                 ask = (rec, _question(args))
+    return sid, meta.get("cwd"), asked, first, life, ctx, doing, ask
+
+
+_cache = {}  # path -> ((size, mtime, agents.CAP), _parse result); a log is read again only when its key changes
+
+
+def _read(path, size, mtime, now, names):
+    key = (size, mtime, agents.CAP)
+    if path not in _cache or _cache[path][0] != key:
+        _cache[path] = key, _parse(path)
+    if _cache[path][1] is None:
+        return None
+    sid, meta_cwd, asked, first, life, ctx, doing, ask = _cache[path][1]
     ended = life is not None and life.get("type") == "event_msg" and _payload(life).get("type") in ENDS
     started = life is None and size > agents.CAP or life is not None and not ended  # a turn older than the tail is still running
     working = started and now - mtime <= agents.HOME_SECONDS  # shortcut: no pid in the logs, so a killed Codex shows Working up to HOME_SECONDS; upgrade if Codex writes its process
@@ -121,7 +135,7 @@ def _read(path, size, mtime, now, names):
     model = ctx.get("model") if isinstance(ctx.get("model"), str) else None
     name = _title(names[sid], True) if isinstance(names.get(sid), str) else None
     stamps = [agents._when(ask[0]) if state == "Needs you" else None, agents._when(life) if life else None, mtime]
-    cwd = ctx.get("cwd") if isinstance(ctx.get("cwd"), str) else meta.get("cwd")
+    cwd = ctx.get("cwd") if isinstance(ctx.get("cwd"), str) else meta_cwd
     agent = {"id": sid, "name": name or asked or "Unnamed agent", "family": family(model), "model": (_title(model) if model else None) or "Unknown model",
              "effort": ctx.get("effort") if isinstance(ctx.get("effort"), str) else None, "state": state,
              "activity": "" if state == "Idle" else ask[1] if state == "Needs you" else doing or "Thinking",
@@ -133,7 +147,7 @@ def _read(path, size, mtime, now, names):
 def sessions(now=None):
     """(agent, folder) for each Codex session that changed within KEEP_SECONDS, newest log first. Sub-threads are left out."""
     now = time.time() if now is None else now
-    home = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex")
+    home = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex").expanduser()
     inside = os.path.realpath(home / "sessions") + os.sep
     try:
         paths = list((home / "sessions").glob("*/*/*/rollout-*.jsonl"))
@@ -147,12 +161,15 @@ def sessions(now=None):
             continue  # removed after the listing
         if now - st.st_mtime <= agents.KEEP_SECONDS and os.path.realpath(p).startswith(inside):  # a link out of sessions/ is not followed
             logs.append((st.st_mtime, st.st_size, p))
-    names, found = _names(home), []
+    for gone in set(_cache) - {p for _, _, p in logs}:
+        del _cache[gone]
+    names, found, seen = _names(home), [], set()
     for mtime, size, p in sorted(logs, key=lambda x: -x[0]):
         try:
             got = _read(p, size, mtime, now, names)
         except (OSError, ValueError, TypeError, AttributeError, KeyError):
             continue  # one damaged log never empties the list
-        if got:
+        if got and got[0]["id"] not in seen:  # a resumed thread's older log is left out
+            seen.add(got[0]["id"])
             found.append(got)
     return found
