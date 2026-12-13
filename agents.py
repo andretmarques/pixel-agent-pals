@@ -454,14 +454,21 @@ def claude():
 
 
 def present():
-    """Claude Code's command when it is installed and has been used, else None: without it nothing of Claude's is shown."""
-    return HOME.exists() and claude() or None
+    """Return the command, or None without a config folder. Raise if the folder exists but the command is missing."""
+    if not HOME.exists():
+        return None
+    command = claude()
+    if not command:
+        raise FileNotFoundError("claude")
+    return command
 
 
 def listing():
     command = present()
-    if not command:
-        return []  # an empty studio, not a command that fails every refresh
+    if command is None:
+        return None
+    if PROJECTS.exists():
+        os.listdir(PROJECTS)  # raises when the system blocks this folder; a search would only find nothing
     done = subprocess.run([command, "agents", "--json"], capture_output=True, text=True, timeout=20, check=True)
     return [a for a in json.loads(done.stdout) if transcript(a["sessionId"])]
 
@@ -523,11 +530,16 @@ def _read_usage(path, state, limit, day):
     return state.offset - start
 
 
-def tokens(now):
+def tokens(now, here=None):
     """Tokens Claude Code sent and received since midnight, helpers included: the total and by project, most first.
     A session counts in the room it sits in, else the project of its folder. Each refresh reads at most USAGE_LIMIT bytes of logs,
     but it finishes a line that is begun, so it can pass the limit by one line."""
-    if not present():
+    if here is None:
+        try:
+            here = present() is not None
+        except FileNotFoundError:
+            here = False
+    if not here:
         return {"total": 0, "projects": []}  # transcripts left behind by a Claude Code that is gone are not counted
     midnight, day = time.mktime(time.localtime(now)[:3] + (0, 0, 0, 0, 0, -1)), time.localtime(now)[:3]
     logs = [*PROJECTS.glob("*/*.jsonl"), *PROJECTS.glob("*/*/subagents/**/agent-*.jsonl")]
@@ -573,13 +585,15 @@ _listed = None  # the list the last snapshot read; None before the first one
 
 def snapshot():
     now = time.time()
-    if PROJECTS.exists():
-        os.listdir(PROJECTS)  # raises when the system blocks this folder; a search would only find nothing
+    rows = listing()
+    global _listed
+    if rows is None:
+        _listed = []
+        return {"now": now, "today": None, "tokens": tokens(now, here=False), "plan": None, "home": [], "rooms": []}
     sessions = session_info()
     rooms, home, leads = {}, [], recent_leads(now)
-    global _listed
-    _listed = listing()  # a detail request reads this, so it starts no command of its own
-    listed = [(agent, transcript(agent["sessionId"])) for agent in _listed]  # one search of the projects folder serves both
+    _listed = rows  # a detail request reads this, so it starts no command of its own
+    listed = [(agent, transcript(agent["sessionId"])) for agent in rows]  # one search of the projects folder serves both
     gone = replaced([log for _, log in listed])
     for agent, log in listed:
         if coordinator(log) in gone:  # its project was deleted and made again: the threads leave with their coordinator
@@ -604,14 +618,20 @@ def snapshot():
         if now - changed > KEEP_SECONDS and (not changed or f.offset < READ):
             _followed.pop(log, None)
     with_leads(rooms)
-    return {"now": now, "today": None, "tokens": None, "plan": plan(now) if present() else None, "home": sorted(home, key=lambda a: a["name"].lower()),
+    return {"now": now, "today": None, "tokens": None, "plan": plan(now), "home": sorted(home, key=lambda a: a["name"].lower()),
             "rooms": [{"project": name, "agents": rows} for name, rows in sorted(rooms.items(), key=lambda r: r[0].lower())]}
 
 
 def detail(session_id):
     """The panel for one listed agent. The id is only matched, never turned into a path."""
     now = time.time()
-    agent = next((a for a in (listing() if _listed is None else _listed) if a.get("sessionId") == session_id), None)
+    rows = _listed
+    if rows is None:
+        try:
+            rows = listing()
+        except (FileNotFoundError, PermissionError):
+            return None
+    agent = next((a for a in (rows or []) if a.get("sessionId") == session_id), None)
     if agent is None:
         return None
     log = transcript(session_id)

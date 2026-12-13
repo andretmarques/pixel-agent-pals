@@ -252,18 +252,50 @@ def test_without_claude_code_nothing_runs_and_nothing_fails():
             reply = {"type": "assistant", "sessionId": "s1", "cwd": str(root), "timestamp": time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime(now)),
                      "message": {"id": "m1", "model": "claude-opus-5-5", "usage": {"input_tokens": 42}, "content": []}}
             transcript(root, "-x-app", "s1", [reply])  # what a Claude Code that is gone leaves behind
-            agents.PLAN = root / "plan.json"
-            agents.PLAN.write_text(json.dumps({"five_hour": {"used_percentage": 5, "resets_at": now + 3600}}))
+            plan = root / "plan.json"
+            plan.write_text(json.dumps({"five_hour": {"used_percentage": 5, "resets_at": now + 3600}}))
             agents._usage.clear()
             agents.HOME = root if home else root / "missing"
             agents.listing = LISTING
-            with mock.patch.object(agents, "claude", return_value=found), mock.patch.object(agents.subprocess, "run", return_value=type("Done", (), {"stdout": "[]"})) as run:
+            done = type("Done", (), {"stdout": "[]"})
+            with mock.patch.object(agents, "PLAN", plan), mock.patch.object(agents, "claude", return_value=found), \
+                    mock.patch.object(agents.subprocess, "run", return_value=done) as run:
                 assert agents.detail("s1") is None, "a panel request before any snapshot starts no command"
-                s = agents.snapshot()
-                present = bool(found and home)
-                assert s["plan"] == ({"hours": {"used": 5, "resets": now + 3600}} if present else None), (found, home)
-                assert agents.tokens(now)["total"] == (42 if present else 0), (found, home)
-            assert bool(run.call_count) == present and s["rooms"] == [] and s["home"] == [], (found, home)
+                run.reset_mock()
+                available = bool(found and home)
+                with mock.patch.object(agents, "present", wraps=agents.present) as probe:
+                    if available:
+                        s = agents.snapshot()
+                    else:
+                        projects = mock.Mock()
+                        projects.exists.side_effect = projects.glob.side_effect = PermissionError("projects")
+                        if not home:
+                            agents._listed = [{"sessionId": "s1", "cwd": "/x/app", "name": "Alpha"}]
+                        with mock.patch.object(agents, "PROJECTS", projects), \
+                                mock.patch.object(agents, "session_info", wraps=agents.session_info) as sessions, \
+                                mock.patch.object(agents, "plan", wraps=agents.plan) as read_plan:
+                            if home:
+                                try:
+                                    agents.snapshot()
+                                except FileNotFoundError:
+                                    pass
+                                else:
+                                    assert False, "HOME without the command must report it missing"
+                            else:
+                                s = agents.snapshot()
+                                assert agents._listed == [] and agents.detail("s1") is None
+                                assert s["tokens"] == {"total": 0, "projects": []}
+                            projects.exists.assert_not_called()
+                            projects.glob.assert_not_called()
+                            sessions.assert_not_called()
+                            read_plan.assert_not_called()
+                            run.assert_not_called()
+                assert probe.call_count == 1, (found, home)
+                assert agents.tokens(now)["total"] == (42 if available else 0), (found, home)
+                if available or not home:
+                    assert s["plan"] == ({"hours": {"used": 5, "resets": now + 3600}} if available else None), (found, home)
+                    assert s["rooms"] == [] and s["home"] == [], (found, home)
+                assert bool(run.call_count) == available, (found, home)
 
 
 def test_with_claude_code_the_listing_reaches_the_snapshot():
