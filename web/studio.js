@@ -755,7 +755,7 @@ function fillPanel(a, note) {
       const open = el('a', 'open', 'Open in Claude');
       open.href = a.link; open.target = '_blank'; open.rel = 'noopener';
       parts.push(open);
-    } else if (!note) parts.push(el('p', 'note', 'Remote Control is off for this session, so it can only be opened on your computer.'));
+    } else if (!note && !art.isRobot(a.family)) parts.push(el('p', 'note', 'Remote Control is off for this session, so it can only be opened on your computer.'));
     const lead = a.lead && everyone().find((x) => x.id === a.lead);
     if (lead) parts.push(el('section', '', el('h3', '', 'Started by'), el('ul', '', pick(lead, 'Runs in the cloud'))));
     if (a.pulls?.length) parts.push(el('section', '', el('h3', '', 'Pull requests it opened'), el('ul', '', ...a.pulls.map((link) => {

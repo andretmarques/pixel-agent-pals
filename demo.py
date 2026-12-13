@@ -5,7 +5,8 @@ from agents import HOME_SECONDS, with_leads
 
 clock = time.time
 LOOP = 90
-MODELS = {"fable": "Fable 5.2", "opus": "Opus 5.5", "sonnet": "Sonnet 5.5", "haiku": "Haiku 5.5"}
+MODELS = {"fable": "Fable 5.2", "opus": "Opus 5.5", "sonnet": "Sonnet 5.5", "haiku": "Haiku 5.5",
+          "codex-astra": "Codex Astra", "codex-sol": "Codex Sol", "codex-terra": "Codex Terra", "codex-luna": "Codex Luna", "codex": "Codex"}
 HELPERS = [("Search the docs", "haiku", "low"), ("Review the change", "sonnet", "high")]
 # project, name, model, effort, tasks done at the start, all tasks, minutes on it, and what happens from each second of the loop;
 # a ninth value names the Claude project coordinator that started it. A state may end in " done" (finished its turn) or " trouble" (a test failed).
@@ -22,11 +23,19 @@ CAST = [
     ("moonbase-app", "Tidy the sound settings", "sonnet", "low", 3, 3, 52, [(0, "Home", "")]),
     ("recipe-box", "Import grandma's recipes", "sonnet", "high", 5, 8, 38,
      [(0, "Working", "Turn 214 scanned cards into text"), (40, "Waiting", "Waiting on 1 background command"), (70, "Working trouble", "Run the import tests")]),
+    ("bike-route-finder", "Avoid steep hills", "codex-astra", "max", 3, 7, 52, [(0, "Working", "Compare three elevation maps")]),
+    ("bike-route-finder", "Write the trail guide", "codex-sol", "medium", 1, 5, 6, [(0, "Working", "Writing trails.md")]),
+    ("plant-diary", "Remind me to water", "codex-terra", "medium", 2, 4, 17, [(0, "Working trouble", "Run the reminder tests")]),
+    ("plant-diary", "Sort the photo album", "codex-luna", "low", 4, 4, 3, [(0, "Idle", "")]),
+    ("recipe-box", "Convert cups to grams", "codex", "medium", 2, 3, 5, [(0, "Working", "Editing units.py")]),
 ]
+ROBOTS = CAST[6:]
 # Seconds worked so far today by project and agent; the totals are summed from these rows.
 DAY = {"moonbase-app": [("Build the launch countdown", "opus", 8640), ("Fix the landing page on phones", "sonnet", 3240)],
        "pocket-synth": [("Design the new sound engine", "fable", 5760), ("Rename the presets", "haiku", 720)],
        "recipe-box": [("Import grandma's recipes", "sonnet", 3240)]}
+for project, name, family, _, _, _, minutes, _ in ROBOTS:
+    DAY.setdefault(project, []).append((name, family, minutes * 60))
 TODAY = {"projects": sorted(({"project": p, "seconds": sum(s for *_, s in rows), "agents": [{"name": n, "family": f, "seconds": s} for n, f, s in rows]}
                              for p, rows in DAY.items()), key=lambda p: -p["seconds"])}
 TODAY["seconds"] = sum(p["seconds"] for p in TODAY["projects"])
@@ -45,7 +54,7 @@ def _agent(index, now):
     return {"id": f"demo-{index}", "name": name, "family": family, "model": MODELS[family], "effort": effort, "state": "Idle" if home else state, "activity": activity,
             "done": mark == "done", "context": CONTEXT[index] if index < len(CONTEXT) else 0.25, "trouble": mark == "trouble", "pulls": PULLS.get(index, []),
             "progress": [min(total, done + (working and into >= 30)), total], "since": now - minutes * 60 - (into - began if home else 0) if working or home else now - into + began - 60,
-            "link": "https://claude.ai/code",
+            "link": None if CAST[index] in ROBOTS else "https://claude.ai/code",
             "subagents": [{"id": f"h{i}", "name": n, "family": f, "model": MODELS[f], "effort": e, "state": "Working"} for i, (n, f, e) in enumerate(helpers)],
             "lead": lead[0] if lead else None, "team": None}
 

@@ -27,15 +27,10 @@ web = server.make_server("localhost", 7257)  # still this computer only, but the
 threading.Thread(target=web.serve_forever, daemon=True).start()
 URL = f"http://localhost:7257/{server.key()}/"
 
-# Seven more agents for the picture of a full studio.
+# Two more agents for the picture of a full studio.
 CROWD = [
-    ("bike-route-finder", "Avoid steep hills", "opus", "max", 3, 7, 52, [(0, "Working", "Compare three elevation maps")]),
-    ("bike-route-finder", "Write the trail guide", "haiku", "medium", 1, 5, 6, [(0, "Working", "Writing trails.md")]),
-    ("plant-diary", "Remind me to water", "sonnet", "medium", 2, 4, 17, [(0, "Working trouble", "Run the reminder tests")]),
-    ("plant-diary", "Sort the photo album", "haiku", "low", 4, 4, 3, [(0, "Idle", "")]),
     ("tiny-library", "Scan book covers", "opus", "high", 1, 3, 28, [(0, "Needs you", "Two editions share this cover. Keep both?")]),
     ("tiny-library", "Speed up the search", "fable", "xhigh", 5, 6, 64, [(0, "Working", "Measure the slowest searches")]),
-    ("recipe-box", "Convert cups to grams", "haiku", "medium", 2, 3, 5, [(0, "Working", "Editing units.py")]),
 ]
 
 agents.lead_names["chan_01DemoLibrary"] = "Library app"
@@ -124,9 +119,9 @@ def main():
             page = studio(browser, 1180, 820, 25)
             save(page, "question")
             few = demo.CAST
-            demo.CAST = sorted(few + CROWD, key=lambda row: row[0])
+            demo.CAST = few + CROWD
             save(studio(browser, 1180, 820, 25), "crowd")
-            demo.CAST = sorted(few + TEAM, key=lambda row: row[0])
+            demo.CAST = few + TEAM
             team = studio(browser, 1180, 820, 6)
             team.click('[data-open="chan_01DemoLibrary"]')
             team.wait_for_timeout(500)
