@@ -4,7 +4,8 @@ from pathlib import Path
 from unittest import mock
 
 import agents, codex
-from test_agents import text, transcript, use_root, within
+from test_agents import call as claude_call
+from test_agents import make_repo, text, transcript, use_root, within
 
 BASE = 1_790_000_000  # record times are fixed; a log's change time is set with os.utime
 ESC = 'tools.exec({cmd: "mkdir build", sandbox_permissions:"require_escalated", justification:"Allow mkdir in /srv/shared/secret/build?"})'
@@ -128,6 +129,19 @@ def test_codex_names_and_question():
         }
         for i, args in questions.items():
             write_log(home, i, running(call(2, "c", args)))
+        for name, args in {
+            "quoted": """x({cmd:'echo sandbox_permissions:"require_escalated"'})""",
+            "nested": 'x({options:{sandbox_permissions:"require_escalated"}})',
+            "template": 'x({cmd:`{sandbox_permissions:"require_escalated"}`})',
+            "interpolation": 'x({cmd:`${`,sandbox_permissions:"require_escalated",x:`}`})',
+            "duplicate": 'x({sandbox_permissions:"require_escalated", sandbox_permissions: defaults.ordinary})',
+            "comment": 'x({/* sandbox_permissions:"require_escalated", */ cmd:"ls"})',
+        }.items():
+            write_log(home, name, running(call(2, "c", args)))
+        escaped = r'x({"sandbox_permissi\u006fns":"require_\u0065scalated",justification:"Say \u0022yes\u0022"})'
+        write_log(home, "escaped", running(call(2, "c", escaped)))
+        write_log(home, "answered", running(call(2, "c", escaped), output(3, "c")))
+        write_log(home, "newer", running(call(2, "c", escaped), call(3, "d", PLAIN)))
         write_log(home, "astra", running(model="gpt-6.2-astra"))
         write_log(home, "nomodel", [ev("task_started", 0), asked("Hi")])
         write_log(home, "fin", [*running(), ev("task_complete", 7)])
@@ -138,6 +152,8 @@ def test_codex_names_and_question():
         assert [got[i]["activity"] for i in ("q1", "q2", "q3", "q4")] == ["Allow mkdir in build?", 'Say "yes"', "It's read-only", "Waiting for your answer"]
         assert all(got[i]["state"] == "Needs you" for i in ("q1", "q2", "q3", "q4"))
         assert got["q5"]["state"] == got["q6"]["state"] == "Working", "only the call's own permission asks"
+        assert [got[i]["state"] for i in ("quoted", "nested", "template", "interpolation", "duplicate", "comment", "answered", "newer")] == ["Working"] * 8
+        assert (got["escaped"]["state"], got["escaped"]["activity"]) == ("Needs you", 'Say "yes"')
         assert got["astra"]["model"] == "gpt-6.2-astra" and got["nomodel"]["model"] == "Unknown model"
         assert got["q1"]["since"] == float(agents._when(call(2, "c", ESC)))
         assert got["fin"]["since"] == float(agents._when(ev("task_complete", 7)))
@@ -147,14 +163,19 @@ def test_codex_names_and_question():
         assert by_id(codex.sessions(now))["head"]["model"] == "gpt-6-terra", "the model is read from the log's start when the tail has none"
 
 
+def claude_description(tmp, now, **fields):
+    root = use_root(tmp)
+    transcript(root, "-x-app", "s1", [{**text("done"), "effort": "high"}])
+    (root / "sessions" / "s1.json").write_text(json.dumps({"sessionId": "s1", "statusUpdatedAt": 1000000}))
+    log = agents.transcript("s1")
+    return agents.describe({"sessionId": "s1", "status": "busy", "pid": 1}, now, agents.session_info(), log,
+                           {**agents.digest(log), **fields})
+
+
 def test_codex_shape_and_family():
     now = time.time()
     with tempfile.TemporaryDirectory() as tmp, codex_home(tmp) as home:
-        root = use_root(tmp)
-        transcript(root, "-x-app", "s1", [{**text("done"), "effort": "high"}])
-        (root / "sessions" / "s1.json").write_text(json.dumps({"sessionId": "s1", "statusUpdatedAt": 1000000}))
-        log = agents.transcript("s1")
-        d = agents.describe({"sessionId": "s1", "status": "busy", "pid": 1}, now, agents.session_info(), log, agents.digest(log))
+        d = claude_description(tmp, now)
         assert d["since"] == 1000.0 and d["effort"] == "high"
         assert all(d[k] is None for k in ("context", "progress", "link", "lead", "team"))
         write_log(home, "w", running(), now - 10)
@@ -174,6 +195,169 @@ def test_codex_shape_and_family():
             write_log(home, f"m{i}", running(model=m) if m else [ev("task_started", 0)])
         got = by_id(codex.sessions(now))
         assert [got[f"m{i}"]["family"] for i in range(len(table))] == list(table.values())
+        rows = codex.read(now)
+        for i, (model, expected) in enumerate(zip(table, (
+            "Codex Astra 6.2", "Codex Sol 6.2", "Codex Terra 6", "Codex Luna 6", "Codex Luna 6",
+            "Codex", "Codex", "Codex", "Codex",
+        ))):
+            a = rows[f"m{i}"][0]
+            assert (a["model"], a["family"]) == (expected, table[model])
+            assert got[f"m{i}"]["model"] == (model or "Unknown model")
+        write_log(home, "tier", running(model="astra"), now)
+        assert codex.read(now)["tier"][0]["model"] == "Codex Astra"
+
+
+def spawned(parent, name):
+    return {"source": {"subagent": {"thread_spawn": {"parent_thread_id": parent, "nickname": name}}}}
+
+
+def test_codex_helpers():
+    now = time.time()
+    with tempfile.TemporaryDirectory() as tmp, codex_home(tmp) as home:
+        write_log(home, "r", running(), now)
+        write_log(home, "other", running(), now - 1)
+        write_log(home, "bee", running(ctx("gpt-6-terra", "low", 3)), now - 120, spawned("r", "Bee"))
+        fin = write_log(home, "fin", running(), now - 10, spawned("r", "Fin"))
+        old = fin.with_name(fin.name.replace("T10-", "T09-"))
+        old.write_text(fin.read_text().replace('"r"', '"other"').replace("Fin", "Old"))
+        os.utime(old, (now - 20, now - 20))
+        write_log(home, "stale", running(), now - 121, spawned("r", "Expired"))
+        write_log(home, "pip", [ctx("astra", "medium"), *padding()], now - 20, spawned("stale", "Pip"))
+        write_log(home, "cycle", running(), now, spawned("loop", "Cycle"))
+        write_log(home, "loop", running(), now, spawned("cycle", "Loop"))
+        write_log(home, "orphan", running(), now, spawned("missing", "Orphan"))
+        write_log(home, "broken", running(), now, spawned([], "Broken"))
+        with mock.patch.object(agents, "CAP", 2048):
+            rows = codex.read(now)
+            assert list(rows) == ["r", "other"]
+            assert rows["other"][0]["subagents"] == []
+            helpers = rows["r"][0]["subagents"]
+            assert helpers == [
+                dict(id="bee", name="Bee", family="codex-terra", model="Codex Terra 6", effort="low", state="Working"),
+                dict(id="fin", name="Fin", family="codex-sol", model="Codex Sol 6.2", effort="high", state="Working"),
+                dict(id="pip", name="Pip", family="codex-astra", model="Codex Astra", effort="medium", state="Working"),
+            ]
+            assert list(by_id(codex.sessions(now))) == ["r", "other"]
+            assert all(a["subagents"] == [] for a, _ in codex.sessions(now))
+            assert [h["name"] for h in codex.read(now + 1)["r"][0]["subagents"]] == ["Fin", "Pip"]
+            assert [h["name"] for h in rows["r"][0]["subagents"]] == ["Bee", "Fin", "Pip"]
+
+
+def test_codex_panel():
+    now = time.time()
+    with tempfile.TemporaryDirectory() as tmp, codex_home(tmp) as home:
+        d = claude_description(tmp, now)
+        url = "https://invented:MARKER-LOGIN@host.example/MARKER-PATH"
+        message = f"Read {url} and /srv/MARKER-DIR/page.py." + " Invented text" * 60
+        path = write_log(home, "panel", running(
+            call(2, "c", ESC), *(item("CommandExecution", 3, command=f"echo {n}") for n in range(7)),
+            ev("task_complete", 4, last_agent_message=message), ev("task_started", 5),
+            item("McpToolCall", 6, tool="mcp__demo__find_files", output="MARKER-OUTPUT"),
+            item("FileChange", 7, changes={"/srv/MARKER-DIR/page.py": {"diff": "MARKER-DIFF"}}),
+            item("CommandExecution", 8, command=f"curl {url}", aggregated_output="MARKER-OUTPUT"),
+            ev("item_completed", 9, item=[]), item("Other", 10, text="MARKER-OTHER"),
+            ev("task_complete", 11, last_agent_message=[]), ev("task_complete", 12, last_agent_message=" "),
+            ev("task_started", 13),
+        ), now)
+        write_log(home, "empty", running(item("Other", 2)), now)
+        write_log(home, "fallback", running(item("FileChange", 2, changes=[{}, {"path": "/srv/demo/main.py"}]),
+                                           item("McpToolCall", 3, tool=[]), item("CommandExecution", 4)), now)
+        rows = codex.read(now)
+        panel = codex.detail("panel", rows)
+        assert set(panel) == set(d) | {"steps", "message"}
+        assert panel["steps"] == ["curl host.example", "Editing page.py", "Using find files",
+                                  "echo 6", "echo 5", "echo 4", "echo 3", "echo 2"]
+        assert len(panel["message"]) == 600 and "host.example" in panel["message"]
+        assert "MARKER" not in json.dumps(panel)
+        assert panel["state"] == "Working"
+        assert codex.detail("fallback", rows)["steps"] == ["Running a command", "Using a tool", "Editing main.py"]
+        empty = codex.detail("empty", rows)
+        assert (empty["steps"], empty["message"]) == ([], None)
+        assert codex.detail("missing", rows) is None
+        path.unlink()
+        assert codex.detail("panel", codex.read(now)) is None
+        assert codex.detail("panel", rows) == panel
+
+
+def test_codex_context_and_pulls():
+    def count(used, window):
+        return ev("token_count", 3, info={"last_token_usage": {"total_tokens": used}, "model_context_window": window,
+                                         "total_token_usage": {"total_tokens": 99}})
+
+    now = time.time()
+    with tempfile.TemporaryDirectory() as tmp, codex_home(tmp) as home:
+        base = "https://github.com/orchard/bench/pull/"
+        expected = [base + str(n) for n in range(6, 1, -1)]
+        reply = text("done")
+        reply["message"]["usage"] = {"input_tokens": 50_000}
+        d = claude_description(tmp, now, turns=[reply], pulls=expected)
+        invalid = [count(x, 100) for x in (True, float("nan"), float("inf"), 10 ** 400, -1, {})]
+        invalid += [count(2, 0), count(2, True), ev("token_count", 3, info=[]),
+                    ev("token_count", 3, info={"last_token_usage": [], "model_context_window": 100})]
+        write_log(home, "main", running(
+            count(25, 100), ev("task_started", 4), *invalid,
+            *(item("CommandExecution", 5, command="gh pr create", aggregated_output=base + str(n)) for n in range(1, 7)),
+            item("CommandExecution", 6, command="gh pr create", aggregatedOutput=base + "6 " + base + "88"),
+            item("CommandExecution", 7, command="git status", aggregated_output=base + "99"),
+            item("CommandExecution", 8, command="gh pr create", aggregated_output=" " * 20_000 + base + "77"),
+        ), now)
+        write_log(home, "zero", running(count(19, 100), count(0, 100)), now)
+        write_log(home, "full", running(count(1000, 100)), now)
+        write_log(home, "invalid", running(*invalid), now)
+        rows = codex.read(now)
+        panel = codex.detail("main", rows)
+        assert panel["context"] == d["context"] == 0.25
+        assert panel["pulls"] == d["pulls"] == expected
+        assert codex.detail("zero", rows)["context"] == 0.0
+        assert codex.detail("full", rows)["context"] == 1.0
+        assert codex.detail("invalid", rows)["context"] is None
+        legacy = by_id(codex.sessions(now))["main"]
+        assert (legacy["context"], legacy["pulls"]) == (None, [])
+
+
+def test_codex_projects():
+    now = time.time()
+    with tempfile.TemporaryDirectory() as tmp, codex_home(tmp) as home:
+        root = use_root(tmp)
+        a, b = make_repo(root, "A"), make_repo(root, "B")
+        context = rec("turn_context", 1, cwd=str(a), model="gpt-6.2-sol")
+        body = [ev("task_started", 0), context]
+        a_log = write_log(home, "a", [*body, item("FileChange", 2, changes=[{"path": "../B/page.py"}]),
+                              item("CommandExecution", 3, command=f"cat '{b}/page.py'"),
+                              item("CommandExecution", 4, cwd=str(b), command="ls", aggregated_output=str(a))], now)
+        calls = [
+            claude_call("Edit", "1", file_path=str(b / "page.py")),
+            claude_call("Bash", "2", command=f"cat '{b}/page.py'"),
+            claude_call("Bash", "3", cwd=str(b), command="ls"),
+        ]
+        transcript(root, "-invented-A", "votes", [{**c, "cwd": str(a)} for c in calls])
+        log = agents.transcript("votes")
+        with mock.patch.object(agents, "repository", wraps=agents.repository) as lookup:
+            assert list(by_id(codex.sessions(now))) == ["a"]
+            lookup.assert_not_called()
+        rows = codex.read(now)
+        _, cwd, projects, _, _ = rows["a"]
+        assert cwd == str(a)
+        assert projects == agents.recent_projects(log) == [["B"], ["B"], ["B"]]
+        assert not {"cwd", "projects"} & codex.detail("a", rows).keys()
+        a_log.unlink()
+
+        write_log(home, "many", [*body, *(item("FileChange", n, changes={f"{root}/unused-{n}-{i}": {} for i in range(35)})
+                                         for n in range(100)),
+                                 item("FileChange", 101, changes=[[], {"path": "/broken/\x00file"},
+                                       {"path": "/broken/\udc80"}, {"path": "~\ud800"}, {"path": str(home / "x")}, {"path": str(b / "page.py")},
+                                       {"path": str(b / "other.py")}, {"path": str(a / "test.py")}])], now)
+        write_log(home, "old", [*body, item("FileChange", 2, changes={str(b / "old.py"): {}}),
+                               *[item("FileChange", 3, changes=[]) for _ in range(agents.LOOK_BACK)]], now)
+        with mock.patch.object(agents, "repository", wraps=agents.repository) as lookup:
+            rows = codex.read(now)
+        assert rows["many"][2] == [["B", "A"]]
+        assert rows["old"][2] == []
+        paths = {c.args[0] for c in lookup.call_args_list}
+        assert len(paths) <= agents.LOOKUPS
+        unused = [Path(p).name for p in paths if Path(p).name.startswith("unused-")]
+        assert unused and all(int(name.rsplit("-", 1)[1]) < agents.PATHS for name in unused)
+        assert not any(str(home) in p or "broken" in p for p in paths)
 
 
 def test_codex_reads_only_its_files():
@@ -212,6 +396,105 @@ def test_codex_reads_only_its_files():
         assert os.path.realpath(elsewhere) not in opened and "MARKER" not in json.dumps(found), "a linked index is not followed"
 
 
+def test_codex_folders():
+    now = time.time()
+    with tempfile.TemporaryDirectory() as tmp, codex_home(tmp) as home:
+        other = Path(tmp) / "orchard"
+        original = write_log(other, "other", running(), now)
+        (home / "sessions").symlink_to(other / "sessions", target_is_directory=True)
+        with mock.patch("builtins.open", wraps=io.open) as opened, mock.patch("io.open", opened):
+            assert codex.sessions(now) == []
+            assert codex.read(now) == {}
+            opened.assert_not_called()
+        alias = Path(tmp) / "alias"
+        alias.symlink_to(other, target_is_directory=True)
+        write_log(other, "ok", running(), now)
+        original.unlink()
+        with mock.patch.dict(os.environ, {"CODEX_HOME": str(alias)}):
+            assert list(by_id(codex.sessions(now))) == ["ok"]
+            assert list(codex.read(now)) == ["ok"]
+
+
+@contextlib.contextmanager
+def count_reads():
+    counts, real = {}, io.open
+
+    @contextlib.contextmanager
+    def spy(path, mode, **kwargs):
+        with real(path, mode, **kwargs) as f:
+            counts.setdefault(path, 0)
+            original = f.read
+
+            def read(size=-1):
+                assert size >= 0, "Codex read needs an explicit size"
+                data = original(size)
+                counts[path] += len(data)
+                assert counts[path] <= agents.CAP, "Codex read exceeded CAP"
+                return data
+
+            with mock.patch.object(f, "read", read):
+                yield f
+
+    with mock.patch("builtins.open", spy), mock.patch("io.open", spy), mock.patch.object(
+        agents, "_scan", side_effect=AssertionError("Codex read bypassed the byte budget")
+    ):
+        yield counts
+
+
+def test_codex_read_budget():
+    now = time.time()
+    with tempfile.TemporaryDirectory() as tmp, codex_home(tmp) as home, mock.patch.object(agents, "CAP", 2048):
+        big = write_log(home, "big", running(*padding(), item("CommandExecution", 4, command="z" * 6000),
+                                             ev("task_complete", 5)), now)
+        good = write_log(home, "good", running(), now)
+        gone = write_log(home, "gone", running(), now)
+        index = home / "session_index.jsonl"
+        index.write_text(json.dumps({"pad": "z" * 6000}) + "\n" + json.dumps({"id": "big", "thread_name": "Done"}) + "\n")
+        real = codex._read
+
+        def remove(path, *args):
+            if path == gone:
+                gone.unlink(missing_ok=True)
+            return real(path, *args)
+
+        with count_reads() as counts, mock.patch.object(codex, "_read", remove):
+            found = by_id(codex.sessions(now))
+        assert set(found) == {"big", "good"}
+        assert set(counts) == {big, good, index}
+        assert all(0 < n <= agents.CAP for n in counts.values())
+        assert (found["big"]["done"], found["big"]["name"]) == (True, "Done")
+
+        with count_reads() as warm:
+            rows = codex.read(now)
+        assert set(warm) == {index}
+        assert codex.detail("big", rows)["steps"] == []
+
+    with tempfile.TemporaryDirectory() as tmp, codex_home(tmp) as home:
+        codex._cache.clear()
+        rollout = write_log(home, "root", running(), now)
+        paths, parent = {rollout}, "root"
+        for n in range(1000):
+            sid = f"child-{n}"
+            paths.add(write_log(home, sid, running(), now - agents.ACTIVE_SECONDS, spawned(parent, sid)))
+            parent = sid
+        with count_reads() as counts:
+            with within(2):
+                cold = codex.read(now)
+                assert len(cold["root"][0]["subagents"]) == 1000
+            assert set(counts) == paths and len(counts) == 1001
+            assert all(0 < n <= agents.CAP for n in counts.values())
+            counts.clear()
+            with within(2):
+                warm = codex.read(now)
+                assert len(warm["root"][0]["subagents"]) == 1000
+            assert counts == {}
+            with within(2):
+                later = codex.read(now + 1)
+                assert later["root"][0]["subagents"] == []
+            assert counts == {}
+        assert len(cold["root"][0]["subagents"]) == 1000
+
+
 def test_codex_damaged_inputs():
     now = time.time()
     with tempfile.TemporaryDirectory() as tmp:
@@ -243,6 +526,8 @@ def test_codex_damaged_inputs():
         big = 'x({sandbox_permissions:"require_escalated",' + ('justification:"' + "a" * 25) * 100_000  # 4 MB, no closing quote
         write_log(home, "big", running(call(2, "c", big)), now - 300)
         write_log(home, "vanish", running(), now - 400)
+        for sid, bad in (("list", []), ("dict", {})):
+            write_log(home, sid, running(call(2, bad, ESC), output(3, bad)), now - 80)
         real = codex._read
 
         def remove_first(path, *rest):
@@ -250,7 +535,8 @@ def test_codex_damaged_inputs():
             return real(path, *rest)
         with within(5), mock.patch.object(codex, "_read", remove_first):
             found = by_id(codex.sessions(now))
-        assert set(found) == {"good", "weird", "big"}, set(found)
+        assert set(found) == {"good", "weird", "big", "list", "dict"}, set(found)
+        assert found["list"]["state"] == found["dict"]["state"] == "Working"
         assert (found["good"]["state"], found["good"]["activity"]) == ("Needs you", "Allow mkdir in build?")
         assert (found["weird"]["state"], found["weird"]["activity"], found["weird"]["model"]) == ("Working", "Running a command", "Unknown model")
         assert found["big"]["state"] == "Needs you"
