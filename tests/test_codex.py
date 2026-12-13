@@ -131,6 +131,8 @@ def test_codex_names_and_question():
             write_log(home, i, running(call(2, "c", args)))
         approval_forms = {
             "await-tools": ESC.replace("tools.exec", "await tools.exec_command").replace("cmd:", "command:"),
+            "const-await": ESC.replace("tools.exec", "const result = await tools.exec_command")
+                              .replace('cmd: "mkdir build"', 'timeout_ms: 2000, command: "mkdir build {a,b}"'),
             "exec-command": ESC.replace("tools.exec", "exec_command").replace("cmd:", "command:"),
             "leading-comments": "// before\n/* before */ " + ESC,
             "text-await": "text(" + ESC.replace("tools.exec", "await tools.exec_command") + ")",
@@ -151,6 +153,14 @@ def test_codex_names_and_question():
             "comment": 'x({/* sandbox_permissions:"require_escalated", */ cmd:"ls"})',
         }.items():
             write_log(home, name, running(call(2, "c", args)))
+        prefix_cases = {
+            "regex-before": 'x({pattern: /}/, sandbox_permissions:"require_escalated"})',
+            "nested-before": 'x({options:{timeout_ms:2000}, sandbox_permissions:"require_escalated"})',
+            "concatenation": 'x({sandbox_permissions:"require_" + "escalated"})',
+            "nested-after": 'x({sandbox_permissions:"require_escalated", options:{}, justification:"Later"})',
+        }
+        for name, args in prefix_cases.items():
+            write_log(home, name, running(call(2, "c", args)))
         escaped = r'x({"sandbox_permissi\u006fns":"require_\u0065scalated",justification:"Say \u0022yes\u0022"})'
         write_log(home, "escaped", running(call(2, "c", escaped)))
         write_log(home, "answered", running(call(2, "c", escaped), output(3, "c")))
@@ -168,8 +178,10 @@ def test_codex_names_and_question():
             result = got[name]["state"], got[name]["activity"]
             assert result == ("Needs you", "Allow mkdir in build?"), (name, result)
         assert got["await-answered"]["state"] == "Working"
-        result = got["division"]["state"], got["division"]["activity"]
-        assert result == ("Needs you", "Allow mkdir in build?"), result
+        assert got["division"]["state"] == "Working"
+        for name in ("regex-before", "nested-before", "concatenation"):
+            assert got[name]["state"] == "Working", name
+        assert (got["nested-after"]["state"], got["nested-after"]["activity"]) == ("Needs you", "Waiting for your answer")
         assert got["regex"]["state"] == "Working"
         assert got["q5"]["state"] == got["q6"]["state"] == "Working", "only the call's own permission asks"
         assert [got[i]["state"] for i in ("quoted", "nested", "template", "interpolation", "duplicate", "comment", "answered", "newer")] == ["Working"] * 8
@@ -328,22 +340,33 @@ def test_codex_context_and_pulls():
         write_log(home, "zero", running(count(19, 100), count(0, 100)), now)
         write_log(home, "full", running(count(1000, 100)), now)
         write_log(home, "invalid", running(*invalid), now)
-        write_log(home, "pull-commands", running(
-            item("CommandExecution", 2, command="gh api repos/orchard/bench/pulls -X POST", aggregated_output=base + "10"),
-            item("CommandExecution", 3, command="git status && gh pr create", aggregated_output=base + "11"),
-            item("CommandExecution", 4, command="echo gh pr create", aggregated_output=base + "12"),
-            item("CommandExecution", 5, command="printf '%s' 'line; gh pr create'", aggregated_output=base + "13"),
-            item("CommandExecution", 6, command="echo 'gh api repos/orchard/bench/pulls -X POST'", aggregated_output=base + "14"),
-            item("CommandExecution", 7, command="gh api repos/orchard/bench/pulls # -X POST", aggregated_output=base + "15"),
-            item("CommandExecution", 8, command="gh api repos/orchard/bench/pulls --method GET -f title=draft",
-                 aggregated_output=base + "16"),
-            item("CommandExecution", 9, command="cat <<'EOF'\ngh pr create\nEOF", aggregated_output=base + "17"),
-            item("CommandExecution", 10, command="gh api repos/orchard/bench/pulls -H 'X-Demo: hi' --jq '-XPOST'",
-                 aggregated_output=base + "18"),
-            item("CommandExecution", 11, command="gh api user -f 'note=repos/orchard/bench/pulls'",
-                 aggregated_output=base + "19"),
-            item("CommandExecution", 12, command="gh api --method=POST '/repos/orchard/bench/pulls'",
-                 aggregated_output=base + "20"),
+        commands = {
+            10: "gh api repos/orchard/bench/pulls -X POST",
+            11: "git status && gh pr create",
+            12: "echo gh pr create",
+            13: "printf '%s' 'line; gh pr create'",
+            14: "echo 'gh api repos/orchard/bench/pulls -X POST'",
+            15: "gh api repos/orchard/bench/pulls # -X POST",
+            16: "gh api repos/orchard/bench/pulls --method GET -f title=draft",
+            17: "cat <<'EOF'\ngh pr create\nEOF",
+            18: "gh api repos/orchard/bench/pulls -H 'X-Demo: hi' --jq '-XPOST'",
+            19: "gh api user -f 'note=repos/orchard/bench/pulls'",
+            20: "gh api --method=POST '/repos/orchard/bench/pulls'",
+            21: "true; # comment; gh pr create",
+            22: "true || gh pr create",
+            23: "gh pr create --help",
+            24: "cat <<'EOF'\nexample\nEOF\ngh pr create",
+            25: "gh pr cre\\\nate",
+            26: "gh api repos/orchard/bench/pulls -Ftitle=x",
+            27: "gh api repos/orchard/bench/pulls -ftitle=x",
+        }
+        for n, command in commands.items():
+            write_log(home, f"pull-{n}", running(
+                item("CommandExecution", 2, command=command, aggregated_output=base + str(n)),
+            ), now)
+        write_log(home, "unpaired", running(
+            item("CommandExecution", 2, command="gh pr create", aggregated_output=""),
+            item("CommandExecution", 3, command="git status", aggregated_output=base + "99"),
         ), now)
         rows = codex.read(now)
         panel = codex.detail("main", rows)
@@ -352,8 +375,11 @@ def test_codex_context_and_pulls():
         assert codex.detail("zero", rows)["context"] == 0.0
         assert codex.detail("full", rows)["context"] == 1.0
         assert codex.detail("invalid", rows)["context"] is None
-        pulls = codex.detail("pull-commands", rows)["pulls"]
-        assert pulls == [base + "20", base + "11", base + "10"], pulls
+        for n, command in commands.items():
+            panel = codex.detail(f"pull-{n}", rows)
+            expected_pulls = [] if n in (18, 20, 25, 26, 27) else [base + str(n)]
+            assert panel["pulls"] == expected_pulls, (command, panel["pulls"])
+        assert codex.detail("unpaired", rows)["pulls"] == []
         legacy = by_id(codex.sessions(now))["main"]
         assert (legacy["context"], legacy["pulls"]) == (None, [])
 

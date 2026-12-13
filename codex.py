@@ -3,16 +3,15 @@
 Codex's files under $CODEX_HOME are undocumented, so every read tolerates missing or half-written data. Only the logs under
 sessions/ and session_index.jsonl are opened, and only a few fields of them reach the result.
 """
-import html, os, re, shlex, stat, time
+import html, os, re, stat, time
 from collections import namedtuple
 from contextlib import suppress
-from itertools import dropwhile, islice
+from itertools import islice
 from pathlib import Path
 
 import agents  # looked up at call time: agents.py will import this module
 from clean import INVISIBLE, PREFIX, _asked, _condense, _headline, _shorten, _title
 from common import _number, parse
-from shell import QUOTES
 from turns import describe_tool
 
 HEAD = 1_000_000  # bytes read from a log's start, as agents.first_request reads
@@ -24,25 +23,19 @@ ENDS = {"task_complete", "turn_aborted"}
 DOING = {"CommandExecution": "Running a command", "FileChange": "Editing files", "McpToolCall": "Using a tool"}
 TRIVIA = r"\s|//[^\n]*(?=\n|$)|/\*(?:[^*]|\*(?!/))*\*/"
 GAP = rf"(?:{TRIVIA})*"
+IDENTIFIER = r"[A-Za-z_$][\w$]*"
+QUOTED = r"""(?:"[^"\\]*(?:\\.[^"\\]*)*"|'[^'\\]*(?:\\.[^'\\]*)*')"""
 OBJECT = re.compile(
-    rf"{GAP}(?:text{GAP}\({GAP})?(?:await\b{GAP})?"
-    rf"(?:[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*{GAP}\({GAP})?\{{", re.S
+    rf"{GAP}(?:(?:const\b{GAP}{IDENTIFIER}{GAP}={GAP})?"
+    rf"(?:text{GAP}\({GAP}await\b{GAP}|await\b{GAP})?"
+    rf"{IDENTIFIER}(?:\.{IDENTIFIER})*{GAP}\({GAP})?\{{", re.S
 )
-TOKEN = re.compile(
-    rf"(?P<skip>{TRIVIA})|"
-    r"""(?P<string>"[^"\\]*(?:\\.[^"\\]*)*"|'[^'\\]*(?:\\.[^'\\]*)*')"""
-    r"""|(?P<word>[\w$]+)|(?P<symbol>\+\+|--|[^\w\s"'$])""",
-    re.S
+KEY = re.compile(rf"{GAP}(?:({IDENTIFIER})|({QUOTED})){GAP}:", re.S)
+VALUE = re.compile(
+    rf"{GAP}(?:({QUOTED})|-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?|true|false|null)"
+    rf"{GAP}([,}}])", re.S
 )
-MEMBER_COLON = re.compile(rf"{GAP}:", re.S)
-REGEX_LITERAL = re.compile(r"/(?:\\[^\n]|\[(?:\\[^\n]|[^\]\\\n])*\]|[^/\\\[\n])+/[a-z]*")
-TEMPLATE_END = re.compile(r"\\.|`|\$\{", re.S)
 WAITING = "Waiting for your answer"
-SHELL_BOUNDARY = re.compile(QUOTES.pattern + r"|[<>]&|&>|(?P<boundary><<|[;&|\n])", re.S)
-PULL_ENDPOINT = re.compile(r"/?repos/[^/\s]+/[^/\s]+/pulls")
-ASSIGNMENT = re.compile(r"[A-Za-z_]\w*=")
-API_FIELDS = {"-f", "-F", "--field", "--raw-field"}
-API_VALUES = API_FIELDS | {"-X", "--method", "-H", "--header", "-q", "--jq", "-t", "--template", "--hostname", "--cache", "--input"}
 RootFacts = namedtuple("RootFacts", "sid ctx cwd asked life doing ask steps message context pulls calls")
 HelperFacts = namedtuple("HelperFacts", "sid ctx parent nickname")
 
@@ -151,66 +144,30 @@ def _string(token):
 
 
 def _question(text):
-    """Read complete members of the argument object without interpreting their expressions."""
+    # shortcut: stop at the first unreadable member, revisit if Codex logs approval fields after expressions
     start = OBJECT.match(text)
     if not start:
         return None
-    pos, stack, fields = start.end(), [], {}
-    member_start = True
-    key = literal = None
-    value_seen = ends_value = False
-    while pos < len(text):
-        if stack and stack[-1] == "`":
-            end = TEMPLATE_END.search(text, pos)
-            if not end:
-                break
-            pos = end.end()
-            if end[0] == "`":
-                stack.pop()
-                ends_value = True
-            elif end[0] == "${":
-                stack.append("}")
-                ends_value = False
-            continue
-        token = TOKEN.match(text, pos)
-        if not token:
+    pos, fields = start.end(), {}
+    while key_match := KEY.match(text, pos):
+        bare, quoted = key_match.groups()
+        key = bare if bare is not None else _string(quoted)
+        if key is None:
             break
-        pos, kind, value = token.end(), token.lastgroup, token[0]
-        if kind == "skip":
-            continue
-        if not stack and value in (",", "}"):
-            if key is not None and value_seen:
-                fields[key] = _string(literal) if literal is not None else None
-            if value == "}":
+        fields.pop(key, None)
+        value = VALUE.match(text, key_match.end())
+        if not value:
+            break
+        literal, separator = value.groups()
+        if literal is not None:
+            decoded = _string(literal)
+            if decoded is None:
                 break
-            member_start = True
-            key = literal = None
-            value_seen = ends_value = False
-            continue
-        if member_start:
-            member_start = False
-            candidate = _string(value) if kind == "string" else value
-            if kind in ("word", "string") and candidate in ("sandbox_permissions", "justification"):
-                colon = MEMBER_COLON.match(text, pos)
-                if colon:
-                    pos, key = colon.end(), candidate
-                    continue
-        if key is not None and not stack:
-            literal = value if not value_seen and kind == "string" else None
-            value_seen = True
-        if value == "/" and not ends_value:
-            regex = REGEX_LITERAL.match(text, token.start())
-            if not regex:
-                break
-            pos, ends_value = regex.end(), True
-            continue
-        if value in ("{", "[", "(", "`"):
-            stack.append({"{": "}", "[": "]", "(": ")", "`": "`"}[value])
-        elif value in ("}", "]", ")"):
-            if not stack or value != stack.pop():
-                break
-        if value not in ("++", "--"):
-            ends_value = kind in ("word", "string") or value in ("}", "]", ")", "`")
+            if key in ("sandbox_permissions", "justification"):
+                fields[key] = decoded
+        if separator == "}":
+            break
+        pos = value.end()
     if fields.get("sandbox_permissions") == "require_escalated":
         return _title(fields.get("justification") or "") or WAITING
     return None
@@ -252,52 +209,6 @@ def _context(payload):
     if _number(used) and _number(window) and used >= 0 and window > 0:
         return round(float(min(used, window) / window), 2)
     return None
-
-
-def _creates_pull(command):
-    if "gh" not in command:
-        return False
-    start = 0
-    for boundary in SHELL_BOUNDARY.finditer(command + "\n"):
-        separator = boundary["boundary"]
-        if not separator:
-            continue
-        part = command[start:boundary.start()]
-        start = boundary.end()
-        try:
-            words = shlex.split(part, comments=True)
-        except ValueError:
-            return False
-        words = dropwhile(ASSIGNMENT.match, words)
-        if next(words, "").rsplit("/", 1)[-1] == "gh":
-            subcommand = next(words, "")
-            if subcommand == "pr" and next(words, "") == "create":
-                return True
-            if subcommand == "api" and _posts_pull(words):
-                return True
-        if separator == "<<":
-            break  # shortcut: stop before a here-document body, upgrade if PR calls after it need links
-    return False
-
-
-def _posts_pull(words):
-    endpoint = method = None
-    fields = False
-    for word in words:
-        flag, equals, value = word.partition("=")
-        if flag in API_VALUES:
-            arg = value if equals else next(words, "")
-            if flag in ("-X", "--method"):
-                method = arg
-            elif flag in API_FIELDS:
-                fields = True
-        elif word.startswith("-X"):
-            method = word[2:]
-        elif not word.startswith("-"):
-            if endpoint is not None:
-                return False
-            endpoint = word
-    return bool(endpoint and PULL_ENDPOINT.fullmatch(endpoint) and (method == "POST" or method is None and fields))
 
 
 def _call_paths(kind, item):
@@ -387,7 +298,7 @@ def _parse(path, size):
                     calls.append((what == "FileChange", _call_paths(what, item)))
             if what == "CommandExecution" and len(pulls) < agents.PULLS:
                 output = _text(item.get("aggregated_output")) or _text(item.get("aggregatedOutput"))
-                if output and _creates_pull(_text(item.get("command"))):
+                if output and agents.PULL_MADE.search(_text(item.get("command"))):
                     link = agents.PULL.search(output[:20_000])
                     if link and link[0] not in pulls:
                         pulls.append(link[0])
