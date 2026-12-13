@@ -11,7 +11,7 @@ MENTIONS = [
     "python3 -m pip install pytest", "brew install make", "for f in tests/*.py; do wc -l $f; done", "find . -name '*.py' | xargs grep -l pytest", "time sudo grep make /var/log/x", "node gen.js > build/out.txt 2>&1",
     "ps aux | grep vitest", "echo \"it's\" && grep 'make' x", "sed -n 1,5p tests/a.py", "echo a\\;make", "protest", "ls -la", "",
     "/usr/bin/grep -rn pytest .", "cat $(pwd)/tests/test_a.py", "cd app && \\\n  grep -rn pytest .", "rtk grep -rn pytest .",
-    ". tests/env.sh && echo hi", "timeout 1.5 cat tests/x", "uv pip install pytest", "uv add pytest", "echo $((1+1)) test", "git commit -m \"don't\" && cat <<EOF > x\nmake\nEOF",
+    "source ~/.zshrc", ". ./env.sh && echo hi", "rsync -av build/ host:/srv/www", "scp build/out.tgz host:/srv/www", "timeout 1.5 cat tests/x", "uv pip install pytest", "uv add pytest", "echo $((1+1)) test", "git commit -m \"don't\" && cat <<EOF > x\nmake\nEOF",
     "git commit -m \"$(cat <<'EOF'\nit's a \"build\"; make\n  EOF\n)\"", "ssh host <<EOF\nmake\nEOF",
     "grep -m 1 pytest log.txt", ".venv/bin/python3.12 -m pip install pytest", "git commit -m \"it's $(cat <<'EOF'\nmake\nEOF\n)\"", "cat sh.md <<'EOF'\nmake\nEOF",
     "git commit -m \"Fix\n\nCloses #12\" && cat > n.md <<'EOF'\nmake\nEOF", "git commit -m \"Fix\n\nMore\" && cat <<'EOF' > \"$f\"\nmake\nEOF",
@@ -28,7 +28,7 @@ RUNS = [
     "out=\"$(npm test 2>&1)\"; echo \"$out\"", "out=$(pytest -q)", "cat > t.py <<EOF\nx\nEOF\npytest t.py", "cat <<< hello && make", "\"pytest\" -q", "ls\npytest", "pytest & wait", "bash scripts/test.sh", "./build.sh", "cat <<< hello\nmake", "rtk npm test",
     "pytest -k add", "go test -run remove ./...", "make install", "mvn clean install", "mvn install", "timeout 1.5 pytest", "echo 'use <<X'\nnpm test", "ls # see <<EOF\nmake", "cat <<< make\nmake", "echo $((1 << N))\npytest",
     "bash <<EOF\nnpm test\nEOF", "bash -o pipefail -c 'npm test'", "bash -eo pipefail -c \"npm test | tail\"", "python3 -m unittest tests.test_a", "pytest -m smoke",
-    "echo '<<EOF'\nmake\nEOF", "ls # see <<EOF\nmake\nEOF", "echo $((1 << N))\npytest\nN", "cat <<EOF\nmake"]
+    "source ./scripts/test.sh", ". ./build.sh", "cat <<EOF\nx\nEOF\npytest; cat <<EOF\nmake", "echo '<<EOF'\nmake\nEOF", "ls # see <<EOF\nmake\nEOF", "echo $((1 << N))\npytest\nN", "cat <<EOF\nmake"]
 
 
 def test_a_check_counts_only_when_it_runs():

@@ -5,8 +5,8 @@ import itertools, re
 CHECKS = re.compile(r"(?<![\w-])(?:test|tests|pytest|jest|vitest|mocha|rspec|tox|nox|tsc|lint|eslint|ruff|mypy|build|make|cargo|gradle|mvn|xcodebuild|ctest)(?![\w-])")
 # Programs that only look at files, move them, print, install or steer the shell: a check's name after one of them is only mentioned.
 LOOKERS = set("""grep egrep fgrep rg ag ack find fd ls tree cat bat head tail less more sed awk cut sort uniq wc diff cmp stat file du df echo printf cd pushd mkdir rmdir rm cp mv ln touch chmod
-    chown tar zip unzip curl wget git gh which type command hash man open code vim nano test [ [[ for case select function export source . alias set unset read return exit kill pkill pgrep ps sleep
-    wait date basename dirname realpath pwd pip pip3 brew apt apt-get""".split())
+    chown tar zip unzip curl wget git gh which type command hash man open code vim nano test [ [[ for case select function export alias set unset read kill pkill pgrep ps rsync scp
+    date basename dirname realpath pwd pip pip3 brew apt apt-get""".split())
 INSTALLS, BUILDERS = {"install", "i", "add", "remove", "uninstall", "pip"}, {"make", "mvn", "gradle", "gradlew"}  # npm install jest runs no check, make install does
 BEFORE = re.compile(r"\w+=.*|-.*|\d[\d.]*[smhd]?|[!{]|if|then|else|elif|while|until|do|time|env|sudo|nice|nohup|exec|timeout|caffeinate|xargs|rtk")  # words that may stand before the program
 SHELL = re.compile(r"(?:^|[\s;&|(/])(?:ba|da|z)?sh(?!\S)[^;&|\n]*$")
@@ -49,6 +49,8 @@ def _runs_check(command):
             return "_" + inner[inner.index("$("):]
         return "_" if re.search(r"[\s;&|()`]", inner) else inner
     for part in re.split(r"[;&|(\n`]", QUOTES.sub(plain, command)):
+        if not CHECKS.search(part):
+            continue
         words = list(itertools.dropwhile(BEFORE.fullmatch, re.sub(r"[<>]+\s*\S*", " ", part).replace(")", " ").split()))
         if words[1:2] == ["-m"] and re.fullmatch(r"(?:.*/)?python[\d.]*", words[0]):  # python3 -m pytest
             words = words[2:]
