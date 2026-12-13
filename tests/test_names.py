@@ -626,7 +626,7 @@ def test_a_login_before_a_site_never_shows_in_a_name():
     ends = ["", " now", ", now", "; now", ") now", ". now", ".. now", "... now", "/r now"]
     for at in ats:
         for end in ends:
-            for lead in ("", "Fix the login page so it "):
+            for lead in ("", "Fix the login page now. "):
                 said = f"{lead}USRNM:SECRETPW{at}host.example{end}"
                 for name in (agents._title(said, True), agents._title(said), agents._condense(agents._headline(agents._asked(said)))):
                     assert "SECRETPW" not in name and "USRNM" not in name, (said, name)
@@ -657,7 +657,7 @@ def test_a_login_never_shows_in_more_address_forms():
     for login in LOGINS:
         for at in ("@", "\uff20", "&#64;"):
             for end in ("", " now"):
-                for lead in ("", "Fix the login page so it "):
+                for lead in ("", "Fix the login page now. "):
                     said = lead + login.replace("@", at) + end
                     for name in (agents._title(said, True), agents._title(said), agents._condense(agents._headline(agents._asked(said))), agents._shorten(html.unescape(said))):  # the names decode first
                         assert not any(secret in (name or "") for secret in SECRETS), (said, name)
@@ -694,6 +694,8 @@ def test_a_cut_inside_a_link_or_login_with_a_wide_mark_shows_none_of_it():
         for name in (agents._title(said, True), agents._title(said), agents._condense(agents._headline(said))):
             assert not any(secret in (name or "") for secret in SECRETS), (colon, name)
     assert agents._title("请" * 5000) is not None, "a long request with no space and no address mark keeps its name"
+    for mark in ("\uff20", "\ufe6b"):
+        assert agents._title("x" * 10 + mark + "x" * 5000) is None, "a spaceless cut text holding a wide at-sign gets no name"
 
 
 def test_a_login_form_costs_little_time():
