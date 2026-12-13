@@ -16,15 +16,15 @@ def _title(value, derived=False):
 
 
 def _head(said):
-    """The first PREFIX characters without hidden marks, and without the word the cut splits: half a login shows half a password."""
-    said = INVISIBLE.sub("", said)
+    """The first PREFIX characters without hidden marks or leading whitespace, and without the word the cut splits: half a login shows half a password."""
+    said = INVISIBLE.sub("", said).lstrip()
     if len(said) <= PREFIX:
         return said
     keep = re.match(r"(?s).*\s", said[:PREFIX + 1])  # back to the last space: a wide mark can sit inside a login or a link
     if keep:
         return keep[0]
-    # shortcut: with no space, text holding a colon (full-width too), at-sign or bracket gets no name, as it may be a login or link; upgrade when a spaceless script needs one
-    return "" if re.search(r"[:\uff1a@\uff20\ufe6b(\[]", said[:PREFIX]) else said[:PREFIX]
+    # shortcut: with no space, text holding a colon (full-width or small too), at-sign or bracket gets no name, as it may be a login or link; upgrade when a spaceless script needs one
+    return "" if re.search(r"[:\uff1a\ufe55@\uff20\ufe6b(\[]", said[:PREFIX]) else said[:PREFIX]
 
 
 def _asked(said):
@@ -73,11 +73,11 @@ _ASCII = "[^" + ENDS + "?#:" + AT + "\x80-\U0010ffff]{0,200}"  # a user name bef
 _V6 = r"\[[\da-fA-F:.]{2,45}\](?::\d+)?"  # an IPv6 address in brackets, after a login only
 _LSTART = r"(?!(?:(?<=\[)(?=(?![^\]]{0,45}::[^\]]{0,45}::)[^\]]{0,45}(?<!:)::(?!:)|(?:[^:\]]{0,5}:){7}|(?:[^:\]]{0,5}:){6}[^:\]]{0,5}\.)|(?<=:))[\da-fA-F]{0,4}(?::[\da-fA-F]{0,4}){0,7}(?:\.[\d.]{0,12})?\](?=[/?#:,;.!)" + ENDS + r"]|$))(?:" + _START + r"|(?<=/)(?![(\[{<\"'`]))"  # a login may follow a /, a bare address may not; none starts inside an IPv6 address (two colons) in brackets that ends there or at a / ? # or :
 # shortcut: a site of one label (db) is not read as a login, and after https:// a login ends at its first /, ? or #, where the path starts. Upgrade when such names show.
-# A login is a user name (it may hold a /), a colon (full-width too), a password and an at-sign before any site, whatever follows the site: an email has no password, so it stays.
+# A login is a user name (it may hold a /), a colon (full-width or small too), a password and an at-sign before any site, whatever follows the site: an email has no password, so it stays.
 # Four ways in: an email or nothing before a site and a path; a login up to the first at-sign before a site and a path; a password without / up to the first at-sign before a site that ends there;
 # else a password that holds / ? # only before its first at-sign before a site. The last two read on to the last at-sign before the path, as a password may hold one.
 _TAIL = r"(?:[^" + ENDS + r"/?#\\]{0,200}[" + AT + r"](?=\w|" + _V6 + r"))?"  # on to the last at-sign before the path
-_LOGIN = _LSTART + r"(?:[^" + ENDS + r"?#:" + AT + r"]{0,200}:|" + _ASCII + "：)" + r"(?!\d+[/?#])"
+_LOGIN = _LSTART + r"(?:[^" + ENDS + r"?#:" + AT + r"]{0,200}:|" + _ASCII + "[：﹕])" + r"(?!\d+[/?#])"
 BARE = re.compile(r"(?:" + _START + r"(?:" + _NAMED + r"[" + AT + r"](?=" + _HOST + r"[/?#])|(?=" + _HOST + r"[/?#]))"
                   + "|" + _LOGIN + r"\S{0,200}?[" + AT + r"](?=" + _HOST + r"[/?#]|" + _V6 + r"[/?#])"
                   + "|" + _LOGIN + r"[^\s/]{0,200}?[" + AT + r"](?=" + _SITE + r"\.*(?![\w." + AT + r"-])(?!:\S))" + _TAIL
