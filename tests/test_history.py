@@ -162,6 +162,8 @@ def test_a_big_history_keeps_its_first_line_when_the_cut_lands_on_a_line_start()
             assert common._history_lines(h) == ["bbbb", "cc"], "a whole first line is kept"
         with mock.patch.object(common, "HISTORY_BYTES", len("a\nbbbb\ncc\n")):
             assert common._history_lines(h) == ["a", "bbbb", "cc"], "a history of exactly the limit is read whole"
+        with mock.patch.object(common, "HISTORY_BYTES", len("a\nbbbb\ncc\n") - 1):  # one byte over: the extra byte still starts at the file's first byte
+            assert common._history_lines(h) == ["a", "bbbb", "cc"], "a history one byte over the limit keeps its first line"
 
 
 def test_total_does_not_drop_when_an_agent_stops():
