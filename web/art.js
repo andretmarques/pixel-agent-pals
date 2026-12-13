@@ -13,19 +13,32 @@ export const WALLS = [
 const WOOD = { light: '#d59a62', mid: '#b97c48', dark: '#935d34', deep: '#6d4226' };
 const FLOOR = ['#b98556', '#b17d4f', '#bf8c5d'];
 
+const ROBOT_SIZE = 8;
 const COATS = {
   fable: { body: '#7391e6', hi: '#93acf2', lo: '#5472c4', hat: '#2f4488', trim: '#f5c84f' },
   opus: { body: '#e08763', hi: '#f0a282', lo: '#bf6745', hat: '#f7cb55', trim: '#b3322b' },
   sonnet: { body: '#55b8ab', hi: '#7acfc3', lo: '#3b9589', hat: '#a63d5f', trim: '#c9587c' },
   haiku: { body: '#f0bf57', hi: '#fad583', lo: '#cf9932', hat: '#4f9a42', trim: '#7cc267' },
   lead: { body: '#a58fd8', hi: '#bdaae8', lo: '#8470bb', hat: '#5d5670', trim: '#f5c84f' },
+  'codex-astra': { body: '#31406a', hi: '#8aa3c8', lo: '#2a2f5e', hat: '#fff6d8', trim: '#8fe3ff', robot: ROBOT_SIZE },
+  'codex-sol': { body: '#ffa12e', hi: '#ffd984', lo: '#d19a2c', hat: '#ffd36b', trim: '#d9473a', robot: ROBOT_SIZE },
+  'codex-terra': { body: '#5fa85c', hi: '#8fd487', lo: '#3f7a41', hat: '#4a8c4b', trim: '#eef2f4', robot: ROBOT_SIZE },
+  'codex-luna': { body: '#c9587c', hi: '#f08aa0', lo: '#a63d5f', hat: '#f6efcf', trim: '#b9c7ff', robot: ROBOT_SIZE },
+  codex: { body: '#8fe3ff', hi: '#c9f3ff', lo: '#3f6f8f', hat: '#3f6f8f', trim: '#c9f3ff', robot: ROBOT_SIZE },
   unknown: { body: '#a3afaa', hi: '#bac4c0', lo: '#818e88', hat: '#818e88', trim: '#818e88' },
 };
+export const isRobot = (family) => Boolean(COATS[family]?.robot);
+
 const HATS = {
   fable: ['........AA..', '.......AAA..', '......AAaA..', '.....AAAA...', '....AaAAAA..', '...AAAAAAA..', '.AAAAAAAAAA.'],
   opus: ['.A...AA...A.', '.AA.AAAA.AA.', '.AAAAAAAAAA.', '.AAaAAAAaAA.'],
   sonnet: ['......a.....', '..AAAAAAAAA.', '.AaAAAAAAAAA', 'AAAAAAAAAAAA'],
   haiku: ['.aa....aa...', '..aaA.Aaa...', '....AAA.....', '.....A......'],
+  'codex-astra': ['.....A......', '....AAA.....', '..AAAaAAA...', '....AAA.....', '.....A......', '.....a......'],
+  'codex-sol': ['..a..a..a...', '....AAA.....', '.a.AAAAA.a..', '....AAA.....', '..a..a..a...', '.....a......'],
+  'codex-terra': ['.....a......', '....aaa.....', '...AAAAA....', '...AAAAA....', '..AAAAAAA...', '.....A......'],
+  'codex-luna': ['....AAAA....', '...AAA......', '...AA.......', '...AAA......', '....aAAA....', '.....a......'],
+  codex: ['.....AA.....', '.....AA.....', '.....A......'],
   lead: ['..AAAAAAAA..', 'AA........AA'],   // the band of a coordinator's headset
 };
 // Its ear cups and mic, from one column left of the body and its top row.
@@ -63,11 +76,11 @@ function paintMascot(family, pose, frame, blink) {
   const small = family === 'haiku';
   const asleep = pose === 'sleep';
   const bob = pose === 'walk' ? frame : 0;
-  const w = small ? 8 : 12, h = (small ? 5 : 7) - asleep, x = small ? 6 : 4;
+  const w = coat.robot ?? (small ? 8 : 12), h = (coat.robot ?? (small ? 5 : 7)) - asleep, x = (20 - w) / 2;
   const y = 17 - h - bob;
 
   if (pose !== 'sit' && !asleep) {
-    const legs = small ? [x + 1, x + w - 2] : [x + 1, x + 3, x + w - 4, x + w - 2];
+    const legs = small || coat.robot ? [x + 1, x + w - 2] : [x + 1, x + 3, x + w - 4, x + w - 2];
     legs.forEach((lx, i) => rect(c, lx, y + h, 1, pose === 'walk' && i % 2 === frame ? 1 : 2, coat.lo));
   }
   rect(c, x, y, w, h, coat.body);
@@ -90,15 +103,17 @@ function paintMascot(family, pose, frame, blink) {
   }
 
   const eyeY = y + (small ? 1 : 2), left = x + (small ? 1 : 2), right = x + w - (small ? 2 : 3);
+  if (coat.robot) rect(c, x + 1, y + 1, 6, 4, INK);
+  const eyes = coat.robot ? '#c9f3ff' : INK;
   if (asleep || blink) {
-    rect(c, left - 1, eyeY + 1, 2, 1, INK);
-    rect(c, right, eyeY + 1, 2, 1, INK);
+    rect(c, left - 1, eyeY + 1, 2, 1, eyes);
+    rect(c, right, eyeY + 1, 2, 1, eyes);
   } else {
     const look = pose === 'sit' ? frame : 0;
-    rect(c, left + look, eyeY, 1, 2, INK);
-    rect(c, right + look - (pose === 'sit' ? 1 : 0), eyeY, 1, 2, INK);
+    rect(c, left + look, eyeY, 1, 2, eyes);
+    rect(c, right + look - (pose === 'sit' ? 1 : 0), eyeY, 1, 2, eyes);
   }
-  if (pose === 'wave') rect(c, x + w / 2 - 1, eyeY + (small ? 1 : 2), 2, 1, INK);
+  if (pose === 'wave') rect(c, x + w / 2 - 1, eyeY + (coat.robot ? 3 : small ? 1 : 2), 2, 1, INK);
 
   const hat = HATS[family];
   if (hat) stamp(c, hat, 4, y - hat.length, coat);
@@ -146,7 +161,7 @@ export function drawMini(c, x, y, family, pose, frame) {
   c.drawImage(mascot(family, pose, frame, false, true), Math.round(x - 11), Math.round(y - 20));
 }
 /** Height of a seated mascot, hat included. */
-export const height = (family) => ((HATS[family]?.length ?? 0) + (family === 'haiku' ? 5 : 7)) * 2;
+export const height = (family) => ((HATS[family]?.length ?? 0) + (COATS[family]?.robot ?? (family === 'haiku' ? 5 : 7))) * 2;
 
 /* ---------- The room shell ---------- */
 
