@@ -1,5 +1,5 @@
 """Checks for the server, the key, the QR code and the poller. Run with the others: python3 tests/test_agents.py"""
-import http.client, json, tempfile, threading, time
+import http.client, json, os, tempfile, threading, time
 from unittest import mock
 
 import agents, qr
@@ -123,6 +123,7 @@ def test_history_failure_keeps_the_page():
 
 
 def test_codex_refresh_publication():
+    from test_agents import named, spawned as claude_spawned
     from test_codex import codex_home, ev, running, spawned, write_log
 
     now = int(time.time())
@@ -188,11 +189,28 @@ def test_codex_refresh_publication():
 
         new.unlink()
         listing.return_value = [{**alpha, "sessionId": "root"}]
-        transcript(root, "-x-app", "root", [text("Claude wins.")])
+        old_project = [claude_spawned("session_01Old"), named("Renovation", "chan_01Old")]
+        transcript(root, "-x-app", "root", [*old_project, text("Claude wins.")])
+        os.utime(agents.transcript("root"), (now - 120,) * 2)
         board.refresh()
         assert agents.detail("new") is None
         assert agents.detail("root")["message"] == "Claude wins."
-        assert [a["id"] for _, a in agents.people(board.shared["state"])] == ["root"]
+        assert sorted(a["id"] for _, a in agents.people(board.shared["state"])) == ["chan_01Old", "root"]
+
+        transcript(root, "-x-app", "retired", [*old_project, text("Retired Claude thread.")])
+        os.utime(agents.transcript("retired"), (now - 120,) * 2)
+        transcript(root, "-x-app", "replacement", [
+            claude_spawned("session_01New"), named("Renovation", "chan_01New"), text("Replacement Claude thread."),
+        ])
+        listing.return_value += [{**alpha, "sessionId": sid} for sid in ("retired", "replacement")]
+        board.refresh()
+        desks = {a["id"]: a for _, a in agents.people(board.shared["state"])}
+        assert set(desks) == {"root", "replacement", "chan_01New"}
+        assert desks["root"]["family"] == fresh["family"]
+        panel = agents.detail("root")
+        assert panel == fresh, panel["message"]
+        assert agents.detail("retired") is None
+        assert agents.detail("replacement")["message"] == "Replacement Claude thread."
 
         path.unlink()
         helper.unlink()

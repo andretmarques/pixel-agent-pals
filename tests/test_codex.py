@@ -404,6 +404,15 @@ def test_visible_codex_message():
         write_log(home, "prefix", running(
             reply(2, "Fallback."), reply(3, " " * codex.PREFIX + "Beyond the prefix."),
         ), now)
+        markup = ("```\n```", "**", "```python\n \n```", "~~~text\n\n~~~", "# \n## ", "**" * 300 + "Beyond the panel cap.")
+        for i, blank in enumerate(markup):
+            write_log(home, f"markup-{i}", running(
+                ev("task_complete", 2, last_agent_message="Still readable."), reply(3, blank, phase="commentary"),
+            ), now)
+        write_log(home, "markup-only", running(ev("task_complete", 2, last_agent_message="&#96;&#96;&#96;\n```")), now)
+        formatted = "# Result\n```python\nprint(1)\n```\n**Done.**"
+        write_log(home, "formatted", running(ev("task_complete", 2, last_agent_message=formatted)), now)
+        write_log(home, "emoji", running(reply(2, "**✅**")), now)
         rows = codex.read(now)
         assert codex.detail("root", rows)["message"] == "Newest visible update."
         for i in range(4):
@@ -416,6 +425,12 @@ def test_visible_codex_message():
         for size in (599, 600, 601):
             assert codex.detail(str(size), rows)["message"] == "x" * min(size, 600)
         assert codex.detail("prefix", rows)["message"] == "Fallback."
+        for messages in (rows, codex.read(now, studio=True)):
+            for i, blank in enumerate(markup):
+                assert codex.detail(f"markup-{i}", messages)["message"] == "Still readable.", repr(blank)
+            assert codex.detail("markup-only", messages)["message"] is None
+            assert codex.detail("formatted", messages)["message"] == formatted
+            assert codex.detail("emoji", messages)["message"] == "**✅**"
 
 
 def test_codex_context_and_pulls():

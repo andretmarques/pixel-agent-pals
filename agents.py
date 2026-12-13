@@ -593,7 +593,7 @@ def plan(now):
     return out or None
 
 
-_lookup = None  # Claude listing and accepted Codex rows from the last published snapshot.
+_lookup = None  # Accepted Claude and Codex rows from the last published snapshot.
 
 
 def _walk_unsafe(real, codex_home):
@@ -625,9 +625,11 @@ def build_snapshot():
         rows = []
     listed = [(agent, transcript(agent["sessionId"])) for agent in rows]  # one search of the projects folder serves both
     gone = replaced([log for _, log in listed])
+    accepted = []
     for agent, log in listed:
         if coordinator(log) in gone:  # its project was deleted and made again: the threads leave with their coordinator
             continue
+        accepted.append(agent)
         seen = _cached(log)
         a = describe(agent, now, sessions, log, seen)
         where = room(a["id"], agent["cwd"], seen["projects"], a["lead"])
@@ -675,7 +677,7 @@ def build_snapshot():
     state = {"now": now, "today": None, "tokens": None if here else tokens(now, here=False), "plan": plan(now) if here else None,
              "home": sorted(home, key=lambda a: a["name"].lower()),
              "rooms": [{"project": name, "agents": people} for name, people in sorted(rooms.items(), key=lambda r: r[0].lower())]}
-    return state, (rows, found)
+    return state, (accepted, found)
 
 
 def publish(lookup):

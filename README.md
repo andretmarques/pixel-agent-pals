@@ -61,7 +61,7 @@ It prints the limits at the bottom of Claude Code. If you already have a status 
 
 ### See what an agent has been up to
 
-Tap an agent for its question, helpers and last message when available. For Codex, the last message is the latest usable assistant update or completed reply in its log, cleaned and limited to 600 characters. Recent steps, context usage and pull request links come from Claude Code. With Remote Control on, the Open in Claude button takes you to that session so you can reply.
+Tap an agent for its question, helpers and last message when available. For Codex, the last message is the latest assistant update or completed reply with text the panel can display. The studio cleans it and shows up to 600 characters. Recent steps, context usage and pull request links come from Claude Code. With Remote Control on, the Open in Claude button takes you to that session so you can reply.
 
 ![A Codex session's panel with its Luna helper Pip and its last message](docs/details.png)
 

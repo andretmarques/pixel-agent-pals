@@ -16,6 +16,8 @@ from turns import describe_tool
 
 HEAD = 1_000_000  # bytes read from a log's start, as agents.first_request reads
 TIERS = re.compile(r"(?<![a-z])(astra|sol|terra|luna)(?![a-z])")
+BLANK_FENCE = re.compile(r"^[ \t]*((`|~)\2{2,})[^`\r\n]*\r?\n[ \t\r\n]*\1\2*[ \t]*\r?$", re.M)
+PANEL_MARKS = re.compile(r"\*\*|`|^#+(?: |$)", re.M)
 WANT = re.compile(rb'"(?:task_started|task_complete|turn_aborted|turn_context|item_completed|token_count|custom_tool_call|output_text)')
 CONTEXT_RECORD = re.compile(rb'"turn_context"')
 INDEX_NAME = re.compile(rb'"thread_name"')
@@ -345,7 +347,9 @@ def _visible_message(top, payload):
         said = "\n".join(parts)
     else:
         return None
-    return _shorten(INVISIBLE.sub("", html.unescape(said))).strip()[:600] or None
+    said = _shorten(INVISIBLE.sub("", html.unescape(said))).strip()[:600]
+    # Check what studio.js can display, keeping the original formatting for usable replies.
+    return said if PANEL_MARKS.sub("", BLANK_FENCE.sub("", said)).strip() else None
 
 
 def _parse(path, size):
