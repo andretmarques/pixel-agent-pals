@@ -624,11 +624,15 @@ def snapshot():
             rooms.setdefault(where, []).append(a)
     shown = {a["id"] for people in rooms.values() for a in people} | {a["id"] for a in home}
     found = {}
+    codex_home = os.path.realpath(os.environ.get("CODEX_HOME") or Path.home() / ".codex")
     for a, cwd in codex.sessions(now):
         if a["id"] in shown:
             continue  # shortcut: resumed sessions can have two logs, newest first; remove once the reader deduplicates
         shown.add(a["id"])
-        where = room(a["id"], cwd, [], None) if cwd and os.path.isabs(cwd) else UNPLACED[0]
+        where = UNPLACED[0]
+        if cwd and os.path.isabs(cwd) and "\0" not in cwd:
+            if os.path.commonpath((os.path.realpath(cwd), codex_home)) != codex_home:
+                where = project(cwd)
         if a["state"] == "Idle" and now - a["since"] > HOME_SECONDS:
             home.append({**a, "project": where})
         else:

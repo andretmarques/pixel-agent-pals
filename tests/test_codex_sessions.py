@@ -41,6 +41,10 @@ def test_codex_sessions_sit_beside_claude():
             assert unplaced >= {"missing", "empty", "relative"}, unplaced
             assert agents.detail("a") == {**app["a"], "steps": [], "message": None}
             assert agents.detail("sub") is None
+            write_log(home, "dup-resumed", [ev("task_started", 0)], mtime=now - 5,
+                      meta={"id": "dup", "cwd": "/x/other"})
+            resumed_rooms = [project for project, a in agents.people(agents.snapshot()) if a["id"] == "dup"]
+            assert resumed_rooms == ["other"], resumed_rooms
             with mock.patch.dict(os.environ, {"CODEX_HOME": str(home / "missing")}):
                 agents.snapshot()
                 assert agents.detail("a") is None
@@ -96,11 +100,17 @@ def test_codex_snapshot_reads_only_its_files():
         (home / "archived_sessions").mkdir()
         arch = write_log(root / "elsewhere", "arch", running())
         arch.rename(home / "archived_sessions" / arch.name)
-        write_log(home, "ok", running(ri("reasoning", 2, encrypted_content="MARKER-REASON"), call(3, "c", PLAIN),
-                                      ri("custom_tool_call_output", 4, call_id="c", output="MARKER-OUTPUT"),
-                                      item("CommandExecution", 5, aggregated_output="MARKER-OUTPUT"),
-                                      item("AgentMessage", 6, text="MARKER-AGENT")),
-                  meta={"creator_account_id": "MARKER-ACCOUNT", "creator_user_id": "MARKER-USER"})
+        workspace = home / "workspace"
+        git = workspace / ".git"
+        git.mkdir(parents=True)
+        (git / "config").write_text('[remote "origin"]\n    url = https://example.invalid/team/project.git\n')
+        alias = root / "workspace-link"
+        alias.symlink_to(workspace, target_is_directory=True)
+        write_log(home, "ok", [ev("task_started", 0), ri("reasoning", 2, encrypted_content="MARKER-REASON"),
+                               call(3, "c", PLAIN), ri("custom_tool_call_output", 4, call_id="c", output="MARKER-OUTPUT"),
+                               item("CommandExecution", 5, aggregated_output="MARKER-OUTPUT"),
+                               item("AgentMessage", 6, text="MARKER-AGENT")],
+                  meta={"cwd": str(alias), "creator_account_id": "MARKER-ACCOUNT", "creator_user_id": "MARKER-USER"})
         opened, real = [], io.open
 
         def spy(file, *args, **kwargs):
@@ -116,7 +126,7 @@ def test_codex_snapshot_reads_only_its_files():
         codex_paths = [p for p in opened if p.startswith(os.path.realpath(home) + os.sep)]
         assert any(p.startswith(inside) for p in codex_paths), "the spy saw no Codex logs"
         assert all(p.startswith(inside) or p == index for p in codex_paths), codex_paths
-        assert [a["id"] for _, a in agents.people(state)] == ["ok"]
+        assert [(project, a["id"]) for project, a in agents.people(state)] == [("No project", "ok")]
         assert detail is not None and detail["id"] == "ok"
         assert "MARKER" not in json.dumps(state)
         assert "MARKER" not in json.dumps(detail)
