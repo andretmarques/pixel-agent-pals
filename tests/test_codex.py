@@ -272,14 +272,14 @@ def test_codex_cache_dedupe_and_home():
             opened.clear()
             with mock.patch("builtins.open", spy), mock.patch("io.open", spy):
                 codex.sessions(now)
-            return {n for n in opened}
-        assert len(reads()) == 2 and reads() == set(), "a second call with no change reads no log"
+            return sorted(opened)
+        assert set(reads()) == {a.name, b.name} and reads() == [], "a second call with no change reads no log"
         os.utime(a, (now - 30, now - 30))
-        assert reads() == {a.name}, "a touched log is read again"
+        assert set(reads()) == {a.name}, "a touched log is read again"
         with a.open("a") as f:
             f.write(json.dumps(ev("task_complete", 9)) + "\n")
-        assert reads() == {a.name}, "a grown log is read again"
-        assert {codex.sessions(now)[0][0]["state"]} == {"Idle"}, "state follows the new content"
+        assert set(reads()) == {a.name}, "a grown log is read again"
+        assert by_id(codex.sessions(now))["a"]["state"] == "Idle", "state follows the new content"
         b.unlink()
         reads()
         assert b not in codex._cache and a in codex._cache, "a removed log leaves the cache"
@@ -318,6 +318,7 @@ def test_codex_faster_than_claude():
         best = {"codex": float("inf"), "claude": float("inf")}
         for _ in range(3):
             start = time.process_time()
+            codex._cache.clear()  # a cold read, as the Claude loop below is
             codex.sessions(now)
             best["codex"] = min(best["codex"], time.process_time() - start)
             agents._digests.clear(), agents._followed.clear(), agents._names.clear()

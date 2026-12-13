@@ -122,11 +122,12 @@ _cache = {}  # path -> ((size, mtime, agents.CAP), _parse result); a log is read
 
 def _read(path, size, mtime, now, names):
     key = (size, mtime, agents.CAP)
-    if path not in _cache or _cache[path][0] != key:
-        _cache[path] = key, _parse(path)
-    if _cache[path][1] is None:
+    hit = _cache.get(path)
+    if hit is None or hit[0] != key:
+        hit = _cache[path] = key, _parse(path)
+    if hit[1] is None:
         return None
-    sid, meta_cwd, asked, first, life, ctx, doing, ask = _cache[path][1]
+    sid, meta_cwd, asked, first, life, ctx, doing, ask = hit[1]
     ended = life is not None and life.get("type") == "event_msg" and _payload(life).get("type") in ENDS
     started = life is None and size > agents.CAP or life is not None and not ended  # a turn older than the tail is still running
     working = started and now - mtime <= agents.HOME_SECONDS  # shortcut: no pid in the logs, so a killed Codex shows Working up to HOME_SECONDS; upgrade if Codex writes its process
