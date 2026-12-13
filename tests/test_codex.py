@@ -129,6 +129,19 @@ def test_codex_names_and_question():
         }
         for i, args in questions.items():
             write_log(home, i, running(call(2, "c", args)))
+        approval_forms = {
+            "await-tools": ESC.replace("tools.exec", "await tools.exec_command").replace("cmd:", "command:"),
+            "exec-command": ESC.replace("tools.exec", "exec_command").replace("cmd:", "command:"),
+            "leading-comments": "// before\n/* before */ " + ESC,
+            "text-await": "text(" + ESC.replace("tools.exec", "await tools.exec_command") + ")",
+        }
+        for name, args in approval_forms.items():
+            write_log(home, name, running(call(2, "c", args)))
+        write_log(home, "await-answered", running(call(2, "c", approval_forms["await-tools"]), output(3, "c")))
+        divided = ESC.replace("{", "{timeout_ms: 2000 / 2, ", 1)
+        write_log(home, "division", running(call(2, "c", divided)))
+        regex = 'x({pattern: /a,sandbox_permissions:"require_escalated",b/, cmd: "ls"})'
+        write_log(home, "regex", running(call(2, "c", regex)))
         for name, args in {
             "quoted": """x({cmd:'echo sandbox_permissions:"require_escalated"'})""",
             "nested": 'x({options:{sandbox_permissions:"require_escalated"}})',
@@ -151,6 +164,13 @@ def test_codex_names_and_question():
         assert got["none"]["name"] == "Unnamed agent"
         assert [got[i]["activity"] for i in ("q1", "q2", "q3", "q4")] == ["Allow mkdir in build?", 'Say "yes"', "It's read-only", "Waiting for your answer"]
         assert all(got[i]["state"] == "Needs you" for i in ("q1", "q2", "q3", "q4"))
+        for name in approval_forms:
+            result = got[name]["state"], got[name]["activity"]
+            assert result == ("Needs you", "Allow mkdir in build?"), (name, result)
+        assert got["await-answered"]["state"] == "Working"
+        result = got["division"]["state"], got["division"]["activity"]
+        assert result == ("Needs you", "Allow mkdir in build?"), result
+        assert got["regex"]["state"] == "Working"
         assert got["q5"]["state"] == got["q6"]["state"] == "Working", "only the call's own permission asks"
         assert [got[i]["state"] for i in ("quoted", "nested", "template", "interpolation", "duplicate", "comment", "answered", "newer")] == ["Working"] * 8
         assert (got["escaped"]["state"], got["escaped"]["activity"]) == ("Needs you", 'Say "yes"')
@@ -208,13 +228,13 @@ def test_codex_shape_and_family():
 
 
 def spawned(parent, name):
-    return {"source": {"subagent": {"thread_spawn": {"parent_thread_id": parent, "nickname": name}}}}
+    return {"source": {"subagent": {"thread_spawn": {"parent_thread_id": parent, "agent_nickname": name}}}}
 
 
 def test_codex_helpers():
     now = time.time()
     with tempfile.TemporaryDirectory() as tmp, codex_home(tmp) as home:
-        write_log(home, "r", running(), now)
+        root = write_log(home, "r", running(), now)
         write_log(home, "other", running(), now - 1)
         write_log(home, "bee", running(ctx("gpt-6-terra", "low", 3)), now - 120, spawned("r", "Bee"))
         fin = write_log(home, "fin", running(), now - 10, spawned("r", "Fin"))
@@ -237,6 +257,10 @@ def test_codex_helpers():
                 dict(id="fin", name="Fin", family="codex-sol", model="Codex Sol 6.2", effort="high", state="Working"),
                 dict(id="pip", name="Pip", family="codex-astra", model="Codex Astra", effort="medium", state="Working"),
             ]
+            _, root_facts = codex._cache[root]
+            _, helper_facts = codex._cache[fin]
+            assert (root_facts.sid, root_facts.asked) == ("r", "Fix the login page.")
+            assert (helper_facts.sid, helper_facts.parent, helper_facts.nickname) == ("fin", "r", "Fin")
             assert list(by_id(codex.sessions(now))) == ["r", "other"]
             assert all(a["subagents"] == [] for a, _ in codex.sessions(now))
             assert [h["name"] for h in codex.read(now + 1)["r"][0]["subagents"]] == ["Fin", "Pip"]
@@ -304,6 +328,23 @@ def test_codex_context_and_pulls():
         write_log(home, "zero", running(count(19, 100), count(0, 100)), now)
         write_log(home, "full", running(count(1000, 100)), now)
         write_log(home, "invalid", running(*invalid), now)
+        write_log(home, "pull-commands", running(
+            item("CommandExecution", 2, command="gh api repos/orchard/bench/pulls -X POST", aggregated_output=base + "10"),
+            item("CommandExecution", 3, command="git status && gh pr create", aggregated_output=base + "11"),
+            item("CommandExecution", 4, command="echo gh pr create", aggregated_output=base + "12"),
+            item("CommandExecution", 5, command="printf '%s' 'line; gh pr create'", aggregated_output=base + "13"),
+            item("CommandExecution", 6, command="echo 'gh api repos/orchard/bench/pulls -X POST'", aggregated_output=base + "14"),
+            item("CommandExecution", 7, command="gh api repos/orchard/bench/pulls # -X POST", aggregated_output=base + "15"),
+            item("CommandExecution", 8, command="gh api repos/orchard/bench/pulls --method GET -f title=draft",
+                 aggregated_output=base + "16"),
+            item("CommandExecution", 9, command="cat <<'EOF'\ngh pr create\nEOF", aggregated_output=base + "17"),
+            item("CommandExecution", 10, command="gh api repos/orchard/bench/pulls -H 'X-Demo: hi' --jq '-XPOST'",
+                 aggregated_output=base + "18"),
+            item("CommandExecution", 11, command="gh api user -f 'note=repos/orchard/bench/pulls'",
+                 aggregated_output=base + "19"),
+            item("CommandExecution", 12, command="gh api --method=POST '/repos/orchard/bench/pulls'",
+                 aggregated_output=base + "20"),
+        ), now)
         rows = codex.read(now)
         panel = codex.detail("main", rows)
         assert panel["context"] == d["context"] == 0.25
@@ -311,6 +352,8 @@ def test_codex_context_and_pulls():
         assert codex.detail("zero", rows)["context"] == 0.0
         assert codex.detail("full", rows)["context"] == 1.0
         assert codex.detail("invalid", rows)["context"] is None
+        pulls = codex.detail("pull-commands", rows)["pulls"]
+        assert pulls == [base + "20", base + "11", base + "10"], pulls
         legacy = by_id(codex.sessions(now))["main"]
         assert (legacy["context"], legacy["pulls"]) == (None, [])
 
@@ -358,6 +401,34 @@ def test_codex_projects():
         unused = [Path(p).name for p in paths if Path(p).name.startswith("unused-")]
         assert unused and all(int(name.rsplit("-", 1)[1]) < agents.PATHS for name in unused)
         assert not any(str(home) in p or "broken" in p for p in paths)
+
+
+def test_codex_project_lookup_budget():
+    now = time.time()
+    with tempfile.TemporaryDirectory() as tmp, codex_home(tmp) as home:
+        root = use_root(tmp)
+        a, b = make_repo(root, "A"), make_repo(root, "B")
+        context = rec("turn_context", 1, cwd=str(a))
+        invalid = [item("FileChange", 3, changes={f"/broken/\x00{i}": {}}) for i in range(agents.LOOKUPS)]
+        valid = item("FileChange", 2, changes={str(b / "page.py"): {}})
+        write_log(home, "budget", [ev("task_started", 0), context, valid, *invalid], now)
+        projects = codex.read(now)["budget"][2]
+        assert projects == [["B"]], projects
+
+
+def test_codex_project_lookback():
+    now = time.time()
+    with tempfile.TemporaryDirectory() as tmp, codex_home(tmp) as home:
+        root = use_root(tmp)
+        a, b = make_repo(root, "A"), make_repo(root, "B")
+        body = [ev("task_started", 0), rec("turn_context", 1, cwd=str(a)),
+                item("FileChange", 2, changes={str(b / "page.py"): {}})]
+        mcp = [item("McpToolCall", 3, tool="mcp__demo__list") for _ in range(agents.LOOK_BACK)]
+        write_log(home, "edge", [*body, *mcp[:-1]], now)
+        write_log(home, "older", [*body, *mcp], now)
+        rows = codex.read(now)
+        assert rows["edge"][2] == [["B"]]
+        assert rows["older"][2] == [], rows["older"][2]
 
 
 def test_codex_reads_only_its_files():

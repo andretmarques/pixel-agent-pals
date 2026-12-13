@@ -3,14 +3,16 @@
 Codex's files under $CODEX_HOME are undocumented, so every read tolerates missing or half-written data. Only the logs under
 sessions/ and session_index.jsonl are opened, and only a few fields of them reach the result.
 """
-import html, os, re, stat, time
+import html, os, re, shlex, stat, time
+from collections import namedtuple
 from contextlib import suppress
-from itertools import islice
+from itertools import dropwhile, islice
 from pathlib import Path
 
 import agents  # looked up at call time: agents.py will import this module
 from clean import INVISIBLE, PREFIX, _asked, _condense, _headline, _shorten, _title
 from common import _number, parse
+from shell import QUOTES
 from turns import describe_tool
 
 HEAD = 1_000_000  # bytes read from a log's start, as agents.first_request reads
@@ -20,14 +22,29 @@ CONTEXT_RECORD = re.compile(rb'"turn_context"')
 INDEX_NAME = re.compile(rb'"thread_name"')
 ENDS = {"task_complete", "turn_aborted"}
 DOING = {"CommandExecution": "Running a command", "FileChange": "Editing files", "McpToolCall": "Using a tool"}
-OBJECT = re.compile(r"\s*(?:[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*\s*\(\s*)?\{")
+TRIVIA = r"\s|//[^\n]*(?=\n|$)|/\*(?:[^*]|\*(?!/))*\*/"
+GAP = rf"(?:{TRIVIA})*"
+OBJECT = re.compile(
+    rf"{GAP}(?:text{GAP}\({GAP})?(?:await\b{GAP})?"
+    rf"(?:[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*{GAP}\({GAP})?\{{", re.S
+)
 TOKEN = re.compile(
-    r"""(?P<skip>\s+|//[^\n]*|/\*.*?\*/)|(?P<string>"[^"\\]*(?:\\.[^"\\]*)*"|'[^'\\]*(?:\\.[^'\\]*)*')"""
-    r"""|(?P<word>[\w$]+)|(?P<symbol>[^\w\s"'/$])""",
+    rf"(?P<skip>{TRIVIA})|"
+    r"""(?P<string>"[^"\\]*(?:\\.[^"\\]*)*"|'[^'\\]*(?:\\.[^'\\]*)*')"""
+    r"""|(?P<word>[\w$]+)|(?P<symbol>\+\+|--|[^\w\s"'$])""",
     re.S
 )
+MEMBER_COLON = re.compile(rf"{GAP}:", re.S)
+REGEX_LITERAL = re.compile(r"/(?:\\[^\n]|\[(?:\\[^\n]|[^\]\\\n])*\]|[^/\\\[\n])+/[a-z]*")
 TEMPLATE_END = re.compile(r"\\.|`|\$\{", re.S)
 WAITING = "Waiting for your answer"
+SHELL_BOUNDARY = re.compile(QUOTES.pattern + r"|[<>]&|&>|(?P<boundary><<|[;&|\n])", re.S)
+PULL_ENDPOINT = re.compile(r"/?repos/[^/\s]+/[^/\s]+/pulls")
+ASSIGNMENT = re.compile(r"[A-Za-z_]\w*=")
+API_FIELDS = {"-f", "-F", "--field", "--raw-field"}
+API_VALUES = API_FIELDS | {"-X", "--method", "-H", "--header", "-q", "--jq", "-t", "--template", "--hostname", "--cache", "--input"}
+RootFacts = namedtuple("RootFacts", "sid ctx cwd asked life doing ask steps message context pulls calls")
+HelperFacts = namedtuple("HelperFacts", "sid ctx parent nickname")
 
 
 def family(model):
@@ -138,7 +155,10 @@ def _question(text):
     start = OBJECT.match(text)
     if not start:
         return None
-    pos, stack, fields, member = start.end(), [], {}, []
+    pos, stack, fields = start.end(), [], {}
+    member_start = True
+    key = literal = None
+    value_seen = ends_value = False
     while pos < len(text):
         if stack and stack[-1] == "`":
             end = TEMPLATE_END.search(text, pos)
@@ -147,8 +167,10 @@ def _question(text):
             pos = end.end()
             if end[0] == "`":
                 stack.pop()
+                ends_value = True
             elif end[0] == "${":
                 stack.append("}")
+                ends_value = False
             continue
         token = TOKEN.match(text, pos)
         if not token:
@@ -157,23 +179,38 @@ def _question(text):
         if kind == "skip":
             continue
         if not stack and value in (",", "}"):
-            if len(member) >= 3 and member[1] == ("symbol", ":"):
-                key_kind, key = member[0]
-                value_kind, val = member[2]
-                key = _string(key) if key_kind == "string" else key if key_kind == "word" else None
-                if key in ("sandbox_permissions", "justification"):
-                    fields[key] = _string(val) if len(member) == 3 and value_kind == "string" else None
+            if key is not None and value_seen:
+                fields[key] = _string(literal) if literal is not None else None
             if value == "}":
                 break
-            member = []
+            member_start = True
+            key = literal = None
+            value_seen = ends_value = False
             continue
-        if not stack and len(member) < 4:
-            member.append((kind, value))
+        if member_start:
+            member_start = False
+            candidate = _string(value) if kind == "string" else value
+            if kind in ("word", "string") and candidate in ("sandbox_permissions", "justification"):
+                colon = MEMBER_COLON.match(text, pos)
+                if colon:
+                    pos, key = colon.end(), candidate
+                    continue
+        if key is not None and not stack:
+            literal = value if not value_seen and kind == "string" else None
+            value_seen = True
+        if value == "/" and not ends_value:
+            regex = REGEX_LITERAL.match(text, token.start())
+            if not regex:
+                break
+            pos, ends_value = regex.end(), True
+            continue
         if value in ("{", "[", "(", "`"):
             stack.append({"{": "}", "[": "]", "(": ")", "`": "`"}[value])
         elif value in ("}", "]", ")"):
             if not stack or value != stack.pop():
                 break
+        if value not in ("++", "--"):
+            ends_value = kind in ("word", "string") or value in ("}", "]", ")", "`")
     if fields.get("sandbox_permissions") == "require_escalated":
         return _title(fields.get("justification") or "") or WAITING
     return None
@@ -217,6 +254,52 @@ def _context(payload):
     return None
 
 
+def _creates_pull(command):
+    if "gh" not in command:
+        return False
+    start = 0
+    for boundary in SHELL_BOUNDARY.finditer(command + "\n"):
+        separator = boundary["boundary"]
+        if not separator:
+            continue
+        part = command[start:boundary.start()]
+        start = boundary.end()
+        try:
+            words = shlex.split(part, comments=True)
+        except ValueError:
+            return False
+        words = dropwhile(ASSIGNMENT.match, words)
+        if next(words, "").rsplit("/", 1)[-1] == "gh":
+            subcommand = next(words, "")
+            if subcommand == "pr" and next(words, "") == "create":
+                return True
+            if subcommand == "api" and _posts_pull(words):
+                return True
+        if separator == "<<":
+            break  # shortcut: stop before a here-document body, upgrade if PR calls after it need links
+    return False
+
+
+def _posts_pull(words):
+    endpoint = method = None
+    fields = False
+    for word in words:
+        flag, equals, value = word.partition("=")
+        if flag in API_VALUES:
+            arg = value if equals else next(words, "")
+            if flag in ("-X", "--method"):
+                method = arg
+            elif flag in API_FIELDS:
+                fields = True
+        elif word.startswith("-X"):
+            method = word[2:]
+        elif not word.startswith("-"):
+            if endpoint is not None:
+                return False
+            endpoint = word
+    return bool(endpoint and PULL_ENDPOINT.fullmatch(endpoint) and (method == "POST" or method is None and fields))
+
+
 def _call_paths(kind, item):
     if kind == "CommandExecution":
         paths = agents._paths([_text(item.get("cwd")), _text(item.get("command"))])
@@ -254,8 +337,10 @@ def _projects(calls, cwd, home):
                 p = os.path.join(start, p)
             if p not in memo and len(memo) < agents.LOOKUPS:
                 real = _safe_path(p, home)
-                name = agents.repository(real) if real else None
-                if not name and real and start and (real + "/").startswith(start.rstrip("/") + "/"):
+                if real is None:
+                    continue
+                name = agents.repository(real)
+                if not name and start and (real + "/").startswith(start.rstrip("/") + "/"):
                     if own is None:
                         own = agents.project(start)
                     name = own
@@ -279,14 +364,15 @@ def _parse(path, size):
         return None
     if isinstance(source, dict) and "subagent" in source:
         spawn = _dict(_dict(source["subagent"]).get("thread_spawn"))
-        parent, name = spawn.get("parent_thread_id"), spawn.get("nickname")
+        parent, name = spawn.get("parent_thread_id"), spawn.get("agent_nickname")
         if not isinstance(parent, str) or not parent:
             return None
         ctx = next((_payload(r) for r in _scan(tail, CONTEXT_RECORD) if r.get("type") == "turn_context"), {})
-        return sid, _slim(ctx) or _slim(first), parent, _title(_text(name))
+        return HelperFacts(sid, _slim(ctx) or _slim(first), parent, _title(_text(name)))
     life = ctx = doing = ask = None
     outputs, looked, current = set(), False, True
     steps, pulls, calls, context, message = [], [], [], None, None
+    remaining = agents.LOOK_BACK
     for rec in _scan(tail, WANT):
         top, p = rec.get("type"), _payload(rec)
         kind = p.get("type") if top in ("event_msg", "response_item") else top
@@ -295,11 +381,13 @@ def _parse(path, size):
         if isinstance(what, str) and what in DOING:
             if len(steps) < 8:
                 steps.append(_step(what, item))
-            if what != "McpToolCall" and len(calls) < agents.LOOK_BACK:
-                calls.append((what == "FileChange", _call_paths(what, item)))
+            if remaining:
+                remaining -= 1
+                if what != "McpToolCall":
+                    calls.append((what == "FileChange", _call_paths(what, item)))
             if what == "CommandExecution" and len(pulls) < agents.PULLS:
                 output = _text(item.get("aggregated_output")) or _text(item.get("aggregatedOutput"))
-                if output and agents.PULL_MADE.search(_text(item.get("command"))):
+                if output and _creates_pull(_text(item.get("command"))):
                     link = agents.PULL.search(output[:20_000])
                     if link and link[0] not in pulls:
                         pulls.append(link[0])
@@ -327,39 +415,34 @@ def _parse(path, size):
                 why = _question(args)
                 if why:
                     ask = (agents._when(rec), why)
-    return sid, _slim(ctx or first), None, (meta.get("cwd"), asked, life, doing, ask, steps, message, context, pulls, calls)
+    return RootFacts(sid, _slim(ctx or first), meta.get("cwd"), asked, life, doing, ask, steps, message, context, pulls, calls)
 
 
 _cache = {}  # not locked: one thread reads snapshots. path -> ((size, mtime, agents.CAP), _parse result); a log is read again only when its key changes
 
 
-def _read(path, size, mtime, now, names):
+def _read(path, size, mtime):
     key = (size, mtime, agents.CAP)
     hit = _cache.get(path)
     if hit is None or hit[0] != key:
         hit = _cache[path] = key, _parse(path, size)
-    if hit[1] is None:
-        return None
-    sid, ctx, parent, facts = hit[1]
+    return hit[1]
+
+
+def _root_agent(facts, size, mtime, now, names):
+    sid, ctx, life, ask = facts.sid, facts.ctx, facts.life, facts.ask
     model = ctx.get("model")
-    if parent is not None:
-        helper = {"id": sid, "name": facts or "Subagent", "family": family(model), "model": model_name(model),
-                  "effort": ctx.get("effort"), "state": "Working"}
-        return helper, None, parent, model, None
-    meta_cwd, asked, life, doing, ask, *panel = facts
     ended = life is not None and life[0] in ENDS
     started = life is None and size > agents.CAP or life is not None and not ended  # a turn older than the tail is still running
     working = started and now - mtime <= agents.HOME_SECONDS  # shortcut: no pid in the logs, so a killed Codex shows Working up to HOME_SECONDS; upgrade if Codex writes its process
     state = ("Needs you" if ask else "Working") if working else "Idle"
     name = _title(names[sid], True) if isinstance(names.get(sid), str) else None
     stamps = [ask[0] if state == "Needs you" else None, life[1] if life else None, mtime]
-    cwd = ctx.get("cwd", meta_cwd)
-    agent = {"id": sid, "name": name or asked or "Unnamed agent", "family": family(model), "model": (_title(model) if model else None) or "Unknown model",
+    return {"id": sid, "name": name or facts.asked or "Unnamed agent", "family": family(model), "model": (_title(model) if model else None) or "Unknown model",
              "effort": ctx.get("effort"), "state": state,
-             "activity": "" if state == "Idle" else ask[1] if state == "Needs you" else doing or "Thinking",
+             "activity": "" if state == "Idle" else ask[1] if state == "Needs you" else facts.doing or "Thinking",
              "done": state == "Idle" and ended and life[0] == "task_complete", "context": None, "trouble": False, "pulls": [],
              "progress": None, "since": float(next(s for s in stamps if s is not None)), "link": None, "subagents": [], "lead": None, "team": None}
-    return agent, cwd if isinstance(cwd, str) else None, None, model, panel
 
 
 def _collect(now, enriched):
@@ -385,25 +468,29 @@ def _collect(now, enriched):
     roots, children, seen = {}, {}, set()
     for mtime, size, p in sorted(logs, key=lambda x: -x[0]):
         try:
-            got = _read(p, size, mtime, now, names)
+            facts = _read(p, size, mtime)
         except (OSError, ValueError, TypeError, AttributeError, KeyError):
             continue  # one damaged log never empties the list
-        if not got:
+        if facts is None:
             continue
-        agent, cwd, parent, model, panel = got
-        sid = agent["id"]
+        sid = facts.sid
         if sid in seen:
             continue
         seen.add(sid)
-        if parent is None:
+        if isinstance(facts, RootFacts):
+            agent = _root_agent(facts, size, mtime, now, names)
+            cwd = facts.ctx.get("cwd", facts.cwd)
+            cwd = cwd if isinstance(cwd, str) else None
             if enriched:
-                steps, message, context, pulls, calls = panel
-                agent.update(model=model_name(model), context=context, pulls=list(pulls))
-                roots[sid] = (agent, cwd, _projects(calls, cwd, home), list(steps), message)
+                agent.update(model=model_name(facts.ctx.get("model")), context=facts.context, pulls=list(facts.pulls))
+                roots[sid] = (agent, cwd, _projects(facts.calls, cwd, home), list(facts.steps), facts.message)
             else:
                 roots[sid] = (agent, cwd)
         elif enriched:
-            children[sid] = (parent, mtime, agent)
+            model = facts.ctx.get("model")
+            helper = {"id": sid, "name": facts.nickname or "Subagent", "family": family(model), "model": model_name(model),
+                      "effort": facts.ctx.get("effort"), "state": "Working"}
+            children[sid] = (facts.parent, mtime, helper)
     if children:
         _attach(roots, children, now)
     return roots
