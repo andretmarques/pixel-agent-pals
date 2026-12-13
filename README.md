@@ -127,6 +127,10 @@ Your link contains a random key. Anyone on your network who has the link can rea
 2. Some devices can't find names that end in `.local`. On a Mac, run `pixel-agent-pals` and try the second link it prints, the one with numbers.
 3. If your Mac's firewall is on, allow incoming connections for Python in System Settings, Network, Firewall.
 
+### If the studio can't find Claude Code
+
+If `~/.claude` exists but the studio can't find the `claude` command, it says "Can't find Claude Code on this computer." The rooms from the last successful refresh stay on screen until the next successful refresh.
+
 ### If it says your computer is blocking access
 
 This can happen on a Mac when `~/.claude` is on an external disk, because macOS decides per program who may read it. The last line of `~/.local/share/pixel-agent-pals/log.txt` names the Python that was blocked. Add that program under System Settings, Privacy & Security, Full Disk Access, then run `pixel-agent-pals start`. Full Disk Access applies to everything that Python runs, so if you'd rather not grant it, keep `~/.claude` on the internal disk.

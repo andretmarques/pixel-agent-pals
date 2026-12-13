@@ -63,10 +63,11 @@ def refresh():
             shared["previous"] = current  # before the recap, so a failure there never records the same stretch twice
             # After record, so the total does not dip for one refresh when an agent stops.
             current["today"] = agents.recap(agents.HISTORY, current["now"], current["rooms"])
-            try:
-                current["tokens"] = agents.tokens(current["now"])
-            except OSError as e:  # a transcript that can't be read costs the count, not the whole page
-                print(f"tokens: {e}", file=sys.stderr)
+            if current.get("tokens") is None:
+                try:
+                    current["tokens"] = agents.tokens(current["now"], here=True)
+                except OSError as e:  # a transcript that can't be read costs the count, not the whole page
+                    print(f"tokens: {e}", file=sys.stderr)
     except Exception as e:
         message = NOT_FOUND if isinstance(e, FileNotFoundError) else BLOCKED if isinstance(e, PermissionError) else UNREADABLE
         if shared["state"].get("error") != message:  # once per outage, not every 10 seconds
