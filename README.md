@@ -87,9 +87,11 @@ On a TV across the room, add `?tv` to the end of the link. When an agent asks a 
 
 ## Who's who
 
-The hat tells you the model, and the bars next to it on the desk show the effort level. Subagents show up as small helpers in front of the desk they work for. A project coordinator is violet and wears a headset: it marks the role, since your computer can't see which model a coordinator uses. It has no desk: it stands at the end of its threads' first row, with its project's name on a tag at its feet.
+For Claude Code, the hat tells you the model. Fable wears a wizard hat, Opus a crown, Sonnet a beret and Haiku a sprout. The bars next to the model show the effort level. Subagents show up as small helpers in front of the desk they work for. A project coordinator is violet and wears a headset because your computer can't see which model a coordinator uses. It has no desk. It stands at the end of its threads' first row with its project's name on a tag at its feet.
 
-![Fable wears a wizard hat, Opus a crown, Sonnet a beret, Haiku a sprout, any other model has no hat, and a project coordinator is violet with a headset and stands without a desk](docs/cast.png)
+In the demo, Claude Code agents share the studio with Codex robots. Astra carries a star, Sol a sun, Terra a mountain and Luna a crescent moon. Other Codex models use a plain robot. An unknown model is grey and has no hat.
+
+![Top row shows Claude Code looks. Fable wears a wizard hat, Opus a crown, Sonnet a beret and Haiku a sprout. Unknown is grey with no hat. The violet coordinator wears a headset and has no desk. Bottom row shows Codex robots. Astra has a star, Sol a sun, Terra a mountain and Luna a crescent moon. The plain robot has a square antenna tip.](docs/cast.png)
 
 ## Commands
 

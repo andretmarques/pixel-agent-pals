@@ -295,3 +295,48 @@ def test_a_new_key_of_the_page_fails_until_it_is_listed():
     fails(check_keys(README, keys, {**COVERED, "message": ("an unwritten phrase",)}), "says anything about 'message'")
     fails(check_keys(README.replace("last message", "last note"), keys, COVERED), "'message'")
     fails(check_keys(README, {"now"}, {"now": "x", "id": "y"}), "lists 'id'")
+
+
+def test_codex_cast():
+    families = ["codex", "codex-astra", "codex-luna", "codex-sol", "codex-terra"]
+
+    def robots(rows):
+        return [a for a in rows if a["family"].startswith("codex")]
+
+    assert crowd_size() == (6, 12)
+    with mock.patch.object(demo, "clock", lambda: 43200 + 25):
+        state = demo.snapshot()
+        cast = [(r["project"], a) for r in state["rooms"] for a in robots(r["agents"])]
+        assert sorted(a["family"] for _, a in cast) == families, "five Codex families at their desks"
+        for _, a in cast:
+            detail = demo.detail(a["id"])
+            assert (detail["name"], detail["family"], detail["model"]) == (a["name"], a["family"], a["model"])
+            for view in (a, detail):
+                assert view["link"] is None and view["team"] is None
+
+        worked = [(p["project"], a) for p in state["today"]["projects"] for a in robots(p["agents"])]
+        assert sorted((p, a["name"], a["family"]) for p, a in worked) == sorted(
+            (p, a["name"], a["family"]) for p, a in cast), "one Today row per robot under its project"
+        for _, a in worked:
+            assert sum(end - start for start, end in a["spans"]) == a["seconds"] > 0
+
+    names = {"demo-3": "Rename the presets", "demo-4": "Tidy the sound settings"}
+    for second, rename in ((10, "Idle"), (50, None), (70, "Working")):
+        with mock.patch.object(demo, "clock", lambda: 43200 + second):
+            state = demo.snapshot()
+            assert [(a["id"], a["name"]) for a in state["home"]] == [
+                (i, names[i]) for i in (["demo-4"] if rename else ["demo-3", "demo-4"])]
+            for i, name in names.items():
+                assert demo.detail(i)["name"] == name
+            assert [(r["project"], a["id"], a["name"], a["state"]) for r in state["rooms"]
+                    for a in r["agents"] if a["id"] in names] == (
+                        [("pocket-synth", "demo-3", names["demo-3"], rename)] if rename else []), second
+
+    prose = README.split("## Who's who\n", 1)[1].split("![", 1)[0]
+    alt = dict(images(README))["docs/cast.png"]
+    for text in (prose, alt):
+        for phrase in ("Claude Code", "Codex", "plain robot", "grey", "unknown", "violet", "headset"):
+            assert phrase.lower() in text.lower(), phrase
+        for model, symbol in (("Fable", "wizard hat"), ("Opus", "crown"), ("Sonnet", "beret"), ("Haiku", "sprout"),
+                              ("Astra", "star"), ("Sol", "sun"), ("Terra", "mountain"), ("Luna", "crescent moon")):
+            assert re.search(rf"\b{model}\b[^,.;]*\b{symbol}\b", text, re.IGNORECASE), (model, symbol)
