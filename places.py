@@ -42,8 +42,8 @@ _lock = threading.RLock()  # request threads and the refresh thread both look na
 
 def _load():
     """Names from the history, newest line first wins. At a start a name is free again when its folder is gone and the folder above
-    is still there: a disk that is not connected frees nothing."""
-    _loaded[0] = True
+    is still there: a disk that is not connected frees nothing. It reads the disk before it takes the lock, and the first load to finish
+    is the one that counts."""
     latest = {}
     for line in _history_lines(HISTORY):
         try:
@@ -54,14 +54,21 @@ def _load():
         if where and name and isinstance(where, str) and isinstance(name, str):
             latest.pop(where, None)
             latest[where] = name
+    found, taken = [], set()
     for where, name in latest.items():
-        if name not in _labels and (os.path.exists(where) or not os.path.exists(os.path.dirname(where))):
+        if name not in taken and (os.path.exists(where) or not os.path.exists(os.path.dirname(where))):
+            taken.add(name)
+            found.append((where, name, _identity(where), origin(Path(where) / ".git")))
+    with _lock:
+        if _loaded[0]:  # another lookup loaded first, and rooms may already be named from it
+            return
+        for where, name, key, remote in found:
             _labels[name], _known[where] = where, name
-            if _identity(where):
-                _known[_identity(where)] = name
-            remote = origin(Path(where) / ".git")
+            if key:
+                _known[key] = name
             if remote:  # a clone looked up first after a restart still shares this room
                 _known.setdefault(("remote", remote), name)
+        _loaded[0] = True
 
 
 def label(folder, remote=None):
@@ -69,17 +76,25 @@ def label(folder, remote=None):
     by device and inode, so a link, a worktree or different capitals make no second room, and clones of one repository (`remote`, its
     normalized origin) share one. A missing folder keeps the name stored for its path; one never seen gets the first free name, which is not kept."""
     path = str(Path(folder))
+    if not _loaded[0]:
+        _load()
     with _lock:
-        if not _loaded[0]:
-            _load()
         name = _known.get(path)
         if name:
             if remote:
                 _known.setdefault(("remote", remote), name)
             return name
-        key = _identity(path)
+    key = _identity(path)  # the disk is read between holds of the lock, so a slow disk holds up only this lookup
+    with _lock:
+        seen = _known.get(key) if key else None
+        old = _labels.get(seen)
+    alive = old is not None and _identity(old) == key  # an inode can be given to a new folder after the old one is deleted
+    with _lock:
+        name = _known.get(path)
+        if name:  # another lookup named this path since the first hold
+            return name
         name = _known.get(key) if key else None
-        if name and _identity(_labels[name]) == key:  # an inode can be given to a new folder after the old one is deleted
+        if name and (alive or name != seen):  # a name given since the look above came from another lookup of this folder
             _known[path] = name
             return name
         name = _known.get(("remote", remote)) if remote else None
