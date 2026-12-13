@@ -1,10 +1,10 @@
 """Checks for the server, the key, the QR code and the poller. Run with the others: python3 tests/test_agents.py"""
-import http.client, json, os, tempfile, threading, time
+import http.client, json, tempfile, threading, time
 from unittest import mock
 
 import agents, qr
 import server as board
-from test_agents import LISTING, call, row, text, transcript, use_root
+from test_agents import LISTING, NOON, call, row, text, transcript, use_root
 
 
 def test_the_poller_survives_a_damaged_history():
@@ -214,16 +214,13 @@ def test_key_is_never_empty():
 def test_blocked_folder_says_so():
     with tempfile.TemporaryDirectory() as tmp:
         use_root(tmp)
-        kept, listdir = dict(board.shared), os.listdir
-        def blocked(*a):
-            raise PermissionError(1, "Operation not permitted")
-        agents.os.listdir = blocked
-        try:
+        with mock.patch.dict(board.shared, previous=None), mock.patch.object(agents, "listing", LISTING), \
+                mock.patch.object(agents.os, "listdir", side_effect=PermissionError(1, "Operation not permitted")), \
+                mock.patch.object(agents.subprocess, "run") as run, mock.patch.object(agents, "present", wraps=agents.present) as probe:
             board.refresh()
             assert board.shared["state"]["error"] == board.BLOCKED
-        finally:
-            agents.os.listdir = listdir
-            board.shared.clear(); board.shared.update(kept)
+            run.assert_not_called()
+            probe.assert_called_once_with()
 
 
 def test_a_studio_without_claude_code_is_empty_not_broken():
@@ -236,16 +233,83 @@ def test_a_studio_without_claude_code_is_empty_not_broken():
         transcript(root, "-x-app", "s1", [reply])
         rows = [{"sessionId": "s1", "cwd": "/x/app", "name": "Alpha", "status": "busy", "pid": 7}]
         done = type("Done", (), {"stdout": json.dumps(rows)})
-        agents.listing = lambda: []
-        board.shared["previous"] = None
-        board.refresh()
-        empty = {k: v for k, v in board.shared["state"].items() if k != "now"}  # what main shows with no agents
-        agents.listing = LISTING
-        with mock.patch.object(agents, "claude", return_value="/x/claude"), mock.patch.object(agents.subprocess, "run", return_value=done):
+        with mock.patch.dict(board.shared, previous=None), mock.patch.object(agents, "PLAN", root / "plan.json"):
+            with mock.patch.object(agents, "listing", lambda: []):
+                board.refresh()
+            empty = {k: v for k, v in board.shared["state"].items() if k != "now"}  # what main shows with no agents
+            with mock.patch.object(agents, "listing", LISTING), mock.patch.object(agents.subprocess, "run", return_value=done):
+                board.refresh()
+            good = dict(board.shared["state"])
+            assert [a["name"] for r in good["rooms"] for a in r["agents"]] == ["Alpha"] and good["tokens"]["total"] == 42
+            with mock.patch.object(agents, "listing", LISTING), mock.patch.object(agents, "claude", return_value=None), \
+                    mock.patch.object(agents.os, "listdir", side_effect=PermissionError("projects")) as listdir, \
+                    mock.patch.object(agents.subprocess, "run") as run, mock.patch.object(agents, "present", wraps=agents.present) as probe:
+                board.refresh()
+                assert board.shared["state"] == {**good, "error": board.NOT_FOUND}
+                probe.assert_called_once_with()
+                run.assert_not_called()
+                listdir.assert_not_called()
+                probe.reset_mock()
+                with mock.patch.object(agents, "HOME", root / "missing"):
+                    board.refresh()
+                probe.assert_called_once_with()
+                run.assert_not_called()
+                listdir.assert_not_called()
+            assert "error" not in board.shared["state"]
+            got = {k: v for k, v in board.shared["state"].items() if k != "now"}
+            assert got == {**empty, "tokens": {"total": 0, "projects": []}}, (got, empty)  # the studio of no agents, and the left transcript is not counted
+
+
+def test_one_decision_per_refresh():
+    with tempfile.TemporaryDirectory() as tmp:
+        root = use_root(tmp)
+        plan = root / "plan.json"
+        plan.write_text(json.dumps({"five_hour": {"used_percentage": 5, "resets_at": NOON + 3600}}))
+        reply = text("hi")
+        reply["timestamp"], reply["sessionId"] = time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime(NOON)), "s1"
+        reply["message"].update({"id": "m1", "usage": {"input_tokens": 42}})
+        transcript(root, "-x-app", "s1", [reply])
+        rows = [{"sessionId": "s1", "cwd": "/x/app", "name": "Alpha", "status": "busy", "pid": 7}]
+        done = type("Done", (), {"stdout": json.dumps(rows)})
+        expected_plan = {"hours": {"used": 5, "resets": NOON + 3600}}
+        with mock.patch.dict(board.shared, previous=None), mock.patch.object(agents, "PLAN", plan), \
+                mock.patch.object(agents, "listing", LISTING), mock.patch.object(agents.time, "time", return_value=NOON), \
+                mock.patch.object(agents, "claude", return_value="/x/claude") as discover, \
+                mock.patch.object(agents, "present", wraps=agents.present) as probe, \
+                mock.patch.object(agents.subprocess, "run", return_value=done) as run:
+            def command_disappears(*args, **kwargs):
+                discover.return_value = None
+                return done
+
+            run.side_effect = command_disappears
             board.refresh()
-        assert [a["name"] for r in board.shared["state"]["rooms"] for a in r["agents"]] == ["Alpha"] and board.shared["state"]["tokens"]["total"] == 42
-        with mock.patch.object(agents, "claude", return_value=None), mock.patch.object(agents.subprocess, "run") as run:  # gone between two refreshes
+            state = board.shared["state"]
+            assert state["rooms"][0]["agents"][0]["name"] == "Alpha"
+            assert state["plan"] == expected_plan and state["tokens"]["total"] == 42 and "error" not in state
+            assert probe.call_count == run.call_count == 1
+
+            discover.return_value = "/x/claude"
+            run.side_effect = None
+            probe.reset_mock()
+            with mock.patch.object(agents, "tokens", side_effect=OSError("tokens")) as count:
+                board.refresh()
+                count.assert_called_once()
+            state = board.shared["state"]
+            assert state["tokens"] is None and state["rooms"] and state["plan"] == expected_plan and "error" not in state
+            probe.assert_called_once_with()
+
+            probe.reset_mock()
             board.refresh()
-        assert run.call_count == 0 and "error" not in board.shared["state"]
-        got = {k: v for k, v in board.shared["state"].items() if k != "now"}
-        assert got == {**empty, "tokens": {"total": 0, "projects": []}}, (got, empty)  # the studio of no agents, and the left transcript is not counted
+            state = board.shared["state"]
+            assert state["tokens"]["total"] == 42 and "error" not in state
+            probe.assert_called_once_with()
+
+            probe.reset_mock()
+            run.return_value = type("Done", (), {"stdout": "[]"})
+            with mock.patch.object(agents, "tokens", wraps=agents.tokens) as count:
+                board.refresh()
+                count.assert_called_once()
+            state = board.shared["state"]
+            assert state["rooms"] == [] and state["home"] == []
+            assert state["plan"] == expected_plan and state["tokens"]["total"] == 42 and "error" not in state
+            probe.assert_called_once_with()
