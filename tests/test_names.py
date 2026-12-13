@@ -626,7 +626,7 @@ def test_a_login_before_a_site_never_shows_in_a_name():
     ends = ["", " now", ", now", "; now", ") now", ". now", ".. now", "... now", "/r now"]
     for at in ats:
         for end in ends:
-            for lead in ("", "Fix the login page now. "):
+            for lead in ("", "Fix the login page so it "):
                 said = f"{lead}USRNM:SECRETPW{at}host.example{end}"
                 for name in (agents._title(said, True), agents._title(said), agents._condense(agents._headline(agents._asked(said)))):
                     assert "SECRETPW" not in name and "USRNM" not in name, (said, name)
@@ -657,7 +657,7 @@ def test_a_login_never_shows_in_more_address_forms():
     for login in LOGINS:
         for at in ("@", "\uff20", "&#64;"):
             for end in ("", " now"):
-                for lead in ("", "Fix the login page now. "):
+                for lead in ("", "Fix the login page soon "):
                     said = lead + login.replace("@", at) + end
                     for name in (agents._title(said, True), agents._title(said), agents._condense(agents._headline(agents._asked(said))), agents._shorten(html.unescape(said))):  # the names decode first
                         assert not any(secret in (name or "") for secret in SECRETS), (said, name)

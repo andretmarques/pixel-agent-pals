@@ -168,7 +168,7 @@ def test_a_login_in_a_project_name_never_shows():
     with tempfile.TemporaryDirectory() as tmp:
         root = use_root(tmp)
         for i, login in enumerate(LOGINS):
-            for j, (lead, at) in enumerate((l, a) for l in ("", "Fix the login page so it ") for a in ("@", "\uff20", "&#64;")):
+            for j, (lead, at) in enumerate((l, a) for l in ("", "Fix the login page soon ") for a in ("@", "\uff20", "&#64;")):
                 name = lead + login.replace("@", at) + " now"
                 transcript(root, "-x-app", f"l{i}-{j}", [spawned("session_01New"), named(name, f"chan_01L{i}x{j}")])
                 assert agents.coordinator(agents.transcript(f"l{i}-{j}")) == f"chan_01L{i}x{j}"
