@@ -74,9 +74,10 @@ _V6 = r"\[[\da-fA-F:.]{2,45}\](?::\d+)?"  # an IPv6 address in brackets, after a
 _LSTART = r"(?:" + _START + r"|(?<=/)(?![(\[{<\"'`]))"  # a login may follow a /, a bare address may not
 # shortcut: a site of one label (db) is not read as a login, and after https:// a login ends at its first /, ? or #, where the path starts. Upgrade when such names show.
 # A login is a user name, a colon (full-width too), a password and an at-sign before any site, whatever follows the site: an email has no password, so it stays.
-# The first way in is an email before a site and a path; the third is a site and a path.
+# Three ways in: an email or nothing before a site and a path; a login up to the first at-sign before a site and a path; else a login up to the last at-sign before a site, as a password may hold one.
 BARE = re.compile(r"(?:" + _START + r"(?:" + _NAMED + r"[" + AT + r"](?=" + _HOST + r"[/?#])|(?=" + _HOST + r"[/?#]))"
-                  r"|" + _LSTART + r"(?:" + _NAMED + ":|" + _ASCII + "：)" + r"(?!\d+[/?#])\S{0,200}?[" + AT + r"](?=" + _SITE + "|" + _V6 + r"))(?P<address>[^" + ENDS + "]+)")
+                  + "|" + _LSTART + r"(?:" + _NAMED + ":|" + _ASCII + "：)" + r"(?!\d+[/?#])\S{0,200}?[" + AT + r"](?=" + _HOST + r"[/?#]|" + _V6 + r"[/?#])"
+                  + "|" + _LSTART + r"(?:" + _NAMED + ":|" + _ASCII + "：)" + r"(?!\d+[/?#])\S{0,200}[" + AT + r"](?=" + _SITE + "|" + _V6 + r"))(?P<address>[^" + ENDS + "]+)")
 SENTENCE = re.compile(r"(?<!\.[^\W\d_])[.!?]+(?=\s|$)|[。！？।॥۔؟]+")  # not the dot of "e.g." or "U.S."
 PREFIX, SENTENCE_MIN = 4000, 8  # characters of a request read; shortest sentence
 OPENS = {")": "(", "]": "[", "}": "{", ">": "<"}  # a closing bracket and the one that opens it
