@@ -1,5 +1,6 @@
 """Checks for the command, the status line and the login service. Run with the others: python3 tests/test_agents.py"""
-import contextlib, errno, io, json, os, plistlib, socket, subprocess, sys, tempfile, threading
+import contextlib, errno, http.client, io, json, os, plistlib, select, socket, socketserver, subprocess, sys, tempfile, threading, time
+from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 from unittest import mock
 
@@ -216,6 +217,257 @@ def test_uninstall_leaves_other_folders_alone():
             pals.DATA = kept
 
 
+PACKAGED_WEB = Path(server.__file__).resolve().with_name("web")
+TEST_KEY = "test-studio-key"
+
+
+@contextlib.contextmanager
+def running(listener):
+    if isinstance(listener, socketserver.ThreadingMixIn):
+        listener.daemon_threads = False
+    with listener:
+        worker = threading.Thread(target=listener.serve_forever, kwargs={"poll_interval": 0.01})
+        worker.start()
+        try:
+            yield listener.server_address[1]
+        finally:
+            listener.shutdown()
+            worker.join()
+
+
+@contextlib.contextmanager
+def bare_command(wifi, root):
+    root = Path(root)
+    service, settings, key = (root / name for name in ("service", "settings.json", "key"))
+    service.touch()
+    key.write_text(TEST_KEY)
+    output = io.StringIO()
+    with contextlib.ExitStack() as stack:
+        stack.enter_context(mock.patch.object(pals, "SERVICE", service))
+        stack.enter_context(mock.patch.object(pals, "SETTINGS", settings))
+        stack.enter_context(mock.patch.object(server, "KEY_FILE", key))
+        stack.enter_context(mock.patch.object(server, "WEB", PACKAGED_WEB))
+        stack.enter_context(mock.patch.object(sys, "argv", ["pals"]))
+        stop = stack.enter_context(mock.patch.object(pals, "stop"))
+        install = stack.enter_context(mock.patch.object(pals, "install_service"))
+        stack.enter_context(mock.patch.object(pals.time, "sleep"))
+        stack.enter_context(mock.patch.object(pals.webbrowser, "open"))
+        stack.enter_context(mock.patch.object(agents, "claude", return_value="/x/claude"))
+        stack.enter_context(mock.patch.object(server, "address", return_value="studio.local" if wifi else None))
+        stack.enter_context(mock.patch.object(server, "ip_address", return_value="192.0.2.1" if wifi else None))
+        stack.enter_context(contextlib.redirect_stdout(output))
+        yield settings, output, stop, install
+
+
+def assert_studio_link(output, wifi, port):
+    host = "studio.local" if wifi else "localhost"
+    links = [line for line in output.getvalue().splitlines() if line.startswith("The studio:")]
+    assert links == [f"The studio: http://{host}:{port}/{TEST_KEY}/"], links
+
+
+def test_main_recovers_busy_port():
+    icon = (PACKAGED_WEB / "icon.png").read_bytes()
+    different_icon = icon[:-1] + bytes([icon[-1] ^ 1])
+
+    class OtherService(BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(different_icon)))
+            self.end_headers()
+            self.wfile.write(different_icon)
+
+        def log_message(self, *_):
+            pass
+
+    for wifi in (True, False):
+        with tempfile.TemporaryDirectory() as tmp, bare_command(wifi, tmp) as (settings, output, stop, install), \
+                running(server.Server(("127.0.0.1", 0), OtherService)) as busy, contextlib.ExitStack() as stack:
+            settings.write_text(json.dumps({"wifi": wifi, "port": busy}))
+
+            def install_on_free_port():
+                port = pals.settings()["port"]
+                assert port != busy
+                stack.enter_context(running(server.make_server("127.0.0.1", port)))
+
+            install.side_effect = install_on_free_port
+            pals.main()
+
+            install.assert_called_once_with()
+            stop.assert_called_once_with()
+            saved = pals.settings()
+            assert saved["port"] != busy and saved["wifi"] is wifi, saved
+            assert_studio_link(output, wifi, saved["port"])
+
+
+def test_main_shows_running_studio():
+    for wifi in (True, False):
+        with tempfile.TemporaryDirectory() as tmp, bare_command(wifi, tmp) as (settings, output, stop, install), \
+                running(server.make_server("127.0.0.1", 0)) as port:
+            settings.write_text(json.dumps({"wifi": wifi, "port": port}))
+            saved = settings.read_bytes()
+
+            pals.main()
+
+            stop.assert_not_called()
+            install.assert_not_called()
+            assert settings.read_bytes() == saved
+            assert_studio_link(output, wifi, port)
+            assert pals.answers(port)
+
+
+def test_studio_answers():
+    icon = (PACKAGED_WEB / "icon.png").read_bytes()
+    status = b"HTTP/1.0 200 OK\r\n"
+    length = f"Content-Length: {len(icon)}\r\n".encode()
+    headers = status + length + b"\r\n"
+    requests = []
+    connections = []
+    timers = []
+    real_connect = http.client.HTTPConnection
+    real_timer = threading.Timer
+
+    def connection(*args, **kwargs):
+        client = real_connect(*args, **kwargs)
+        client.close = mock.Mock(wraps=client.close)
+        connections.append(client)
+        return client
+
+    def timer(delay, callback):
+        fired = threading.Event()
+
+        def expire():
+            callback()
+            fired.set()
+
+        worker = real_timer(delay, expire)
+        timers.append((worker, fired))
+        return worker
+
+    def assert_closed(port):
+        connect.assert_called_with("127.0.0.1", port, timeout=1)
+        assert connections[-1].sock is None
+        connections[-1].close.assert_called()
+        assert not timers[-1][0].is_alive()
+
+    reply = b""
+
+    class Peer(socketserver.StreamRequestHandler):
+        def handle(self):
+            request = self.rfile.readline()
+            if not request:
+                return
+            while (line := self.rfile.readline()) not in (b"\r\n", b""):
+                request += line
+            requests.append(request)
+            try:
+                self.wfile.write(reply)
+            except OSError:
+                pass  # the client may close before reading the body
+
+    proxies = dict.fromkeys(("http_proxy", "HTTP_PROXY", "ALL_PROXY", "all_proxy"), "http://127.0.0.1:1")
+    with mock.patch.dict(os.environ, proxies), mock.patch.object(server, "WEB", PACKAGED_WEB), \
+            mock.patch.object(http.client, "HTTPConnection", side_effect=connection) as connect, \
+            mock.patch.object(threading, "Timer", side_effect=timer):
+        with running(socketserver.TCPServer(("127.0.0.1", 0), Peer)) as port:
+            for reply, expected in (
+                (headers + icon, True),
+                (b"HTTP/1.0 302 Found\r\nLocation: /icon.png\r\n" + length + b"\r\n" + icon, False),
+                (status + b"Content-Length: 1\r\n\r\n" + icon, False),
+                (headers, False),
+                (b"", False),
+                (b"nonsense\r\n", False),
+                (status + length + b"Malformed header\r\n\r\n" + icon, False),
+                (status + length + b"Content-Length: 1\r\n\r\n" + icon, False),
+                (status + b"Content-Length: +" + str(len(icon)).encode() + b"\r\n\r\n" + icon, False),
+                (status + length + b"Transfer-Encoding: bogus\r\n\r\n" + icon, False),
+            ):
+                assert pals.studio_answers(port) is expected, reply[:100]
+                assert_closed(port)
+            assert len(requests) == 10
+            for request in requests:
+                assert request == (f"GET /icon.png HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n"
+                                   "Accept-Encoding: identity\r\n").encode(), request
+
+        for error in (ConnectionResetError, socket.timeout):
+            with running(socketserver.TCPServer(("127.0.0.1", 0), Peer)) as port, \
+                    mock.patch.object(real_connect, "getresponse", side_effect=error):
+                assert not pals.studio_answers(port)
+                assert_closed(port)
+
+        for chunks in (
+            [status] + [b"X-Test: value\r\n"] * 8 + [length + b"\r\n" + icon],
+            [headers] + [icon[i:i + 384] for i in range(0, len(icon), 384)],
+        ):
+            finished = threading.Event()
+            peer_closed = threading.Event()
+            stop_sender = threading.Event()
+            real_monotonic = time.monotonic
+            offset = 0
+            open_connection = real_connect.connect
+
+            def slow_connect(client):
+                nonlocal offset
+                open_connection(client)
+                offset = 0.25
+
+            class Trickle(Peer):
+                def handle(self):
+                    while (line := self.rfile.readline()) not in (b"\r\n", b""):
+                        pass
+                    try:
+                        for index, chunk in enumerate(chunks):
+                            self.wfile.write(chunk)
+                            if index == len(chunks) - 1:
+                                finished.set()
+                                return
+                            readable, _, _ = select.select([self.connection], [], [], 0.3)
+                            if readable and not self.connection.recv(1):
+                                peer_closed.set()
+                                return
+                            if stop_sender.is_set():
+                                return
+                    except OSError:
+                        return
+
+            with running(socketserver.TCPServer(("127.0.0.1", 0), Trickle)) as port, \
+                    mock.patch.object(real_connect, "connect", slow_connect), \
+                    mock.patch.object(pals.time, "monotonic", side_effect=lambda: real_monotonic() + offset):
+                try:
+                    assert not pals.studio_answers(port)
+                    assert_closed(port)
+                    worker, fired = timers[-1]
+                    assert 0 < worker.interval <= 0.75, worker.interval
+                    assert fired.is_set()
+                    assert peer_closed.wait(1) and not finished.is_set()
+                finally:
+                    stop_sender.set()
+
+
+def test_main_start_options():
+    with tempfile.TemporaryDirectory() as tmp:
+        service = Path(tmp) / "service"
+        with mock.patch.object(pals, "SERVICE", service), \
+                mock.patch.object(pals, "SETTINGS", Path(tmp) / "settings.json"), \
+                mock.patch.object(pals, "start") as start, mock.patch.object(pals, "show") as show:
+            with mock.patch.object(pals, "studio_answers", return_value=False) as probe:
+                for args, expected in (
+                    ([], (None, None)), (["start"], (None, None)), (["--local"], (False, None)),
+                    (["--wifi"], (True, None)), (["--port", "9000"], (None, 9000)),
+                ):
+                    with mock.patch.object(sys, "argv", ["pals", *args]):
+                        pals.main()
+                    start.assert_called_once_with(*expected)
+                    start.reset_mock()
+                    probe.assert_not_called()
+                    service.touch()
+            with mock.patch.object(server, "WEB", PACKAGED_WEB), mock.patch.object(sys, "argv", ["pals"]), \
+                    mock.patch.object(http.client.HTTPConnection, "connect", side_effect=ConnectionRefusedError) as connect:
+                pals.main()
+            connect.assert_called_once_with()
+            start.assert_called_once_with(None, None)
+            show.assert_not_called()
+
+
 def test_serve_taken_port():
     with socket.socket() as listener, tempfile.TemporaryDirectory() as tmp:
         listener.bind(("127.0.0.1", 0))
@@ -311,11 +563,11 @@ def test_serve_failed_bind_skips_poller():
 
 def test_serve_other_error():
     code = """
-import errno, pals, server
+import errno, pals, socket
 from unittest import mock
 
 with mock.patch.object(pals, "answers", return_value=False), \
-     mock.patch.object(server, "serve", side_effect=OSError(errno.EACCES, "bind denied")):
+     mock.patch.object(socket.socket, "bind", side_effect=OSError(errno.EACCES, "bind denied")):
     pals.main()
 """
     with tempfile.TemporaryDirectory() as tmp:
