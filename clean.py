@@ -72,12 +72,11 @@ _NAMED = r"[^" + ENDS + r"/?#:" + AT + r"]{0,200}"
 _ASCII = "[^" + ENDS + "/?#:" + AT + "\x80-\U0010ffff]{0,200}"  # a user name before a full-width colon: in Chinese or Japanese, a word before one is a label
 _V6 = r"\[[\da-fA-F:.]{2,45}\](?::\d+)?"  # an IPv6 address in brackets, after a login only
 _LSTART = r"(?:" + _START + r"|(?<=/)(?![(\[{<\"'`]))"  # a login may follow a /, a bare address may not
-# shortcut: a site of one label (db) is not read as a login; it is no web address. Upgrade when such names show.
+# shortcut: a site of one label (db) is not read as a login, and after https:// a login ends at its first /, ? or #, where the path starts. Upgrade when such names show.
 # A login is a user name, a colon (full-width too), a password and an at-sign before any site, whatever follows the site: an email has no password, so it stays.
 # The first way in is an email before a site and a path; the third is a site and a path.
 BARE = re.compile(r"(?:" + _START + r"(?:" + _NAMED + r"[" + AT + r"](?=" + _HOST + r"[/?#])|(?=" + _HOST + r"[/?#]))"
                   r"|" + _LSTART + r"(?:" + _NAMED + ":|" + _ASCII + "：)" + r"(?!\d+[/?#])\S{0,200}?[" + AT + r"](?=" + _SITE + "|" + _V6 + r"))(?P<address>[^" + ENDS + "]+)")
-URL_LOGIN = re.compile(r"(?!\[)" + _NAMED + r":(?!\d+[/?#])[^\s" + AT + r"]{0,200}?[" + AT + r"](?=" + _V6 + r"|(?:(?i:localhost)|(?:[\w-]{1,63}\.){1,29}[\w-]{1,63})?(?!\.*[\w-]))")  # a login in a web address: its password may hold / ? or #, so a dotted site, localhost, a bracketed IPv6 address or no site must follow it
 SENTENCE = re.compile(r"(?<!\.[^\W\d_])[.!?]+(?=\s|$)|[。！？।॥۔؟]+")  # not the dot of "e.g." or "U.S."
 PREFIX, SENTENCE_MIN = 4000, 8  # characters of a request read; shortest sentence
 OPENS = {")": "(", "]": "[", "}": "{", ">": "<"}  # a closing bracket and the one that opens it
@@ -91,8 +90,6 @@ def _shorten(said):
 def _location(m):
     if m["address"]:  # only the site: the rest can hold a key
         body = m["address"]
-        if m.re is LOCATIONS and (login := URL_LOGIN.match(body)):
-            body = body[login.end():]
         address = body.rstrip(")]}>\"'`.,;:!?*_")
         if body[:1] == "[" and "]" in body and "]" not in address:  # an IPv6 address keeps its bracket
             address = body[:body.find("]") + 1]
