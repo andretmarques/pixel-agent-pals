@@ -1,6 +1,6 @@
 # pixel-agent-pals
 
-Shows Claude Code agents as a pixel studio on any screen on the local network. What it does and how people use it is in [README.md](README.md); what it exposes is in [SECURITY.md](SECURITY.md).
+Shows Claude Code and Codex sessions in a pixel studio on any screen on the local network. What it does and how people use it is in [README.md](README.md); what it exposes is in [SECURITY.md](SECURITY.md).
 
 ## Where things live
 
