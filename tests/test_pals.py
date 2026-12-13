@@ -33,6 +33,14 @@ def limits(five, week=140):
     return json.dumps({"rate_limits": {"five_hour": {"used_percentage": five, "resets_at": 500}, "seven_day": {"used_percentage": week, "resets_at": 50}}}).encode()
 
 
+def test_statusline_loads_neither_the_server_nor_the_qr_code():
+    with tempfile.TemporaryDirectory() as tmp:
+        code = "import sys, pals; sys.argv = ['pals', 'statusline']; pals.main(); print(sorted({'server', 'qr'} & set(sys.modules)))"
+        env = {**os.environ, "PIXEL_AGENT_PALS_HOME": tmp}
+        r = subprocess.run([sys.executable, "-c", code], input=b"{}", capture_output=True, env=env, cwd=Path(pals.__file__).parent, timeout=60)
+        assert r.returncode == 0 and r.stdout.decode().splitlines()[-1] == "[]", r
+
+
 def test_statusline_skips_a_limit_that_is_not_a_number():
     with tempfile.TemporaryDirectory() as tmp:
         for bad in (float("nan"), float("inf"), "x"):
