@@ -161,3 +161,18 @@ def test_a_project_replaced_by_one_of_its_name_leaves_with_its_threads():
             cache.clear()
         s = agents.snapshot()
         assert (desks(s), shown(s)) == before, "a restart gives the same board"
+
+
+def test_a_login_in_a_project_name_never_shows():
+    from test_names import LOGINS, SECRETS
+    with tempfile.TemporaryDirectory() as tmp:
+        root = use_root(tmp)
+        for i, login in enumerate(LOGINS):
+            for j, lead in enumerate(("", "Pals board for it ")):
+                name = lead + login + " now"
+                transcript(root, "-x-app", f"l{i}-{j}", [spawned("session_01New"), named(name, f"chan_01L{i}x{j}")])
+                assert agents.coordinator(agents.transcript(f"l{i}-{j}")) == f"chan_01L{i}x{j}"
+                shown = agents.lead_names[f"chan_01L{i}x{j}"]
+                assert not any(secret in shown for secret in SECRETS), (name, shown)
+        transcript(root, "-x-app", "enc", [spawned("session_01New"), named("Board USRNM:SECRETPW&#64;host.example now", "chan_01Enc")])
+        assert agents.coordinator(agents.transcript("enc")) == "chan_01Enc" and agents.lead_names["chan_01Enc"] == "Board host.example now"

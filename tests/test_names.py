@@ -1,5 +1,5 @@
 """Checks for the names of agents and rooms. Run with the others: python3 tests/test_agents.py"""
-import json, os, random, re, shutil, sys, tempfile, threading, time
+import html, json, os, random, re, shutil, sys, tempfile, threading, time
 from pathlib import Path
 from unittest import mock
 
@@ -639,3 +639,57 @@ def test_a_login_before_a_site_never_shows_in_a_name():
     assert agents._shorten("See https://USRNM:SECRETPW\uff20host.example/x") == "See host.example"
     assert agents._shorten("Write to alice@example.com today") == "Write to alice@example.com today", "an email has no password and stays"
     assert agents._shorten("Use USRNM:SECRETPW@host.example now") == "Use host.example now"
+
+
+LOGINS = [  # a login the names cut in more address forms: its parts, as a person might write them before a site
+    "USRNM:SEC/RETPW@host.example", "https://USRNM:SEC/RETPW@host.example/x", "https://USRNM:SEC#RETPW@host.example/x", "https://USRNM:SEC?RETPW@host.example/x",
+    "USRNM:SECRETPW@host.example:x", "USRNM:SECRETPW@host.example:80:90", "USRNM:SECRETPW@host.example.:x", "USRNM:SECRETPW@host.example.:80",
+    "USRNM:SECRETPW@host.example...x", "USRNM:SECRETPW@host.example@", "USRNM:SECRETPW@host.example@x.co",
+    "USRNM\uff1aSECRETPW@host.example", "https://USRNM\uff1aSECRETPW@host.example/x",
+    "USRNM:SECRETPW@[::1]", "USRNM:SECRETPW@[::1]:80", "USRNM:SECRETPW@[::1]/x",
+    "Key/USRNM:SECRETPW@host.example.com", "Key/USRNM:SECRETPW@host.example.com/x", "https://USRNM:SEC/RETPW@", "https://USRNM:SECRETPW@/x",
+]
+SECRETS = ("USRNM", "SEC", "RETPW")
+
+
+def test_a_login_never_shows_in_more_address_forms():
+    for login in LOGINS:
+        for at in ("@", "\uff20", "&#64;"):
+            for end in ("", " now"):
+                for lead in ("", "Fix the login page so it "):
+                    said = lead + login.replace("@", at) + end
+                    for name in (agents._title(said, True), agents._title(said), agents._condense(agents._headline(agents._asked(said))), agents._shorten(html.unescape(said))):  # the names decode first
+                        assert not any(secret in (name or "") for secret in SECRETS), (said, name)
+    for said, shown in (("Use USRNM:SEC/RETPW@host.example now", "Use host.example now"), ("Use USRNM:SECRETPW@host.example:x now", "Use host.example now"),
+                        ("Use USRNM:SECRETPW@[::1] now", "Use [::1] now"), ("Use USRNM:SECRETPW@[::1]/x now", "Use [::1]/x now"), ("Use USRNM:SECRETPW@[::1]:80 now", "Use [::1]:80 now"), ("See https://[::1] now", "See [::1] now"),
+                        ("Use Key/USRNM:SECRETPW@host.example.com now", "Use Key/host.example.com now"), ("Use https://USRNM:SEC/RETPW@host.example/x now", "Use host.example now"),
+                        ("Use USRNM\uff1aSECRETPW@host.example now", "Use host.example now")):
+        assert agents._shorten(said) == shown, said
+    assert agents._shorten("Open sites/www.h.example/a.php and x.co:80/y@z.io now") == "Open sites/www.h.example/a.php and x.co now"
+
+
+def test_a_login_after_long_padding_never_shows_in_a_name():
+    for pad in ("\n", " ", "\u200b", "\u200b\n", "[](x)", "url"):
+        for lead in ("", "Fix "):
+            for size in range(3940, 4000, 3):
+                padding = ("https://a.b/" + "x" * 4000)[:size - 1] + "\uff0c" if pad == "url" else (pad * size)[:size]
+                said = lead + padding + "USRNM:SECRETPW@host.example.com now"
+                for name in (agents._title(said, True), agents._title(said), agents._condense(agents._headline(agents._asked(said)))):
+                    assert not any(secret in (name or "") for secret in SECRETS), (len(said), pad, name)
+    assert agents._title("https://example.com/" + "x" * 5000) is None, "no word boundary in the first 4000 characters: no name"
+
+
+def test_a_login_form_costs_little_time():
+    for bomb in ("a:" * 2000, "u:@" + "a." * 1300, "u:p/" * 1000 + "@h.example", "USRNM\uff1a" * 600, "a/b:c@" * 650, "u:" + "@a" * 1990, "https://u:" + "/@" * 1990, "[::1]:" * 650, "a\uff1a" * 2000 + "@h.example", "https://" + "a:" * 1990 + "@h.example", "a/" * 2000 + "u:p@h.example", "/a:b" * 1000 + "@h.example", "u:" + "a." * 1999 + "@h"):
+        for name in (agents._shorten, lambda said: agents._title(said, True), lambda said: agents._headline(agents._asked(said))):
+            with within(0.2):
+                name(bomb)
+
+
+def test_a_cut_login_leaves_other_names_as_before():
+    for said, shown in (("See https://[SECRETKEY now", "See link now"), ("See https://USRNM:SECRETPW@/x now", "See link now"),
+                        ("See https://USRNM@ now", "See link now"), ("See https://USRNM:SEC/RETPW@ now", "See link now"),
+                        ("Use USRNM:SECRETPW@host.example@x.co now", "Use host.example now"), ("Open [::1]/x now", "Open [::1]/x now"),
+                        ("请发到邮箱：alice@example.com", "请发到邮箱：alice@example.com"), ("メール：bob@example.co.jp まで", "メール：bob@example.co.jp まで"),
+                        ("请看https://example.com：联系我alice@example.com", "请看example.com：联系我alice@example.com")):
+        assert agents._shorten(said) == shown, said
