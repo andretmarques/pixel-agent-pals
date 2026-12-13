@@ -91,6 +91,8 @@ def use_root(tmp):
     agents._listed = None
     agents.PROJECTS = root / "projects"
     agents.SESSIONS = root / "sessions"
+    agents.HOME = root
+    agents.claude = lambda: "/x/claude"  # tests start with Claude Code installed; one that tests its absence says otherwise
     agents.HISTORY = places.HISTORY = root / "history.jsonl"  # places reads it to name rooms after a restart, server reads agents.HISTORY
     agents.PROJECTS.mkdir(exist_ok=True)
     agents.SESSIONS.mkdir(exist_ok=True)
@@ -223,9 +225,48 @@ def test_listing_drops_dead_background_agents():
         real = agents.subprocess.run
         agents.subprocess.run = lambda *a, **k: type("Done", (), {"stdout": json.dumps(rows)})
         try:
-            assert [a["sessionId"] for a in LISTING()] == ["open", "kept"]
+            with mock.patch.object(agents, "claude", return_value="/x/claude"):
+                assert [a["sessionId"] for a in LISTING()] == ["open", "kept"]
         finally:
             agents.subprocess.run = real
+
+
+def test_without_claude_code_nothing_runs_and_nothing_fails():
+    for found, home in ((None, False), ("/x/claude", False), (None, True), ("/x/claude", True)):  # no command, no folder, only one of them, and both
+        with tempfile.TemporaryDirectory() as tmp:
+            root = use_root(tmp)
+            now = time.time()
+            reply = {"type": "assistant", "sessionId": "s1", "cwd": str(root), "timestamp": time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime(now)),
+                     "message": {"id": "m1", "model": "claude-opus-5-5", "usage": {"input_tokens": 42}, "content": []}}
+            transcript(root, "-x-app", "s1", [reply])  # what a Claude Code that is gone leaves behind
+            agents.PLAN = root / "plan.json"
+            agents.PLAN.write_text(json.dumps({"five_hour": {"used_percentage": 5, "resets_at": now + 3600}}))
+            agents._usage.clear()
+            agents.HOME = root if home else root / "missing"
+            agents.listing = LISTING
+            with mock.patch.object(agents, "claude", return_value=found), mock.patch.object(agents.subprocess, "run", return_value=type("Done", (), {"stdout": "[]"})) as run:
+                assert agents.detail("s1") is None, "a panel request before any snapshot starts no command"
+                s = agents.snapshot()
+                present = bool(found and home)
+                assert s["plan"] == ({"hours": {"used": 5, "resets": now + 3600}} if present else None), (found, home)
+                assert agents.tokens(now)["total"] == (42 if present else 0), (found, home)
+            assert bool(run.call_count) == present and s["rooms"] == [] and s["home"] == [], (found, home)
+
+
+def test_with_claude_code_the_listing_reaches_the_snapshot():
+    with tempfile.TemporaryDirectory() as tmp:
+        root = use_root(tmp)
+        transcript(root, "-x-app", "s1", [text("hi")])
+        rows = [{"sessionId": "s1", "cwd": "/x/app", "name": "Alpha", "status": "busy", "pid": 7}]
+        agents.listing = LISTING
+        done = type("Done", (), {"stdout": json.dumps(rows)})
+        with mock.patch.object(agents, "claude", return_value="/x/claude"), mock.patch.object(agents.subprocess, "run", return_value=done) as run:
+            real = agents.snapshot()
+        assert run.call_count == 1
+        agents.listing = lambda: rows
+        agents._labels.clear(), agents._known.clear()
+        expected = agents.snapshot()
+        assert {k: v for k, v in real.items() if k != "now"} == {k: v for k, v in expected.items() if k != "now"} and real["rooms"][0]["agents"][0]["name"] == "Alpha"
 
 
 def test_subagents_and_link():
