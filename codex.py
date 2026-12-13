@@ -178,7 +178,9 @@ def _question(text):
     stack = ["}"]
     member = pos = prefix.end()
     operand = True
+    after_dot = False
     while (pos := JS_TRIVIA.match(text, pos).end()) < len(text):
+        property_name, after_dot = after_dot, False
         char = text[pos]
         if char == "}" and stack[-1] == "`":
             char = stack.pop()
@@ -215,12 +217,13 @@ def _question(text):
             continue
         elif word := JS_WORD.match(text, pos):
             pos = word.end()
-            operand = word[0] in {
+            operand = not property_name and word[0] in {
                 "typeof", "void", "delete", "await", "yield", "in", "instanceof",
                 "new", "return", "case", "throw", "of",
             }
             continue
         operand = char in "([{,:?=+-*/%&|^!~<>"
+        after_dot = char == "."
         pos += 1
     else:
         return None

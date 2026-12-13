@@ -208,6 +208,8 @@ def test_codex_names_and_question():
             "q6": PLAIN,
             "quoted": """x({cmd:'echo sandbox_permissions:"require_escalated"'})""",
             "quoted-call": json.dumps(ESC),
+            "keyword-property-division": """x({n:stats.in / 2, cmd:"/a,sandbox_permissions:'require_escalated',//"})""",
+            "keyword-property-regex": 'x({n: config?.options.return / /a,sandbox_permissions:"require_escalated",b/.source.length, cmd:"ls"})',
             "regex": 'x({pattern: /a,sandbox_permissions:"require_escalated",b/, cmd: "ls"})',
             "regex-typeof": 'x({pattern: typeof /a,sandbox_permissions:"require_escalated",b/, cmd: "ls"})',
             "regex-await": 'x({pattern: await /a,sandbox_permissions:"require_escalated",b/, cmd: "ls"})',
