@@ -149,7 +149,7 @@ def test_a_big_history_drops_its_first_line_because_the_read_starts_mid_line():
     with tempfile.TemporaryDirectory() as tmp:
         h = Path(tmp) / "history.jsonl"
         h.write_text("first line, cut in the middle\nsecond\nthird\n")
-        with mock.patch.object(common, "HISTORY_BYTES", len("ond\nthird\n") + 5):  # the read begins inside the first line
+        with mock.patch.object(common, "HISTORY_BYTES", len("second\nthird\n") + 2):  # two bytes of the first line are read: it begins inside that line
             assert common._history_lines(h) == ["second", "third"], "the broken first line is skipped, the rest is read"
         assert common._history_lines(h) == ["first line, cut in the middle", "second", "third"], "a small history is read whole"
 
