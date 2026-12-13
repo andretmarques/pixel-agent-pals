@@ -174,7 +174,7 @@ def uninstall():
         COMMAND.unlink()
     for name in ("run", "key", "history.jsonl", "settings.json", "log.txt", "plan.json"):
         (DATA / name).unlink(missing_ok=True)
-    for leftover in DATA.glob("plan*.new"):  # a status line run that was killed before its save
+    for leftover in (*DATA.glob("plan*.new"), DATA / "key.new"):  # temporary files a status line run or the server leaves when stopped before their replace
         if leftover.is_file():
             leftover.unlink(missing_ok=True)
     shutil.rmtree(DATA / "app")

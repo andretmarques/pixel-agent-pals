@@ -3,7 +3,7 @@ import json, os, plistlib, subprocess, sys, tempfile, threading
 from pathlib import Path
 from unittest import mock
 
-import agents, pals
+import agents, pals, server
 
 
 def test_plan_comes_from_the_status_line():
@@ -168,12 +168,23 @@ def test_uninstall_removes_a_status_line_file_a_killed_run_left():
         assert not Path(tmp).exists(), list(Path(tmp).iterdir())
 
 
+def test_uninstall_removes_a_temporary_file_the_server_left():
+    with tempfile.TemporaryDirectory() as tmp, mock.patch.object(pals, "DATA", Path(tmp)), mock.patch.object(pals, "COMMAND", Path(tmp) / "no-command"), \
+            mock.patch.object(pals, "stop"), mock.patch("builtins.print"):
+        (Path(tmp) / "app").mkdir()
+        (Path(tmp) / "app/pals.py").touch()
+        (Path(tmp) / "key").write_text("x")
+        (Path(tmp) / server.KEY_FILE.with_suffix(".new").name).write_text("x")  # the server stopped before its replace
+        pals.uninstall()
+        assert not Path(tmp).exists(), list(Path(tmp).iterdir())
+
+
 def test_uninstall_finishes_past_a_folder_named_like_a_status_line_file():
     with tempfile.TemporaryDirectory() as tmp, mock.patch.object(pals, "DATA", Path(tmp)), mock.patch.object(pals, "COMMAND", Path(tmp) / "no-command"), \
             mock.patch.object(pals, "stop"), mock.patch("builtins.print"):
         (Path(tmp) / "app").mkdir()
         (Path(tmp) / "app/pals.py").touch()
-        for name in ("plan.new", "plan.4242.new"):
+        for name in ("plan.new", "plan.4242.new", "key.new"):
             (Path(tmp) / name).mkdir()
         pals.uninstall()
         assert not (Path(tmp) / "app").exists()
