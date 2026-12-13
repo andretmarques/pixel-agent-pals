@@ -144,7 +144,7 @@ def recent_projects(path):
     return found
 
 
-EMPTY = {"turns": [], "plan": [], "model": None, "effort": None, "projects": [], "tasks": [], "pulls": [], "trouble": False, "title": None, "whole": True}
+EMPTY = {"turns": [], "plan": [], "model": None, "effort": None, "projects": [], "tasks": [], "pulls": [], "trouble": False, "title": None}
 STOPS = {"TaskStop", "KillShell", "KillBash"}
 TASK_ID = re.compile(r"<task-id>\s*([\w-]{1,80})\s*</task-id>")
 
@@ -217,9 +217,9 @@ def _note(state, rec):
 def follow(path):
     """What a log says about its background commands, checks and title: the launch times of the commands still running, oldest first,
     whether the newest check that has a result failed, and the title to show: the newest custom title, else the newest AI title,
-    None when there is none; and whether the log was read to its end. A long one is read over several calls: until its end, nothing runs
-    and nothing failed, since a later line may say so. Only what is new is read. What was read is kept until the log is rewritten, or until
-    nobody has changed it for a day and it is gone, or was read to its end and is under READ."""
+    None when there is none. A long one is read over several calls: until its end, nothing runs and nothing failed, since a later line may
+    say so. Only what is new is read. What was read is kept until the log is rewritten, or is gone (forgotten on the next refresh), or
+    nobody has changed it for a day and it was read to its end, under READ."""
     try:
         path.stat()  # a log that is gone gets no state
         state = _followed.setdefault(path, _Followed())
@@ -229,7 +229,7 @@ def follow(path):
             if not state.offset:
                 with _naming:
                     _names.pop(path, None)  # read from its start: its first request may be another one now
-            start, whole = state.offset, True
+            start, whole = state.offset, True  # whole: this read reached the end of the log
             for piece in _pieces(path, state):
                 for line in piece.split(b"\n"):
                     if not (FOLLOW.search(line) or state.waiting and any(i.decode(errors="replace") in state.waiting for i in RESULT_ID.findall(line))):
@@ -246,10 +246,10 @@ def follow(path):
             title = next((state.titles[k] for k in TITLES if k in state.titles), None)
             state.whole = whole
             if not whole:
-                return [], False, title, False
-            return sorted(t for k, t in state.launched.items() if k not in state.finished and t), state.newest[1], title, True
+                return [], False, title
+            return sorted(t for k, t in state.launched.items() if k not in state.finished and t), state.newest[1], title
     except OSError:
-        return [], False, None, True
+        return [], False, None
 
 
 def digest(path, helper=False):
@@ -263,9 +263,9 @@ def digest(path, helper=False):
     plan = [r for r in _scan(path, [b"update_plan", b"TodoWrite"]) if any(u.get("name") in PLAN_TOOLS for u in _uses(r))]
     model, effort = next(((_message(r)["model"], r.get("effort")) for r in _scan(path, [b'"type":"assistant"'])
                           if r.get("type") == "assistant" and _message(r).get("model") not in (None, SYNTHETIC)), (None, None))
-    launches, failed, title, whole = ([], False, None, True) if helper else follow(path)
+    launches, failed, title = ([], False, None) if helper else follow(path)
     return {"turns": turns[::-1], "plan": plan[::-1], "model": model, "effort": effort, "projects": [] if helper else recent_projects(path),  # only a main agent has a room
-            "tasks": launches, "pulls": [] if helper else pull_requests(path), "trouble": failed, "title": title, "whole": whole}
+            "tasks": launches, "pulls": [] if helper else pull_requests(path), "trouble": failed, "title": title}
 
 
 def pull_requests(path):
@@ -303,7 +303,8 @@ def _cached(path, helper=False):
         return kept[1]
     seen = digest(path, helper)
     _digests.pop(path, None)
-    if seen["whole"]:  # else the next refresh reads on, also when the log does not change
+    kept = _followed.get(path)  # a helper's log is never followed
+    if not kept or kept.whole:  # else the next refresh reads on, also when the log does not change
         _digests[path] = (mtime, seen)
     for old in list(_digests)[:-KEPT]:
         _digests.pop(old, None)
@@ -416,11 +417,9 @@ def recent_leads(now):
     return found
 
 
-def describe(agent, now, sessions, log=None, seen=None):
+def describe(agent, now, sessions, log, seen):
     sid = agent["sessionId"]
     info = sessions.get(sid, {})
-    log = log or transcript(sid)
-    seen = seen or _cached(log)
     state = STATES.get(agent.get("status") or agent.get("state") or "", "Idle")
     asked = question(seen["turns"])
     if asked and agent.get("pid"):  # a session that was closed mid-question waits for nobody
@@ -589,10 +588,12 @@ def snapshot():
             rooms.setdefault(where, []).append(a)
     for sid in [k for k, v in _rooms.items() if v[1] < now - KEEP_SECONDS]:  # not on one missed listing: the agent may be back
         del _rooms[sid]
-    # A log nobody changed for a day is forgotten when it is gone, or was read to its end and is under READ: a longer one would be read
-    # from its start again over several refreshes if its agent came back. modified() is 0 for a log that is gone
-    for log in [p for p, f in list(_followed.items()) if now - modified(p) > KEEP_SECONDS and (not modified(p) or f.whole and f.offset < READ)]:
-        _followed.pop(log, None)
+    # A log that is gone (modified() is 0) is forgotten now. A log nobody changed for a day is forgotten when its offset is under READ, which
+    # means it was read to its end: a longer one would be read from its start again over several refreshes if its agent came back
+    for log, f in list(_followed.items()):
+        changed = modified(log)
+        if now - changed > KEEP_SECONDS and (not changed or f.offset < READ):
+            _followed.pop(log, None)
     with_leads(rooms)
     return {"now": now, "today": None, "tokens": None, "plan": plan(now), "home": sorted(home, key=lambda a: a["name"].lower()),
             "rooms": [{"project": name, "agents": rows} for name, rows in sorted(rooms.items(), key=lambda r: r[0].lower())]}

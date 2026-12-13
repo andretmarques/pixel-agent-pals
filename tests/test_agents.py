@@ -10,7 +10,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import agents, demo, places
 import server as board
 
-if __name__ == "__main__":  # a time zone where it is two seconds past midnight, so a test that needs an older day fails at any hour
+if __name__ == "__main__":  # a time zone where it is two seconds past midnight, so a test that needs an older day fails when it starts before 00:01
     os.environ["TZ"] = time.strftime("XXX%H:%M:%S", time.gmtime(time.time() - 2))
     time.tzset()
     assert time.localtime()[3:5] == (0, 0), "the time zone took effect"
@@ -306,7 +306,7 @@ def test_subagent_fallbacks():
 
 
 def real_home():
-    return agents.describe({"sessionId": "x", "name": "x"}, time.time(), {})
+    return agents.describe({"sessionId": "x", "name": "x"}, time.time(), {}, None, agents.EMPTY)
 
 
 def test_the_demo_sends_an_agent_home_and_back():
@@ -542,7 +542,7 @@ def test_idle_without_a_status_time_uses_the_transcript():
         agents.listing = lambda: [{"sessionId": s, "cwd": "/x/app", "name": s, "status": "idle"} for s in ("old", "new")]
         s = agents.snapshot()
         assert [a["name"] for a in s["home"]] == ["old"] and [a["name"] for a in s["rooms"][0]["agents"]] == ["new"]
-        assert agents.describe({"sessionId": "none", "status": "busy"}, time.time(), {})["since"] is None, "work keeps its own timing"
+        assert agents.describe({"sessionId": "none", "status": "busy"}, time.time(), {}, None, agents.EMPTY)["since"] is None, "work keeps its own timing"
 
 
 def aged(path, seconds):
@@ -572,7 +572,7 @@ def test_going_home_looks_at_helpers_and_the_status_word():
         by = {a["name"]: a for a in s["home"]}
         assert by["late"]["since"] == (root / "projects" / "-x-app" / "late" / "subagents" / "agent-1.jsonl").stat().st_mtime, "the list says when the last sign of life was: its helper's"
         assert by["bare"]["since"] == (root / "projects" / "-x-app" / "bare.jsonl").stat().st_mtime, "without a status time the transcript time is the sign"
-        assert agents.describe(listing[3], now, {})["since"] is None, "describe keeps what Claude Code says"
+        assert agents.describe(listing[3], now, {}, None, agents.EMPTY)["since"] is None, "describe keeps what Claude Code says"
 
 
 def make_repo(parent, name, worktree_of=None):
