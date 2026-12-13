@@ -209,6 +209,8 @@ def test_codex_names_and_question():
             "quoted": """x({cmd:'echo sandbox_permissions:"require_escalated"'})""",
             "quoted-call": json.dumps(ESC),
             "regex": 'x({pattern: /a,sandbox_permissions:"require_escalated",b/, cmd: "ls"})',
+            "regex-typeof": 'x({pattern: typeof /a,sandbox_permissions:"require_escalated",b/, cmd: "ls"})',
+            "regex-await": 'x({pattern: await /a,sandbox_permissions:"require_escalated",b/, cmd: "ls"})',
             "nested": 'x({options:{sandbox_permissions:"require_escalated"}})',
             "template": 'x({cmd:`{sandbox_permissions:"require_escalated"}`})',
             "interpolation": 'x({cmd:`${`,sandbox_permissions:"require_escalated",x:`}`})',

@@ -201,7 +201,7 @@ def _question(text):
         elif char in ")]}":
             if char != stack.pop():
                 return None
-        # shortcut: infer regex from punctuation, revisit if more expression contexts are needed.
+        # shortcut: infer regex from punctuation and keywords, revisit if more context is needed.
         elif char == "/" and (operand or text.startswith("/*", pos)):
             if not (match := JS_REGEX.match(text, pos)):
                 return None
@@ -214,7 +214,11 @@ def _question(text):
             pos += 2
             continue
         elif word := JS_WORD.match(text, pos):
-            pos, operand = word.end(), False
+            pos = word.end()
+            operand = word[0] in {
+                "typeof", "void", "delete", "await", "yield", "in", "instanceof",
+                "new", "return", "case", "throw", "of",
+            }
             continue
         operand = char in "([{,:?=+-*/%&|^!~<>"
         pos += 1
