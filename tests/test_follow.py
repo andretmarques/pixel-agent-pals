@@ -320,6 +320,22 @@ def test_a_half_read_log_that_is_deleted_is_forgotten_on_the_next_refresh():
         assert log not in agents._followed, "a deleted log is forgotten, also when it was not read to its end"
 
 
+def test_a_second_reader_cannot_mark_a_half_read_digest_whole():
+    with tempfile.TemporaryDirectory() as tmp, mock.patch.object(agents, "PIECE", 1000), mock.patch.object(agents, "READ", 3000):
+        root = use_root(tmp)
+        transcript(root, "-x-app", "race", [launch("t1", time.time() - 60)] + [text("x" * 300) for _ in range(60)])
+        log = root / "projects" / "-x-app" / "race.jsonl"
+
+        def another_thread_reads_on(path):  # runs inside digest, after its own follow
+            while not agents._followed[path].whole:
+                agents.follow(path)
+            return []
+
+        with mock.patch.object(agents, "recent_projects", another_thread_reads_on):
+            agents._cached(log)
+        assert len(agents._cached(log)["tasks"]) == 1, "a digest from a half read is not kept, also when the log is whole by then"
+
+
 def test_a_notice_the_agent_quotes_does_not_finish_a_command():
     with tempfile.TemporaryDirectory() as tmp:
         root = use_root(tmp)

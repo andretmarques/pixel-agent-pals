@@ -10,11 +10,11 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import agents, demo, places
 import server as board
 
-if __name__ == "__main__":  # a time zone where it is two seconds past midnight, so a test that needs an older day fails when it starts before 00:01
+if __name__ == "__main__":  # a time zone where it is two seconds past midnight, so a test that needs an older day is caught only if it starts before 00:01
     os.environ["TZ"] = time.strftime("XXX%H:%M:%S", time.gmtime(time.time() - 2))
     time.tzset()
     assert time.localtime()[3:5] == (0, 0), "the time zone took effect"
-    # shortcut: such a test is caught only if it starts before 00:01, about 58 seconds into the run, however long the whole suite takes; a test that starts later needs a faked clock
+    # shortcut: a test that needs an older day is caught only if it starts before 00:01 (about 58 seconds into the run); a test that starts later needs a faked clock
 
 LISTING = agents.listing  # other tests replace it
 
@@ -572,7 +572,8 @@ def test_going_home_looks_at_helpers_and_the_status_word():
         by = {a["name"]: a for a in s["home"]}
         assert by["late"]["since"] == (root / "projects" / "-x-app" / "late" / "subagents" / "agent-1.jsonl").stat().st_mtime, "the list says when the last sign of life was: its helper's"
         assert by["bare"]["since"] == (root / "projects" / "-x-app" / "bare.jsonl").stat().st_mtime, "without a status time the transcript time is the sign"
-        assert agents.describe(listing[3], now, {}, None, agents.EMPTY)["since"] is None, "describe keeps what Claude Code says"
+        log = agents.transcript(listing[3]["sessionId"])
+        assert agents.describe(listing[3], now, {}, log, agents._cached(log))["since"] is None, "describe keeps what Claude Code says"
 
 
 def make_repo(parent, name, worktree_of=None):

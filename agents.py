@@ -246,7 +246,7 @@ def follow(path):
             title = next((state.titles[k] for k in TITLES if k in state.titles), None)
             state.whole = whole
             if not whole:
-                return [], False, title
+                return None, False, title  # None: the log was not read to its end, so nothing is known about its commands
             return sorted(t for k, t in state.launched.items() if k not in state.finished and t), state.newest[1], title
     except OSError:
         return [], False, None
@@ -264,8 +264,9 @@ def digest(path, helper=False):
     model, effort = next(((_message(r)["model"], r.get("effort")) for r in _scan(path, [b'"type":"assistant"'])
                           if r.get("type") == "assistant" and _message(r).get("model") not in (None, SYNTHETIC)), (None, None))
     launches, failed, title = ([], False, None) if helper else follow(path)
+    whole = launches is not None  # from the read itself: another thread may read the same log on before the caller looks
     return {"turns": turns[::-1], "plan": plan[::-1], "model": model, "effort": effort, "projects": [] if helper else recent_projects(path),  # only a main agent has a room
-            "tasks": launches, "pulls": [] if helper else pull_requests(path), "trouble": failed, "title": title}
+            "tasks": launches or [], "pulls": [] if helper else pull_requests(path), "trouble": failed, "title": title, "whole": whole}
 
 
 def pull_requests(path):
@@ -303,8 +304,7 @@ def _cached(path, helper=False):
         return kept[1]
     seen = digest(path, helper)
     _digests.pop(path, None)
-    kept = _followed.get(path)  # a helper's log is never followed
-    if not kept or kept.whole:  # else the next refresh reads on, also when the log does not change
+    if seen["whole"]:  # else the next refresh reads on, also when the log does not change
         _digests[path] = (mtime, seen)
     for old in list(_digests)[:-KEPT]:
         _digests.pop(old, None)
