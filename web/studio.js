@@ -55,8 +55,12 @@ function effortMark(effort) {
   return mark;
 }
 function modelMark({ model }) {
-  const words = model.split(' '), at = words.findIndex((w) => /^\d/.test(w)), keep = at < 0 ? words.length : at;   // the tier word stays on a narrow desk; only the number hides
+  const words = model.split(' '), at = words.findIndex((w) => /^\d/.test(w));
+  const keep = at > 0 ? at : at === 0 || model.startsWith('Codex') ? words.length : 1;   // a leading number and a Codex tier stay visible on narrow desks
   return el('span', '', words.slice(0, keep).join(' '), el('span', 'version', ` ${words.slice(keep).join(' ')}`));
+}
+function familyLabel(family) {
+  return family.replace(/(^|-)(.)/g, (_, dash, c) => (dash && ' ') + c.toUpperCase());
 }
 const JUST_NOW = 'just\u00a0now';   // the space never breaks, so a narrow plate shows a time whole or not at all
 const minutes = (m) => m < 60 ? `${m}\u00a0min` : m < 1440 ? `${Math.floor(m / 60)}h ${m % 60}m` : `${Math.floor(m / 1440)}d ${Math.floor((m % 1440) / 60)}h`;
@@ -834,7 +838,7 @@ const LISTS = {
     for (const p of t.projects) {
       const used = tokens?.projects?.find((x) => x.project === p.project)?.tokens;
       parts.push(el('section', '', el('h3', 'line', el('span', 'to', p.project), el('span', 'time', used ? `${count(used)} tokens · ${worked(p.seconds)}` : worked(p.seconds))),
-        el('ul', '', ...p.agents.map((a) => el('li', 'day', el('span', 'line', el('span', 'to', `${a.name} · ${a.family.replace(/(^|-)(.)/g, (_, dash, c) => (dash && ' ') + c.toUpperCase())}`), el('span', 'time', worked(a.seconds))), strip(a.spans))))));
+        el('ul', '', ...p.agents.map((a) => el('li', 'day', el('span', 'line', el('span', 'to', `${a.name} · ${familyLabel(a.family)}`), el('span', 'time', worked(a.seconds))), strip(a.spans))))));
     }
     return parts;
   },
