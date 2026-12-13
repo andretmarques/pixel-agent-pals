@@ -1,5 +1,5 @@
 """Checks for which project and room a folder is. Run with the others: python3 tests/test_agents.py"""
-import json, os, tempfile, time
+import json, os, tempfile, threading, time
 from pathlib import Path
 from unittest import mock
 
@@ -177,3 +177,132 @@ def test_one_call_moves_a_thread_but_not_a_session():
         for refresh in range(2):
             where = {a["id"]: r["project"] for r in agents.snapshot()["rooms"] for a in r["agents"]}
             assert where == {"busy": "alpha", "short": "beta", "typed": "No project", "session_01Lead": "alpha"}, (refresh, where)  # one thread in each room: the coordinator takes the first by name
+
+
+def hold(module, name, at):
+    """Replaces `module.name` so its first call on `at` waits until `go` is set; `inside` is set while it waits."""
+    real, inside, go, first = getattr(module, name), threading.Event(), threading.Event(), []
+
+    def slow(arg, *rest):
+        if str(arg) == str(at) and not first:
+            first.append(arg)
+            inside.set()
+            go.wait(30)
+        return real(arg, *rest)
+    return mock.patch.object(module, name, slow), inside, go
+
+
+def test_a_slow_disk_holds_up_only_its_own_lookup():
+    with tempfile.TemporaryDirectory() as tmp:
+        use_root(tmp)
+        slow, known, fresh = (Path(tmp) / n for n in ("slow", "known", "fresh"))
+        for d in (slow, known, fresh):
+            d.mkdir()
+        assert agents.label(known) == "known"  # the history is loaded
+        patch, inside, go = hold(places, "_identity", slow)
+        got, done = [], []
+        with patch:
+            first = threading.Thread(target=lambda: got.append(agents.label(slow)), daemon=True)
+            first.start()
+            try:
+                assert inside.wait(30), "the slow folder is being looked at"
+                other = threading.Thread(target=lambda: done.append((agents.label(known), agents.label(fresh))), daemon=True)
+                other.start()
+                other.join(30)
+                assert done == [("known", "fresh")] and not got, "a known and a new folder are named while another folder's disk hangs"
+            finally:
+                go.set()
+                first.join(30)
+        assert got == ["slow"]
+
+
+def test_a_slow_first_load_lets_others_on_and_keeps_the_names_it_reads():
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp = Path(tmp)
+        use_root(tmp)
+        kept, other = make_repo(tmp / "client-a", "web"), make_repo(tmp / "client-b", "web")
+        agents.HISTORY.write_text(json.dumps({"at": time.time(), "id": "a", "name": "A", "project": "web", "family": "opus", "seconds": 5, "folder": str(kept)}) + "\n")
+        patch, inside, go = hold(places, "_history_lines", agents.HISTORY)
+        got, done = [], []
+        with patch:
+            first = threading.Thread(target=lambda: got.append(agents.label(kept)), daemon=True)
+            first.start()
+            try:
+                assert inside.wait(30), "the first load is reading the history"
+                later = threading.Thread(target=lambda: done.append(agents.label(other)), daemon=True)
+                later.start()
+                later.join(30)
+                assert done == ["client-b/web"] and not got, "another lookup loads for itself and leaves the history's name alone"
+                agents.HISTORY.write_text(json.dumps({"at": time.time(), "id": "b", "name": "B", "project": "web", "family": "opus", "seconds": 5, "folder": str(other)}) + "\n")
+            finally:
+                go.set()
+                first.join(30)
+        assert got == ["web"] and agents.label(other) == "client-b/web" and agents._labels["web"] == str(kept), "the slower load, reading a newer history, changes nothing"
+
+
+def race(first, then, at, remote=None):
+    """Names of `first`, whose disk read of `at` is held open, and of `then`, looked up meanwhile; `then` must not wait for it."""
+    patch, inside, go = hold(places, "_identity", at)
+    got, done = [], []
+    with patch:
+        a = threading.Thread(target=lambda: got.append(agents.label(first, remote)), name="first", daemon=True)
+        a.start()
+        try:
+            assert inside.wait(30), "the first lookup is at the disk"
+            b = threading.Thread(target=lambda: done.append(agents.label(then, remote)), daemon=True)
+            b.start()
+            b.join(30)
+            assert done and not got, "the second lookup ends first"
+        finally:
+            go.set()
+            a.join(30)
+    return got + done
+
+
+def test_two_lookups_of_one_new_folder_agree_on_its_name():
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp = Path(tmp)
+        use_root(tmp)
+        web = tmp / "x" / "web"
+        web.mkdir(parents=True)
+        (tmp / "link").symlink_to(web)
+        assert race(tmp / "link", web, tmp / "link") == ["web", "web"], "a link looked up while its folder is named gets that name"
+        old, new, alias = tmp / "old", tmp / "new", tmp / "alias"
+        old.mkdir(), new.mkdir()
+        key = places._identity(old)
+        assert agents.label(old) == "old"
+        old.rmdir()  # its inode now belongs to the new folder, which the alias links to
+        with mock.patch.object(places, "_identity", lambda f: key if str(f) in (str(new), str(alias)) else None):
+            assert race(new, alias, old) == ["alias", "alias"], "a name another lookup gave this folder meanwhile is taken, not a second one"
+        assert [n for n, p in agents._labels.items() if p in (str(web), str(alias), str(new))] == ["web", "alias"]
+        api, real = tmp / "z" / "api", places._identity
+        api.mkdir(parents=True)
+        with mock.patch.object(places, "_identity", lambda f: None if threading.current_thread().name == "first" else real(f)):
+            assert race(api, api, api) == ["api", "api"], "a lookup whose look at the disk fails takes the name another gave the path meanwhile"
+        one, two = make_repo(tmp / "c1", "pals"), make_repo(tmp / "c2", "pals")
+        assert race(one, two, one, "github.com/acme/pals") == ["pals", "pals"], "two new clones of one repository share a room"
+
+
+def test_no_disk_is_read_while_the_name_lock_is_held():
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp = Path(tmp)
+        use_root(tmp)
+        a, b = make_repo(tmp / "work", "pals"), make_repo(tmp / "tmp", "pals")
+        for d in (a, b):
+            (d / ".git" / "config").write_text('[remote "origin"]\n\turl = https://github.com/acme/pals.git\n')
+        agents.HISTORY.write_text("".join(json.dumps({"at": time.time(), "id": "a", "name": "A", "project": n, "family": "opus", "seconds": 5, "folder": str(f)}) + "\n"
+                                          for n, f in (("pals", a), ("lib", tmp / "gone" / "lib"))))
+        (tmp / "link").symlink_to(a)
+        fresh = tmp / "fresh"
+        fresh.mkdir()
+        held = {}
+
+        def spy(name, real):
+            def look(*args):
+                held.setdefault(name, []).append(places._lock._is_owned())
+                return real(*args)
+            return mock.patch.object(places.os.path if name == "exists" else places, name, look)
+        with spy("_identity", places._identity), spy("origin", places.origin), spy("_history_lines", places._history_lines), spy("exists", os.path.exists):
+            names = [agents.repository(b), agents.label(a), agents.label(tmp / "link"), agents.label(fresh), agents.label(fresh)]
+        assert names == ["pals", "pals", "pals", "fresh", "fresh"], names
+        assert sorted(held) == ["_history_lines", "_identity", "exists", "origin"] and not any(any(v) for v in held.values()), held
