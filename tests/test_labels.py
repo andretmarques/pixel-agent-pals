@@ -17,10 +17,11 @@ def test_labels():
         return
 
     source = (Path(__file__).resolve().parents[1] / "web/studio.js").read_text(encoding="utf-8")
+    assert "${a.name} · ${familyLabel(a.family)}" in source, "The Today row must use familyLabel(a.family)"
     functions = []
     for name in ("el", "modelMark", "familyLabel"):
         match = re.search(rf"^function {name}\(.*?^\}}", source, re.MULTILINE | re.DOTALL)
-        assert match, f"{name} missing from web/studio.js"
+        assert match, f"{name} must stay a function declaration in web/studio.js"
         functions.append(match[0])
 
     script = "\n".join(functions) + """
