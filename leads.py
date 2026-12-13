@@ -1,5 +1,5 @@
 """Claude project coordinators: their desks and the threads that sit beside them."""
-import re
+import html, re
 
 from common import _items, modified, parse, plural
 from clean import INVISIBLE, _shorten
@@ -21,7 +21,7 @@ def _project_of(rec):
         text = part.get("text") if isinstance(part, dict) else part
         found = PROJECT.search(text) if isinstance(text, str) else None
         if found:
-            return " ".join(_shorten(INVISIBLE.sub("", found[1])).split()), found[2]
+            return " ".join(_shorten(INVISIBLE.sub("", html.unescape(found[1]))).split()), found[2]
     return None
 
 
