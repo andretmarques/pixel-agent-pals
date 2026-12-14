@@ -3,7 +3,7 @@ import json, os, random, re, shutil, sys, tempfile, threading, time
 from pathlib import Path
 from unittest import mock
 
-import agents, leads, places
+import agents, clean, leads, places
 from test_agents import NOON, call, compact, make_repo, row, snap, text, use_root, transcript, user, within
 from test_codex import asked as codex_asked, codex_home, ctx as codex_ctx, ev as codex_event, write_log as write_codex_log
 
@@ -311,6 +311,64 @@ def test_bare_host_display():
 
     p = "words " * 12
     assert agents._shorten(p + "a.co./rose now") == p + "a.co now", "long _shorten"
+
+
+def test_address_scan_text():
+    raw = "See **https://one.example/demo** now"
+    first = clean.LOCATIONS.sub(clean._location, raw)
+    assert first == "See **one.example now"
+    assert clean._shorten(raw) == "See **one.example** now"
+
+
+def test_address_display_edits():
+    mark = (0, 5, 0, 5, "**")
+    assert clean._display("**abc", [mark], []) == "**abc**"
+    for overlap in [(2, 6, -1, None, ""), (0, 5, 0, None, ""), (2, 4, 0, None, "")]:
+        assert clean._display("**abc", [mark], [overlap]) == "**abc"
+    for pos, literal in [(6, "*"), (-1, "*"), (None, "*"), (5, "_"), (5, "x"), (5, "")]:
+        assert clean._display("**abc", [(0, 5, 0, pos, literal)], []) == "**abc"
+
+    adjacent = (5, 8, 0, 8, "*")
+    assert clean._display("**abc*de", [mark], [adjacent]) == "**abc***de*"
+    late = (6, 11, 0, 11, "__")
+    assert clean._display("**abc __def", [mark, late], [(9, 11, 0, None, "")]) == "**abc __def"
+    cut = (0, 5, -4, None, "")
+    shifted = (2, 7, 0, 7, "**")
+    assert clean._display("x **abc", [shifted], [cut]) == "x **abc"
+    shifted = (6, 11, 0, 11, "**")
+    assert clean._display("x **abc", [shifted], [cut]) == "x **abc**"
+    assert clean._display("*abc", [], [(0, 8, -4, 5, "*")]) == "*abc"
+
+
+def test_address_output_invariant():
+    positives = [
+        ("See **https://one.example/demo**, __two.example/demo__ now",
+         "See **one.example**, __two.example__ now"),
+        ("See __two.example/demo__, **https://one.example/demo** now",
+         "See __two.example__, **one.example** now"),
+        ("See *one.example/demo*, **https://one.example/demo** now",
+         "See *one.example*, **one.example** now"),
+    ]
+    negatives = ["", "See one.example/demo__ now", "See *__one.example/demo* now",
+                 "See __one.example/demo** now", "See __one.example/demo___ now",
+                 "See **https://one.example/demo_** now", "See " + "a" * 64 + ".example/demo"]
+
+    raw = positives[0][0]
+    first = clean.LOCATIONS.sub(clean._location, raw)
+    assert clean.BARE.sub(lambda m: clean._location(m, raw), first) == "See **one.example, __two.example now"
+
+    for raw, expected in positives + [(raw, None) for raw in negatives]:
+        first = clean.LOCATIONS.sub(clean._location, raw)
+        plain = clean.BARE.sub(lambda m: clean._location(m, raw), first)
+        got = clean._shorten(raw)
+        assert re.sub(r"[*_]", "", got) == re.sub(r"[*_]", "", plain)
+        assert got == (plain if expected is None else expected)
+
+    for raw, expected in positives[:2]:
+        unit = raw + " "
+        count, padding = divmod(100_000, len(unit))
+        with within(1):
+            assert clean._shorten(unit * count + " " * padding) == (expected + " ") * count + " " * padding
 
 
 def test_address_wrappers():
