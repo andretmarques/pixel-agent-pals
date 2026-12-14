@@ -118,16 +118,19 @@ class RecipeGallery:
     """Invented inputs for the existing snapshot and detail endpoints."""
 
     def __init__(self, scene):
+        if scene not in ("claude", "codex", "mixed", "approval"):
+            raise ValueError(f"Unknown recipe gallery scene: {scene}")
         self.scene = scene
         self.asking = False
 
     def snapshot(self):
         state = demo.snapshot()
         recipe = next(room for room in state["rooms"] if room["project"] == "recipe-box")
-        codex, claude = recipe["agents"]
+        by_id = {row["id"]: row for row in recipe["agents"]}
+        codex, claude = by_id["demo-10"], by_id["demo-5"]
         codex.update(progress=None, context=None, link=None, trouble=False, pulls=[])
         if self.scene == "mixed":
-            rows = recipe["agents"]
+            rows = [(codex, codex), (claude, claude)]
         elif self.scene == "approval":
             sol = {**codex, "family": "codex-sol", "model": demo.MODELS["codex-sol"], "subagents": [],
                    "state": "Needs you" if self.asking else "Working",
@@ -138,21 +141,23 @@ class RecipeGallery:
                       "subagents": [helper]}
             units = {**codex, "id": "recipe-units", "name": "Check oven settings", "activity": "Compare temperatures",
                      "family": "codex-terra", "model": demo.MODELS["codex-terra"], "subagents": []}
-            rows = [sol, cards, labels, units]
+            rows = [(sol, codex), (cards, claude), (labels, claude), (units, codex)]
         else:
             parent, family = (claude, "haiku") if self.scene == "claude" else (codex, "codex-luna")
+            panel = parent.copy()
             if parent is codex:
-                parent.update(family="codex-astra", model=demo.MODELS["codex-astra"])
+                panel.update(family="codex-astra", model=demo.MODELS["codex-astra"])
             helper, = parent["subagents"]
-            parent.update(name=RECIPE_TITLE, activity="Check the recipe cards",
-                          subagents=[{**helper, "name": "Pip", "family": family,
-                                      "model": demo.MODELS[family], "effort": "low"}])
-            rows = [parent]
+            panel.update(name=RECIPE_TITLE, activity="Check the recipe cards",
+                         subagents=[{**helper, "name": "Pip", "family": family,
+                                     "model": demo.MODELS[family], "effort": "low"}])
+            rows = [(panel, parent)]
         day = next(p for p in state["today"]["projects"] if p["project"] == "recipe-box")
-        worked = [{**day["agents"][int(row["family"].startswith("codex"))],
-                   "name": row["name"], "family": row["family"]} for row in rows]
+        by_identity = {(row["name"], row["family"]): row for row in day["agents"]}
+        worked = [{**by_identity[(original["name"], original["family"])],
+                   "name": row["name"], "family": row["family"]} for row, original in rows]
         seconds = sum(a["seconds"] for a in worked)
-        return {**state, "rooms": [{**recipe, "agents": rows}], "home": [], "plan": None, "tokens": None,
+        return {**state, "rooms": [{**recipe, "agents": [row for row, _ in rows]}], "home": [], "plan": None, "tokens": None,
                 "today": {"seconds": seconds, "projects": [{"project": "recipe-box", "seconds": seconds, "agents": worked}]}}
 
     def detail(self, agent_id):
