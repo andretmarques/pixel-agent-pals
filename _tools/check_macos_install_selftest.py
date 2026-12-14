@@ -418,6 +418,7 @@ class Checks(unittest.TestCase):
         signals = (*runtime.r.SIGNALS, signal.SIGALRM)
         for case, command, budget, outcome, steps in (
             *((case, install, 90, KeyboardInterrupt, "read group wait ps pause ps") for case in ("int", "exited term")),
+            ("alarm", install, 90, TimeoutError, "read group wait ps pause ps"),
             ("spawn hup", install, 90, KeyboardInterrupt, "group wait ps pause ps"),
             ("before spawn", install, 90, KeyboardInterrupt, ""),
             *((case, install, 90, subprocess.TimeoutExpired, "read read group wait ps pause ps")
@@ -450,7 +451,7 @@ class Checks(unittest.TestCase):
                     "int": signal.SIGINT, "exited term": signal.SIGTERM, "spawn hup": signal.SIGHUP,
                     "completed int": signal.SIGINT, "close int": signal.SIGINT, "observe int": signal.SIGINT,
                     "before spawn": signal.SIGINT,
-                    "deadline repeated term": signal.SIGTERM,
+                    "deadline repeated term": signal.SIGTERM, "alarm": signal.SIGALRM,
                 }.get(case)
                 previous = {sig: Mock() for sig in signals}
                 handlers = {**previous, signal.SIGCHLD: signal.SIG_IGN if case == "auto reap" else signal.SIG_DFL}
@@ -469,7 +470,6 @@ class Checks(unittest.TestCase):
                 child.__enter__.return_value = child
                 env = {"HOME": str(self.root)}
                 stdout, stderr = b"fixture stdout\xff", b"fixture stderr\xfe"
-
                 def complete():
                     nonlocal leader
                     leader, child.returncode = "reaped", 7
@@ -506,7 +506,6 @@ class Checks(unittest.TestCase):
                     else:
                         clock += timeout
                     raise subprocess.TimeoutExpired(command, timeout, output=stdout, stderr=stderr)
-
                 def repeat_signal():
                     if handler:
                         handlers[handler](handler, None)
@@ -524,13 +523,11 @@ class Checks(unittest.TestCase):
                     if case == "group gone":
                         helper = False
                         raise gone
-
                 def kill_child():
                     nonlocal leader
                     self.assertIn(leader, ("running", "exited"))
                     calls.append("child")
                     leader = "exited"
-
                 def wait(*, timeout=None):
                     nonlocal leader, clock
                     self.assertEqual(leader, "exited")
@@ -566,7 +563,6 @@ class Checks(unittest.TestCase):
                         listing = b"73\n"
                     error = b"private fixture" if case == "observer stderr" else b""
                     return subprocess.CompletedProcess(args, int(case == "observer failed"), listing, error)
-
                 def sleep(duration):
                     nonlocal clock
                     calls.append("pause")
@@ -581,7 +577,6 @@ class Checks(unittest.TestCase):
                     if case == "spawn hup":
                         repeat_signal()
                     return child
-
                 def get_handler(sig):
                     if sig == signal.SIGCHLD and case == "before spawn":
                         repeat_signal()
@@ -594,7 +589,6 @@ class Checks(unittest.TestCase):
                     def close_stdout():
                         calls.append("stdout_close")
                         repeat_signal()
-
                     def close_stderr():
                         calls.append("stderr_close")
 
@@ -659,10 +653,8 @@ class Checks(unittest.TestCase):
                             self.assertEqual((caught.exception.cmd, caught.exception.timeout), (command, budget))
                             self.assertEqual((caught.exception.stdout, caught.exception.stderr), (stdout, stderr))
                     if native_entry:
-                        self.assertEqual(register.call_args_list, [
-                            call(sig, runtime.r.request_timeout if sig == signal.SIGALRM else runtime.interrupt)
-                            for sig in signals
-                        ] + [call(sig, previous[sig]) for sig in reversed(signals)])
+                        self.assertEqual(register.call_args_list, [call(sig, runtime.interrupt) for sig in signals]
+                                         + [call(sig, previous[sig]) for sig in reversed(signals)])
                         self.assertEqual({sig: handlers[sig] for sig in signals}, previous)
                     else:
                         register.assert_not_called()
@@ -682,28 +674,35 @@ class Checks(unittest.TestCase):
                     expected_slices[1] = 0.125
                 self.assertEqual(slices, expected_slices)
                 if case in ("int", "exited term", "spawn hup", "completed int", "close int", "completed helper", "observe int",
-                            "deadline", "deadline repeated term", "group gone"):
+                            "deadline", "deadline repeated term", "group gone", "alarm"):
                     self.assertFalse(helper)
 
         previous = {sig: Mock() for sig in signals}
         handlers = previous.copy()
-        changed = []
-
         def partial_setup(sig, handler):
-            changed.append(sig)
             handlers[sig] = handler
-            if sig == signal.SIGALRM and handler is runtime.r.request_timeout:
+            if sig == signal.SIGALRM and handler is runtime.interrupt:
                 raise denied
 
-        with patch("signal.getsignal", side_effect=handlers.__getitem__), patch("signal.signal", side_effect=partial_setup), \
-             patch.object(runtime, "native") as native, self.assertRaises(PermissionError) as caught:
-            runtime.native_main()
-        self.assertIs(caught.exception, denied)
-        native.assert_not_called()
-        self.assertEqual(handlers, previous)
-        self.assertEqual(changed, list(signals) + list(reversed(signals)))
+        with patch("signal.getsignal", side_effect=handlers.__getitem__), patch("signal.signal", side_effect=partial_setup) as register, \
+             patch.object(runtime, "native") as native:
+            with self.assertRaises(PermissionError) as caught:
+                runtime.native_main()
+            self.assertIs(caught.exception, denied)
+            native.assert_not_called()
+            self.assertEqual(handlers, previous)
+            self.assertEqual([entry.args[0] for entry in register.call_args_list], [*signals, *reversed(signals)])
+            register.side_effect = handlers.__setitem__
+            peer = Mock(getresponse=Mock(side_effect=lambda: handlers[signal.SIGALRM](signal.SIGALRM, None)))
+            with patch("http.client.HTTPConnection", return_value=peer) as connect, patch("signal.setitimer") as timer, \
+                 patch("time.monotonic", return_value=0), self.assertRaises(TimeoutError):
+                native.side_effect = lambda: runtime.r.fetch(7357, "fixture", "state.json", 1)
+                runtime.native_main()
+            connect.assert_called_once_with("127.0.0.1", 7357, timeout=1)
+            self.assertEqual(timer.call_args_list, [call(signal.ITIMER_REAL, 1), call(signal.ITIMER_REAL, 0)])
+            peer.close.assert_called_once_with()
         with self.assertRaises(KeyboardInterrupt):
-            runtime.interrupt()
+            runtime.interrupt(signal.SIGINT, None)
 
     def test_cleanup(self):
         runtime = self.runtime
@@ -952,7 +951,7 @@ class Checks(unittest.TestCase):
                     *passed, stage = dict.fromkeys(labels)
                     prefix = "".join(rf"pass {name} [0-9]+\.[0-9]{{3}}s\n" for name in passed)
                     observer = "fail process group observation\n" if observation else ""
-                    self.assertRegex(stdout.getvalue(), rf"\A{prefix}fail {stage}\n{observer}fail event\nfail native\nskipped cleanup\n\Z")
+                    self.assertRegex(stdout.getvalue(), rf"\A{prefix}{observer}fail {stage}\nfail event\nfail native\nskipped cleanup\n\Z")
                 else:
                     self.assertEqual(self.runtime.event(), sha)
                     self.assertEqual(stdout.getvalue().count(f"pass {parents} "), int(bool(expected)))
@@ -985,11 +984,12 @@ class Checks(unittest.TestCase):
             check((step, output), (*rows[:step], (*rows[step][:2], output)))
         for step, (_, args, _) in enumerate(rows, 1):
             check(args, rows[:step], status=1)
+            if args[0] in ("status", "merge-base"):
+                check(("observation", args), rows[:step], observation=True)
             if args[0] == "merge-base":
                 check(("missing commit", args), rows[:step], status=128)
         check("missing main with equal base", history(base, base)[:5], status=1)
         check("first parent precedes base on main", history("f" * 40, tip)[:6], status=1)
-        check("status observation", rows[:2], observation=True)
 
 
 def run(runtime):

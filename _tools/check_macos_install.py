@@ -79,9 +79,6 @@ def event():
                 git("merge-base", "--is-ancestor", base_sha, first_parent)
                 git("merge-base", "--is-ancestor", first_parent, main_tip)
                 evidence.update(first_parent=first_parent, main_tip=main_tip)
-    except GroupObservationError:
-        print("fail process group observation", flush=True)
-        raise
     except (KeyError, TypeError, ValueError):
         raise RuntimeError from None
     print("event " + json.dumps(evidence), flush=True)
@@ -387,8 +384,8 @@ def command_output(child, command, args, timeout, deadline):
     expired = None
     while True:
         left = deadline - time.monotonic()
-        if command.cancelled or left <= 0:
-            failure = KeyboardInterrupt() if command.cancelled else subprocess.TimeoutExpired(
+        if command.failure or left <= 0:
+            failure = command.failure or subprocess.TimeoutExpired(
                 args, timeout, output=expired.output if expired else None, stderr=expired.stderr if expired else None)
             stop_command(child)
             raise failure
@@ -402,14 +399,14 @@ def command_output(child, command, args, timeout, deadline):
 def invoke(*args, env, cwd, timeout):
     global active_command
     require(active_command is None)
-    command = SimpleNamespace(cancelled=False)
+    command = SimpleNamespace(failure=None)
     active_command = command
     try:
         # No other waiter may consume this child's status.
         require(signal.getsignal(signal.SIGCHLD) == signal.SIG_DFL)
         deadline = time.monotonic() + timeout
-        if command.cancelled:
-            raise KeyboardInterrupt
+        if command.failure:
+            raise command.failure
         child = subprocess.Popen(args, env=env, cwd=cwd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                                  stderr=subprocess.PIPE, start_new_session=True)
         try:
@@ -426,8 +423,8 @@ def invoke(*args, env, cwd, timeout):
         group_absent(child.pid, time.monotonic() + 5)
     finally:
         active_command = None
-    if command.cancelled:
-        raise KeyboardInterrupt
+    if command.failure:
+        raise command.failure
     return subprocess.CompletedProcess(args, child.returncode, stdout, stderr)
 
 
@@ -751,10 +748,12 @@ class Run:
         require(self.inputs() == self.sources)
 
 
-def interrupt(*_):
+def interrupt(sig, frame):
     if active_command is None:
+        if sig == signal.SIGALRM:
+            r.request_timeout(sig, frame)
         raise KeyboardInterrupt
-    active_command.cancelled = True
+    active_command.failure = active_command.failure or (TimeoutError if sig == signal.SIGALRM else KeyboardInterrupt)
 
 
 def native():
@@ -784,7 +783,11 @@ def native():
 
 
 def git(*args):
-    result = probe("/usr/bin/git", *args, cwd=ROOT, env=SYSTEM, timeout=15)
+    try:
+        result = probe("/usr/bin/git", *args, cwd=ROOT, env=SYSTEM, timeout=15)
+    except GroupObservationError:
+        print("fail process group observation", flush=True)
+        raise
     require(result.returncode == 0)
     return result.stdout
 
@@ -793,7 +796,7 @@ def native_main():
     with ExitStack() as handlers:
         for sig in (*r.SIGNALS, signal.SIGALRM):
             handlers.callback(signal.signal, sig, signal.getsignal(sig))
-            signal.signal(sig, r.request_timeout if sig == signal.SIGALRM else interrupt)
+            signal.signal(sig, interrupt)
         return native()
 
 
