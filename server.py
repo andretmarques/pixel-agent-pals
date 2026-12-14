@@ -14,6 +14,7 @@ STATIC = {
     "studio.css": "text/css; charset=utf-8",
     "studio.js": "text/javascript; charset=utf-8",
     "art.js": "text/javascript; charset=utf-8",
+    "bubbles.js": "text/javascript; charset=utf-8",
     "panel-action.js": "text/javascript; charset=utf-8",
 }
 POLL_SECONDS = 10

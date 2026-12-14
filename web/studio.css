@@ -58,6 +58,7 @@ canvas { display: block; image-rendering: pixelated; }
 .bubble.one .clip { -webkit-line-clamp: 1; }
 .walking { visibility: hidden; }
 .ask { color: var(--needs); font-size: var(--text-sign); line-height: 1; font-weight: 700; }
+.bubble.ask.one { font-size: var(--text-name); line-height: 1; }
 
 .helper { padding: 2px var(--s2); background: var(--paper); box-shadow: inset 0 0 0 2px var(--paper-edge); color: var(--ink-soft); font-size: var(--text-tight); overflow: hidden; }
 .helper b { display: block; color: var(--ink); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }

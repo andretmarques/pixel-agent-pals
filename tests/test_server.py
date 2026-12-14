@@ -67,12 +67,13 @@ def test_server_routes_and_key():
             assert get(f"/{key}/studio.css")[0] == 200 and get(f"/{key}/art.js")[0] == 200
             web = Path(board.__file__).parent / "web"
             with mock.patch.object(board, "WEB", web):
-                assert get("/panel-action.js")[0] == 404
-                assert get("/wrong-key/panel-action.js")[0] == 404
-                status, cache, media, body = get(f"/{key}/panel-action.js", "Content-Type")
-                assert status == 200, "the studio imports its action module from a keyed route"
-                assert cache == "no-store" and media == "text/javascript; charset=utf-8"
-                assert body == (web / "panel-action.js").read_bytes()
+                for name in ("panel-action.js", "bubbles.js"):
+                    assert get(f"/{name}")[0] == 404
+                    assert get(f"/wrong-key/{name}")[0] == 404
+                    status, cache, media, body = get(f"/{key}/{name}", "Content-Type")
+                    assert status == 200, f"the studio imports {name} from a keyed route"
+                    assert cache == "no-store" and media == "text/javascript; charset=utf-8"
+                    assert body == (web / name).read_bytes()
             assert get("/nothing")[0] == 404 and get("/scan")[0] == 404
             assert get(f"/{key}/scan")[3].startswith(f"local http://localhost:0/{key}/ <svg".encode())
         finally:
