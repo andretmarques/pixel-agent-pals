@@ -179,9 +179,9 @@ function layout() {
   }
   if (!counted && plan.min <= full()) plan.band = 0;
   const { scale, w, front, lineH, rows, lobbyH, phone, band } = plan;
-  stage.classList.toggle('phone', phone);
-  if (phone) plan.compact = phoneBoardOverflows();
   const scrolls = phone || plan.min > full();
+  stage.classList.toggle('scrolls', scrolls);
+  if (phone) plan.compact = phoneBoardOverflows();
   const spare = scrolls ? (phone ? 44 : 20) : Math.floor((full() - plan.min) / Math.max(1, rows.length));
   let y = band + (scrolls ? lobbyH : 0);
   const zones = [];
