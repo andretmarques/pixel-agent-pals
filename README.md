@@ -62,7 +62,7 @@ Keep the studio on a second screen while you work. When a call appears, tap it t
 
 <picture>
   <source media="(prefers-reduced-motion: reduce)" srcset="docs/mixed-room.png">
-  <img src="docs/mixed-room.gif" alt="Four agents share recipe-box. Codex Sol walks to the front desk. Its call reads Run the recipe conversion tests? Sol returns to its desk while the other three keep working.">
+  <img src="docs/mixed-room.gif" alt="Four agents share recipe-box. Sol walks to the front desk. Its call reads Run the recipe conversion tests? Sol returns to its desk while the other three keep working.">
 </picture>
 
 *Sol asks to run the recipe conversion tests. Read the request here and approve it in Codex.*
@@ -75,13 +75,13 @@ Tap a desk to read its last message when one is available. Look under **Helpers*
 
 *Claude Code shows Sonnet’s reply and its Haiku helper, Pip.*
 
-![The Review recipe import panel shows Codex Astra, its Luna helper Pip and the reply The importer read all 12 recipe cards.](docs/details.png)
+![The Review recipe import panel shows Astra, its Luna helper Pip and the reply The importer read all 12 recipe cards.](docs/details.png)
 
 *Codex shows the same recipe check with Astra and its Luna helper, Pip.*
 
 Native Codex helpers follow their recorded parent, including through another helper, while their logs are at most 120 seconds old. An active helper keeps an idle parent at its desk. A launcher can [report a helper from the other tool](#show-a-helper-from-the-other-tool).
 
-![In the recipe-box room, Sonnet Bea is under the Codex desk and Codex Luna Tess is under the Claude Code desk](docs/mixed.png)
+![In the recipe-box room, Sonnet Bea is under the Codex desk and Luna Tess is under the Claude Code desk](docs/mixed.png)
 
 *Bea helps the Codex session convert cups to grams. Tess helps the Claude Code session import recipes. [Report a helper from a launcher](#show-a-helper-from-the-other-tool).*
 

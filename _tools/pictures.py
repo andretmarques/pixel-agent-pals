@@ -214,7 +214,7 @@ def reciprocal_room(browser):
         desk = room.locator("li").filter(has=page.locator(f'.plate[data-open="{agent_id}"]'))
         helper = desk.locator(".helper").filter(has_text=name)
         helper.get_by_text(name, exact=True).wait_for()
-        assert model in helper.locator(".line").inner_text()
+        assert helper.locator(".line").evaluate("line => line.firstChild.textContent") == model
         box = helper.bounding_box()
         bottoms.append(box["y"] + box["height"])
     # The room's artwork is on the stage canvas and its labels are absolutely positioned.
@@ -299,7 +299,7 @@ def recipe_gallery(browser, animate):
     clock, source = demo.clock, server.source
     try:
         recipe_panel(browser, "claude", "demo-5", demo.MODELS["sonnet"], demo.MODELS["haiku"], "claude-details.png")
-        recipe_panel(browser, "codex", "demo-10", demo.MODELS["codex-astra"], demo.MODELS["codex-luna"], "details.png")
+        recipe_panel(browser, "codex", "demo-10", "Astra", "Luna", "details.png")
         reciprocal_room(browser)
         approval_clip(browser, animate)
     finally:
