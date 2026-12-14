@@ -3,8 +3,9 @@
 uv run --no-project --with playwright python _tools/pictures.py
 
 Pictures are made in a work folder and copied to docs/ only when their bytes differ. After a full run
-docs/pictures.json records what they were made from; tests/test_readme.py checks it. Name one or more
-parts (stills, hero) to remake only those; that leaves the record as it was.
+docs/pictures.json records what they were made from. Run the same command with `stills` to remake
+the still gallery, including all four recipe PNGs, without changing the GIFs, opening still,
+social image or manifest. The `hero` argument remakes only the three opening assets.
 """
 import shutil, subprocess, sys, tempfile, threading
 from pathlib import Path
@@ -67,9 +68,9 @@ def settle(page, seconds=0.0, hour=10):
         f.evaluate("n => { for (let i = 0; i < n; i++) step(100); }", int(seconds * 10) + 2)
 
 
-def studio(browser, width, height, second, hour=10, **options):
+def studio(browser, width, height, second, hour=10, scale=2, **options):
     """A studio where everyone already is where they belong at that second."""
-    page = browser.new_page(viewport={"width": width, "height": height}, device_scale_factor=2, **options)
+    page = browser.new_page(viewport={"width": width, "height": height}, device_scale_factor=scale, **options)
     page.add_init_script(FROZEN)
     at(second)
     page.goto(URL)
@@ -108,6 +109,194 @@ def hero(browser):
     subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-i", frames / "0084.png", "-vf", "crop=iw:iw/2:0:0,scale=1280:-1", OUT / "social.png"], check=True)
 
 
+RECIPE_TITLE = "Review recipe import"
+RECIPE_REPLY = "The importer read all 12 recipe cards."
+APPROVAL = "Run the recipe conversion tests?"
+
+
+class RecipeGallery:
+    """Invented inputs for the existing snapshot and detail endpoints."""
+
+    def __init__(self, scene):
+        self.scene = scene
+        self.asking = False
+
+    def snapshot(self):
+        state = demo.snapshot()
+        recipe = next(room for room in state["rooms"] if room["project"] == "recipe-box")
+        codex, claude = recipe["agents"]
+        codex.update(progress=None, context=None, link=None, trouble=False, pulls=[])
+        if self.scene == "mixed":
+            rows = recipe["agents"]
+        elif self.scene == "approval":
+            sol = {**codex, "family": "codex-sol", "model": demo.MODELS["codex-sol"], "subagents": [],
+                   "state": "Needs you" if self.asking else "Working",
+                   "activity": APPROVAL if self.asking else "Editing units.py"}
+            cards = {**claude, "activity": "Check the recipe cards", "subagents": []}
+            helper = {**codex["subagents"][0], "name": "Pip", "family": "haiku", "model": demo.MODELS["haiku"]}
+            labels = {**claude, "id": "recipe-labels", "name": "Label recipe cards", "activity": "Check the labels",
+                      "subagents": [helper]}
+            units = {**codex, "id": "recipe-units", "name": "Check oven settings", "activity": "Compare temperatures",
+                     "family": "codex-terra", "model": demo.MODELS["codex-terra"], "subagents": []}
+            rows = [sol, cards, labels, units]
+        else:
+            parent, family = (claude, "haiku") if self.scene == "claude" else (codex, "codex-luna")
+            if parent is codex:
+                parent.update(family="codex-astra", model=demo.MODELS["codex-astra"])
+            helper, = parent["subagents"]
+            parent.update(name=RECIPE_TITLE, activity="Check the recipe cards",
+                          subagents=[{**helper, "name": "Pip", "family": family,
+                                      "model": demo.MODELS[family], "effort": "low"}])
+            rows = [parent]
+        day = next(p for p in state["today"]["projects"] if p["project"] == "recipe-box")
+        worked = [{**day["agents"][int(row["family"].startswith("codex"))],
+                   "name": row["name"], "family": row["family"]} for row in rows]
+        seconds = sum(a["seconds"] for a in worked)
+        return {**state, "rooms": [{**recipe, "agents": rows}], "home": [], "plan": None, "tokens": None,
+                "today": {"seconds": seconds, "projects": [{"project": "recipe-box", "seconds": seconds, "agents": worked}]}}
+
+    def detail(self, agent_id):
+        rows = self.snapshot()["rooms"][0]["agents"]
+        for row in rows:
+            if row["id"] == agent_id:
+                steps = ["Check the recipe cards"] if self.scene == "claude" else []
+                message = RECIPE_REPLY if self.scene in ("claude", "codex") else None
+                return {**row, "steps": steps, "message": message}
+        return None
+
+
+def recipe_page(browser, width, height, ids, **options):
+    page = studio(browser, width, height, 25, reduced_motion="no-preference", **options)
+    response = page.request.get(URL + "state.json")
+    assert response.ok, response.status
+    state = response.json()
+    assert not state.get("error"), state
+    assert [(room["project"], [a["id"] for a in room["agents"]]) for room in state["rooms"]] == [("recipe-box", ids)]
+    return page
+
+
+def recipe_panel(browser, scene, agent_id, model, helper_model, name):
+    server.source = RecipeGallery(scene)
+    page = recipe_page(browser, 944, 656, [agent_id])
+    page.locator(f'.plate[data-open="{agent_id}"]').click()
+    panel = page.get_by_role("dialog")
+    panel.get_by_role("heading", name=RECIPE_TITLE, exact=True).wait_for()
+    helpers = panel.locator("section").filter(has=page.get_by_role("heading", name="Helpers", exact=True))
+    helpers.get_by_text("Pip", exact=True).wait_for()
+    assert helpers.locator("li div").all_text_contents() == ["Pip"]
+    assert helpers.locator("li .line").inner_text().startswith(helper_model)
+    assert panel.locator(".facts").get_by_text(model, exact=True).is_visible()
+    panel.get_by_role("heading", name="Last message", exact=True).wait_for()
+    assert panel.locator(".said").inner_text() == RECIPE_REPLY
+    box = panel.bounding_box()
+    height = 560
+    assert panel.locator(".inside").bounding_box()["height"] <= height
+    page.screenshot(path=OUT / name, clip={"x": box["x"], "y": box["y"], "width": box["width"], "height": height})
+    page.close()
+
+
+def reciprocal_room(browser):
+    server.source = RecipeGallery("mixed")
+    page = recipe_page(browser, 550, 630, ["demo-10", "demo-5"])
+    room = page.locator(".rooms section").filter(has=page.get_by_role("heading", name="recipe-box", exact=True))
+    bottoms = []
+    for agent_id, name, model in (("demo-5", "Tess", "Luna"), ("demo-10", "Bea", "Sonnet")):
+        desk = room.locator("li").filter(has=page.locator(f'.plate[data-open="{agent_id}"]'))
+        helper = desk.locator(".helper").filter(has_text=name)
+        helper.get_by_text(name, exact=True).wait_for()
+        assert model in helper.locator(".line").inner_text()
+        box = helper.bounding_box()
+        bottoms.append(box["y"] + box["height"])
+    # The room's artwork is on the stage canvas and its labels are absolutely positioned.
+    page.screenshot(path=OUT / "mixed.png",
+                    clip={"x": 0, "y": 0, "width": 550, "height": round(max(bottoms)) + 30})
+    page.close()
+
+
+def approval_clip(browser, animate):
+    source = server.source = RecipeGallery("approval")
+    sol = "demo-10"
+    # Use a narrower viewport to keep call text readable when the README scales the image.
+    page = recipe_page(browser, 708, 492, [sol, "demo-5", "recipe-labels", "recipe-units"], scale=4 / 3)
+    seat = page.locator(f'.bubble[data-for="{sol}"]')
+    call = page.locator(f'.call[data-for="{sol}"]')
+    frames, fps = work / "approval", 8
+    if animate:
+        frames.mkdir()
+    n = 0
+
+    def capture():
+        nonlocal n
+        page.screenshot(path=frames / f"{n:04}.png")
+        n += 1
+
+    def step():
+        page.evaluate("ms => window.step(ms)", 1000 / fps)
+
+    def arrive(label):
+        for _ in range(8 * fps):
+            step()
+            if animate:
+                capture()
+            if label.is_visible():
+                return
+        raise AssertionError(f"Sol never arrived at {label}")
+
+    def refresh(asking):
+        source.asking = asking
+        at(25)
+        page.evaluate("document.dispatchEvent(new Event('visibilitychange'))")
+        if asking:
+            call.wait_for(state="attached")
+        else:
+            call.wait_for(state="detached")
+            seat.wait_for(state="attached")
+
+    assert page.locator(".bubble:visible").count() == 4
+    for _ in range(fps):
+        step()
+        if animate:
+            capture()
+    refresh(True)
+    arrive(call)
+    reason = call.locator(".clip")
+    assert reason.inner_text() == APPROVAL
+    assert reason.evaluate("(text) => text.scrollHeight <= text.clientHeight && text.scrollWidth <= text.clientWidth")
+    assert page.locator(".bubble:visible").count() == 3
+    if animate:
+        held = n - 1
+        shutil.copyfile(frames / f"{held:04}.png", OUT / "mixed-room.png")
+        for _ in range(3 * fps):
+            step()
+            capture()
+        refresh(False)
+        arrive(seat)
+        seated = n - 1
+        for _ in range(fps):
+            step()
+            capture()
+        assert page.locator(".bubble:visible").count() == 4 and call.count() == 0
+        subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-framerate", str(fps), "-i", frames / "%04d.png",
+                        "-filter_complex", "split[a][b];[a]palettegen=max_colors=256:stats_mode=full[p];"
+                        "[b][p]paletteuse=dither=none:diff_mode=rectangle", OUT / "mixed-room.gif"], check=True)
+        print(f"mixed-room: {n} frames at {fps} fps, still from frame {held}, Sol seated from frame {seated}")
+    else:
+        page.screenshot(path=OUT / "mixed-room.png")
+    page.close()
+
+
+def recipe_gallery(browser, animate):
+    clock, source = demo.clock, server.source
+    try:
+        recipe_panel(browser, "claude", "demo-5", demo.MODELS["sonnet"], demo.MODELS["haiku"], "claude-details.png")
+        recipe_panel(browser, "codex", "demo-10", demo.MODELS["codex-astra"], demo.MODELS["codex-luna"], "details.png")
+        reciprocal_room(browser)
+        approval_clip(browser, animate)
+    finally:
+        demo.clock, server.source = clock, source
+        server.refresh()
+
+
 def main():
     OUT.mkdir()
     only = sys.argv[1:]
@@ -119,11 +308,7 @@ def main():
                 studio(browser, 1180, 820, 6, hour).screenshot(path=work / f"shot-{name}.png")
             page = studio(browser, 1180, 820, 25)
             save(page, "question")
-            mixed = studio(browser, 1440, 1080, 25)
-            recipe = mixed.locator(".rooms section").filter(has=mixed.get_by_role("heading", name="recipe-box", exact=True))
-            for name in ("Tess", "Bea"):
-                recipe.get_by_text(name, exact=True).wait_for(state="visible")
-            save(mixed, "mixed")
+            recipe_gallery(browser, animate=not only)
             few = demo.CAST
             demo.CAST = few + CROWD
             save(studio(browser, 1180, 820, 25), "crowd")
@@ -133,11 +318,6 @@ def main():
             team.wait_for_timeout(500)
             save(team, "team")
             demo.CAST = few
-            at(25)
-            page.click('.plate[data-open="demo-6"]')
-            page.wait_for_selector(".said")
-            page.wait_for_timeout(500)
-            save(page, "details")
             page = studio(browser, 1180, 820, 50)  # two have gone home; the sign at the front desk opens the list
             page.click(".gone")
             page.wait_for_timeout(500)

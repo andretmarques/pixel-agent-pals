@@ -5,102 +5,177 @@
 
 # pixel-agent-pals
 
-See every Claude Code agent and Codex session on your computer at a glance, on any screen on your local network: a tablet, a phone, a spare laptop or a second monitor. Each project is a room, each agent has a desk, and an agent that needs an answer gets up and walks to the front desk. It works with Claude Code, Codex or both.
+Keep your Claude Code and Codex sessions in view while you work. Each project is a room, with a desk for each agent. When a session needs your attention, its pal heads to the front desk.
 
-## Install
+[Quick start](#quick-start) · [Take the tour](#what-its-for) · [Read the studio](#read-the-studio)
 
-Paste this in a terminal on the computer where Claude Code or Codex runs:
+## Quick start
 
-```sh
-curl -fsSL https://raw.githubusercontent.com/andretmarques/pixel-agent-pals/main/install.sh | sh
-```
+Start on the Mac or Linux computer where your sessions run. Check `python3 --version` for Python 3.9 or newer and `curl --version` for curl. Linux needs a working systemd user service manager. If you just installed Claude Code or Codex, open the tool once so it can create its local files.
 
-A page opens with a QR code. Scan it with a tablet or phone on the same network and open the link. On another computer, open the link the terminal prints. The terminal also says whether it found Claude Code, Codex or both. Any device with an up-to-date browser works, and you can use several at once.
+1. **Install Pals.** The same command works with either tool or both. You can [read the installer](install.sh) first.
 
-To keep the studio one tap away, add it to your Home Screen: Share, then Add to Home Screen on an iPad or iPhone, or the browser menu on Android. In the home-screen app on an iPad or iPhone, the studio keeps a thin band of wood above the first row whenever the rooms still fit one screen with it, so the room titles clear the system's top gradient. The studio starts by itself whenever you log in to your computer. If another program is using its port at login, the studio stays stopped and says so in one line. Run `pixel-agent-pals start` to start it.
+   ```sh
+   curl -fsSL https://raw.githubusercontent.com/andretmarques/pixel-agent-pals/main/install.sh | sh
+   ```
 
-<img src="docs/scan.png" alt="The page that opens after installing, with a QR code and two steps" width="640">
+   The studio opens to devices on your trusted Wi-Fi by default. To keep it on this computer from the first start, choose loopback by changing the end of the command to `| sh -s -- --local`. To choose a port as well, use `| sh -s -- --local --port 7258`.
 
-It works on macOS and Linux with Python 3.9 or newer, which you most likely have already. It needs no sudo and no other packages, and it doesn't change your Claude Code or Codex settings. You can [read the installer](install.sh) first.
+2. **Open the studio.** Use the link the installer prints. If the scan page opens, choose **Open it on this computer**. In Wi-Fi mode, scan the QR code on a phone or tablet connected to the same trusted network. The link gives viewers access to your project names and replies. The studio starts again when you log in. [What the studio shares](#privacy)
+3. **Give a session a task.** Open a project folder and choose how you want to use Pals.
+
+   | Your setup | What to do |
+   | --- | --- |
+   | Claude Code alone | Send a prompt in Claude Code. Tap its desk to read the reply. |
+   | Codex alone | Send a prompt in Codex. Tap its desk to read the reply. |
+   | Both tools | Open the same project folder in each tool and send both a prompt. Open either desk from the shared room. |
+
+<img src="docs/scan.png" alt="Pals scan page with an example QR code and an Open it on this computer button" width="640">
+
+*Scan the code from another device on the same Wi-Fi, or open the studio on this computer.*
+
+The installer runs as your user and needs no sudo or extra packages. Run `pixel-agent-pals` for the saved link. If the installer prints a full path for the command, use that path. Run `pixel-agent-pals demo --local` to explore a sample studio before using your sessions.
+
+## Integrations
+
+Both tools show desks, a Today timeline, the last message and helpers when their local records contain them. Two sessions in the same project each get a desk. When one session launches the other, the launcher can [show the child as a helper](#show-a-helper-from-the-other-tool).
+
+| What the studio reads | Claude Code | Codex |
+| --- | --- | --- |
+| Sessions | `claude agents --json` and local transcripts | Recent session logs and the local session index |
+| Front desk | Questions and permission prompts reported as waiting | Supported command approval requests |
+| Panel details | Recent steps, context usage and pull request links when available | Latest usable assistant update or completed reply |
+| Work and plan usage | Work timeline, tokens and optional plan limits | Work timeline |
+| Project coordinator and links | Local project threads. **Open in Claude** when Remote Control supplies a link | — |
+
+Codex’s question form stays in the Codex session. See [optional setup](#optional-setup) for custom folders, Claude Code plan figures and Remote Control links.
 
 ## What it's for
 
-### Answer the agent that's waiting for you
+### Catch a question or approval
 
-An agent with a question stops working until you notice. Here it walks to the front desk, plays a short chime once, and holds up the question so you can read it from your chair. When a Codex session needs you to approve a command, it walks to the front desk and holds up the reason Codex gave for asking. A long question shows its first three lines and ends in an ellipsis; tap it to read the rest.
+Keep the studio on a second screen while you work. When a call appears, tap it to see the full question or the reason Codex gave for a command approval. Go back to the session that sent it to answer or approve. Use the [sound button](#read-the-studio) if you want to hear calls while looking elsewhere.
 
-![A mascot at the front desk with the question: Should the crater photo stay on phones, or make room for the sign-up button?](docs/question.png)
+![A pal at the front desk asks whether to keep the crater photo on phones or make room for the sign-up button](docs/question.png)
 
-### Keep track of several projects at once
+*Tap the yellow call card to read the whole question.*
 
-Every desk shows the agent's name, model, effort, status, time on the task and how far through its task list it is. On a narrow desk, the time and the word beside the effort bars give way when there's no room, and with large text the step count can too. Tap the agent to see all of it. The speech bubble says what it's doing right now. On a crowded screen it takes one line and disappears when there's no room above the mascot. Tap an agent for its last message and helpers. Tap a Claude Code agent for recent steps. Six projects with twelve agents fit on one screen the size of an iPad, whichever way you hold it. When the rooms run short of space, the desks get narrower and the walls lower, so the rooms never scroll and the front desk stays at the bottom. An agent sits in the room of the project its last tool calls touched, which may not be the folder it started in. A Codex session sits with the Claude Code agents in the room for the working folder in its newest log. An agent keeps the name you gave it. Without one it gets the title Claude Code wrote for the session, or its first request until a title arrives. A Codex session shows the name Codex gave its thread, or its first request. Links in those show only the site's name. For example, the desk shows `Open example.com now` for the request `Open example.com./guide now`. When two projects share a folder name, the second one to appear shows the folder above it too. Clones of the same repository, such as a temporary one, share a room. Each room picks its wall color, curtains, posters and shelf from the project's name, so you can tell rooms apart at a glance.
+<picture>
+  <source media="(prefers-reduced-motion: reduce)" srcset="docs/mixed-room.png">
+  <img src="docs/mixed-room.gif" alt="Four agents share recipe-box. Codex Sol walks to the front desk. Its call reads Run the recipe conversion tests? Sol returns to its desk while the other three keep working.">
+</picture>
+
+*Sol asks to run the recipe conversion tests. Read the request here and approve it in Codex.*
+
+### Read the latest reply and see who helped
+
+Tap a desk to read its last message when one is available. Look under **Helpers** in the same panel to see who worked with it. For Codex, Pals cleans and shows up to 600 characters of the latest usable assistant update or completed reply.
+
+![The Review recipe import panel shows Sonnet, its Haiku helper Pip and the reply The importer read all 12 recipe cards.](docs/claude-details.png)
+
+*Claude Code shows Sonnet’s reply and its Haiku helper, Pip.*
+
+![The Review recipe import panel shows Codex Astra, its Luna helper Pip and the reply The importer read all 12 recipe cards.](docs/details.png)
+
+*Codex shows the same recipe check with Astra and its Luna helper, Pip.*
+
+Native Codex helpers follow their recorded parent, including through another helper, while their logs are at most 120 seconds old. An active helper keeps an idle parent at its desk. A launcher can [report a helper from the other tool](#show-a-helper-from-the-other-tool).
+
+![In the recipe-box room, Sonnet Bea is under the Codex desk and Codex Luna Tess is under the Claude Code desk](docs/mixed.png)
+
+*Bea helps the Codex session convert cups to grams. Tess helps the Claude Code session import recipes. [Report a helper from a launcher](#show-a-helper-from-the-other-tool).*
+
+### Scan several projects
+
+Pick the project you want to check, then open a desk for details that may be hidden in a crowded room. If you switch among folders, Claude Code uses the project its recent tool calls touched and Codex uses the working folder in its newest log. Clones of the same Git repository share a room. If two projects have the same folder name, the second also shows its parent folder.
+
+A session keeps the name you gave it, falling back to the tool’s session title or its first request. A web address in those names usually shows just the site. `Open example.com./guide now` becomes `Open example.com now`. [Which addresses can keep the path](SECURITY.md#what-is-exposed)
 
 If Claude Code’s projects folder is slow to open at login, you can still open Codex desks and read their replies. A desk can appear in No project until the studio can read its project name.
 
-The desks tell you how it's going without reading a word:
+![Six project rooms with twelve agent desks, with two pals waiting at the front desk](docs/crowd.png)
 
-- An agent that finished its turn with a result raises a green flag, says Done and plays a lower chime than a question, so you know there's something to review.
-- The mug on the desk empties as the agent's context window fills, and turns red when little room is left. Tap the agent for the exact share.
-- A trophy stands on the desk of an agent that opened a pull request, and a second cup joins it for more. Tap the agent to open them.
-- Smoke rises from the laptop when the last test or build command it ran failed, and stops once one passes.
+*The demo shows six projects with twelve agents on an iPad-sized screen.*
 
-A Claude project's coordinator runs in the cloud and starts threads, some of which run on your computer. Those threads sit together in the room where most of them work, and their coordinator stands at the right end of their first row of desks, in a spot a third of a desk wide, with its Claude project's name on a tag at its feet. Each Claude project gets one coordinator, even when its coordinator was replaced by a new session or a cloud thread started the work here. Only threads that run on your computer show up. Most project threads run in the cloud, so a room usually shows fewer pals than the project has threads. The coordinator has no desk and never sits. It paces in its spot, walks over with a ticket when a new thread starts, looks in with its clipboard when a thread's status changes, and stands next to a thread that's waiting for you, holding up a question mark, until you answer. In a room too narrow for both, it stays in its spot. While any of its threads work it shows as Waiting, and once they're all idle it stands still. The coordinator stays while one of its threads is in a room, and leaves at the next refresh after the last one goes home or ends. When a Claude project is deleted and a new one gets its name, the old coordinator and its threads leave at once. A thread that works in no project, such as one started at the top of a disk, sits in the room of the coordinator's last thread that did. Work the coordinator does in the cloud, including its own questions in the project chat, leaves nothing on your computer, so the studio can't show it. Tap its name tag to see what it waits on, list its threads, see who it's standing with, and open it in Claude. Its spot takes a third of a desk's width, so the room's desks stay with its threads.
+### Follow a project coordinator
 
-![Six rooms with twelve agents, two of them waiting at the front desk](docs/crowd.png)
+A Claude project coordinator stands in the room with the most of its threads on your computer. Threads already in other rooms keep their desks. Tap the violet coordinator's project tag to see its local threads, including threads in other rooms. Work done in the cloud is visible in the Claude project chat.
 
-![The panel of a project coordinator standing with its thread that waits at the front desk, holding up a question mark, and listing the two threads it started](docs/team.png)
+![The Library project coordinator stands beside Scan book covers at the front desk while its open panel lists two local threads](docs/team.png)
 
-### Watch your plan and your tokens
+*Open the coordinator's tag to see which local threads it is following.*
 
-The whiteboard shows how many tokens your Claude Code agents used today and, once you turn it on, how much of your Claude plan's 5-hour and weekly limits is used. Tap it for when each limit resets, the tokens of each project, and a timeline of when each agent worked today. The token count leaves out what Claude Code reread from its cache, which counts the same text again and again.
+### Review the day and find an idle agent
 
-![The Today panel open beside the studio, with the plan's limits, the tokens of each project and a timeline for each agent](docs/today.png)
+Tap **Today** to see how long your agents worked today and on which projects. The panel shows a timeline by agent, how many tokens Claude Code sent and received without cached rereads, and when each limit resets if you added the [Claude Code status line](#claude-code-plan-figures).
 
-Claude Code only tells its status line how much of your plan is used, so the studio reads it there. To turn it on, add this to `~/.claude/settings.json` yourself:
+![The Today panel shows Claude Code plan limits and tokens above project totals and the timeline for each agent](docs/today.png)
 
-```json
-"statusLine": { "type": "command", "command": "pixel-agent-pals statusline" }
-```
+*Use the timeline to see where time went earlier in the day.*
 
-It prints the limits at the bottom of Claude Code. If you already have a status line, put your command after it, like `pixel-agent-pals statusline ~/.claude/statusline.sh`, and yours keeps printing. The plan's limits only exist for Pro, Max and Ultra plans, and show after a session's first reply.
+An agent that has been idle for 30 minutes goes home when its helpers have finished. It returns when it starts working again. An agent stays at its desk while a helper or background command runs. Tap **Gone home** to see who left and how long each agent has been idle.
 
-### See what an agent has been up to
+![Gone home lists two sessions and how long each has been idle](docs/home.png)
 
-Tap an agent for its question, helpers and last message when available. For Codex, the last message is the latest assistant update or completed reply with text the panel can display. The studio cleans it and shows up to 600 characters. Recent steps, context usage and pull request links come from Claude Code. With Remote Control on, the Open in Claude button takes you to that session so you can reply.
+*Open Gone home to find a session that left its desk.*
 
-![A Codex session's panel with its Luna helper Pip and its last message](docs/details.png)
+### Use a phone, tablet or spare screen
 
-### Let finished agents go home
+Use the same link on a phone or a tablet. Calls come first on a phone, with the rooms below. Scroll to the rooms, or tap a call to open the full text. On larger screens the studio narrows desks and lowers walls to keep the rooms in view when they fit. For a shortcut, choose **Add to Home Screen** in the iPhone or iPad Share menu or in the Android browser menu. In the iPhone or iPad Home Screen app, a thin band gives room titles space below the system overlay when there is room for it or the page scrolls.
 
-An agent that has been idle for 30 minutes, with no helper at work, waves, walks out and frees its desk. It walks back in when it starts working again. The sign at the front desk counts who is home, and tapping it lists them and how long each has been idle. An agent that needs you never leaves. Neither does one that is waiting: its turn is over, but a background command or a helper it started is still running. It stays awake at its desk with a bubble saying what it waits on. A background command stops counting after 12 hours, in case Claude Code never noted that it finished. The board reads 64 MB of a log per refresh and refreshes every 10 seconds, so while it reads a longer log from its start, its agent can show as idle or gone home.
+![Three phone views show a front-desk call, project rooms and a question opened in its own panel](docs/phones.png)
 
-![The list of agents that went home, open beside the studio, with the sign 2 gone home at the front desk](docs/home.png)
+*Tap a call at the top to open the full question on your phone.*
 
-### Check in from the sofa
+On a spare screen, the lamps come on at 19:00 and the rooms dim further at 21:00. Add `?tv` to the link for a TV across the room. When an agent asks a question or finishes, the view moves closer for eight seconds. With Reduce Motion on, pals change places without walking and TV close-ups switch instantly.
 
-The same link works on a phone. Agents that need you come first.
+![The same desk layout in daylight, in evening light from 19:00 and at night from 21:00](docs/light.png)
 
-![Three phones showing the front desk, the rooms and the details panel](docs/phones.png)
+*The rooms follow the clock on the screen showing the studio.*
 
-### Leave it on all day
+## Read the studio
 
-Put a tablet on a stand, or use a spare monitor, and set it to never sleep. The lamps come on at 19:00 and the rooms dim further at 21:00, so it isn't a bright screen in a dark room. The whiteboard shows how long your agents worked today and on which projects. Tap it for the full list.
-
-On a TV across the room, add `?tv` to the end of the link. When an agent asks a question or finishes, the studio leans in to it for eight seconds, then steps back.
-
-![The same studio by day, in the evening and at night](docs/light.png)
+| What you see | What it means |
+| --- | --- |
+| Room sign | The project name. |
+| Wall color, posters, curtains and shelf | A room's look comes from the project name. |
+| Clock and window | The clock uses the time on your viewing screen. The window follows its day and evening light. |
+| Lamps and string lights | The room lights change with the time of day. |
+| Desk nameplate | The session name, model, effort, status and time on the task. Time and the effort word can disappear on narrow desks, and large text can hide the step count. Tap to see the full details. |
+| Numbered squares | Progress through the session's task list when reported by Claude Code. |
+| Hat or robot topper | The model family. See [the cast](#whos-who). |
+| Bars beside the model | Effort for this agent or helper, when recorded. |
+| Speech bubble | What an agent is working on or waiting for at its desk. |
+| Small pals or a helper count | The helpers at that desk. A count can stand in for helpers that do not fit. Open the panel for names and models. |
+| Green flag | The agent finished its turn with a result. |
+| Typing hands and bright laptop | The seated agent is working. |
+| Smoke or a red laptop flash | The last test or build Pals recognized for this Claude Code agent failed. A passing check clears it. |
+| Mug | The remaining context window for a Claude Code agent. It drains as the window fills and turns red near the limit. |
+| Trophy or two cups | The Claude Code agent opened one pull request or more than one. Open the panel for the links. |
+| Sleeping Zs | The seated agent is idle. |
+| Gone home sign | The number of idle agents away from their desks. Tap it for the list. |
+| Front desk and bell | Agents go here when the studio can see they need you. The bell moves while an agent waits. |
+| Call card | The waiting agent's question or approval text. Tap it to read the full text. |
+| Today whiteboard | Time worked by project, with token and plan rows where available. Tap it for the timeline. |
+| Sound button | Turn question and completion chimes on or off on this screen. |
+| Violet headset and project tag | A Claude project coordinator. Tap the tag for its threads. |
+| Coordinator clipboard | The coordinator is standing by or checking a thread that changed status. |
+| Coordinator ticket | The coordinator is visiting a newly noticed thread. |
+| Coordinator question mark | The coordinator is standing beside a thread waiting for you when the room has space. |
 
 ## Who's who
 
-For Claude Code, the hat tells you the model. Fable wears a wizard hat, Opus a crown, Sonnet a beret and Haiku a sprout. The bars next to the model show the effort level. Subagents show up as small helpers in front of the desk they work for. A project coordinator is violet and wears a headset because your computer can't see which model a coordinator uses. It has no desk. It stands at the end of its threads' first row with its project's name on a tag at its feet.
+For Claude Code, the hat tells you the model. Fable wears a wizard hat, Opus a crown, Sonnet a beret and Haiku a sprout. An unknown Claude model appears grey without a hat. The violet coordinator wears a headset.
 
-Codex sessions are robots. Helpers with a recorded parent appear at that agent’s desk while their logs are at most 120 seconds old. A helper can belong to the desk through another helper. A standalone session keeps its own desk even when it works in the same folder. An active helper keeps an idle agent at its desk. Astra carries a star, Sol a sun, Terra a mountain and Luna a crescent moon. Other Codex models use a plain robot. An unknown model is grey and has no hat.
+Codex sessions are robots. Astra carries a star, Sol a sun, Terra a mountain and Luna a crescent moon. Other Codex models use a plain robot with a square antenna tip.
 
 ![Top row shows Claude Code looks. Fable wears a wizard hat, Opus a crown, Sonnet a beret and Haiku a sprout. Unknown is grey with no hat. The violet coordinator wears a headset and has no desk. Bottom row shows Codex robots. Astra has a star, Sol a sun, Terra a mountain and Luna a crescent moon. The plain robot has a square antenna tip.](docs/cast.png)
 
-### Show a helper from the other tool
+*Use the hats and toppers to identify models at a glance.*
 
-A launcher can opt in by reporting a direct launch to the same Pals data folder the studio uses. The first ID is the launcher's root session and the second is the new session it started. Use two different lowercase UUIDs with the tool prefixes shown below. The variables come from your launcher.
+## Show a helper from the other tool
+
+When a session starts a helper in the other tool, its launcher can tell Pals which desk the child belongs to. Have a trusted local launcher run `attach` on the computer running the studio. The first ID is the launching session, and the second is the direct child it started. Use two distinct lowercase UUIDs with the tool prefixes below.
 
 For Claude Code launching Codex, take `claude_session_id` from the caller's trusted hook input or the UUID used to launch that caller. Run the child with `codex exec --json` and take `thread_id` from its `thread.started` event on the child's own JSON output stream.
 
@@ -114,78 +189,89 @@ For Codex launching Claude Code, take `codex_session_id` from the caller's trust
 pixel-agent-pals attach "codex:$codex_session_id" "claude:$child_uuid"
 ```
 
-A successful command exits silently, even if the logs have yet to appear. Repeat the command every 60 seconds while the child runs and stop renewing when it exits. Use the same pair on resume and report a new pair for a new session ID. Pals saves the two qualified IDs and the local report time in `helpers.txt` under its data folder. If you set `PIXEL_AGENT_PALS_HOME`, use the same value for the launcher and the studio.
+A successful command exits silently, even when the logs have yet to appear. Repeat it every 60 seconds while the child runs. Stop renewing when it exits. Use the same pair on resume and report a new pair for a new session ID. If you customize `PIXEL_AGENT_PALS_HOME`, export the same value in the launcher’s environment. Pals saves the two IDs and report time in the owner-only `helpers.txt` in its data folder.
 
-Both sessions must be visible to the studio's readers, and the child must be working with no helpers of its own. The child moves from its own desk to the parent desk and panel. Its name, mascot, model, effort and status go with it. If the child's panel is open during the move, it shows who the child is helping. Ordinary seating resumes when either session becomes ineligible, the report conflicts with another launch, or the report is more than 120 seconds old. That age runs from the last local report. Native Codex helper freshness runs from the last write to its log.
-
-![The recipe-box room with Luna helper Tess at a Claude Code desk and Sonnet helper Bea at a Codex desk](docs/mixed.png)
+When Pals sees both sessions and the child is working without helpers of its own, the child moves beside the parent desk and appears in its panel. It keeps its name, mascot, model, effort and status. An open child panel tells you who the child is helping. Ordinary seating resumes after either session becomes ineligible, the report conflicts with another launch or the last report is more than 120 seconds old. Native Codex helper freshness comes from the time of the last log write. A session in the same folder without a launch report keeps its own desk.
 
 ## Commands
 
 | Command | What it does |
-|---|---|
-| `pixel-agent-pals` | Shows the link and QR code again, and starts the studio if it's stopped |
-| `pixel-agent-pals demo` | Opens a made-up studio, with no agents needed |
-| `pixel-agent-pals start --local` | Lets only this computer open the studio |
-| `pixel-agent-pals start --wifi` | Opens it to your local network again (the default) |
-| `pixel-agent-pals start --port NUMBER` | Uses another port instead of 7257 |
-| `pixel-agent-pals statusline` | Saves your plan's limits for the studio when Claude Code runs it as its status line |
-| `pixel-agent-pals attach PARENT CHILD` | Reports a direct launch between Claude Code and Codex to the local studio |
-| `pixel-agent-pals stop` | Stops it and takes it out of login |
-| `pixel-agent-pals uninstall` | Removes the app and everything it saved |
+| --- | --- |
+| `pixel-agent-pals` | Shows the saved link and QR code. Starts the studio if it is stopped. |
+| `pixel-agent-pals demo` | Opens the made-up studio. |
+| `pixel-agent-pals start --local` | Opens the studio only to this computer. |
+| `pixel-agent-pals start --wifi` | Opens the studio to your trusted local network again, its default mode. |
+| `pixel-agent-pals start --port NUMBER` | Tries another port instead of 7257. Choose a number from 1024 to 65535. |
+| `pixel-agent-pals statusline` | Displays Claude Code plan limits when used as a status line. |
+| `pixel-agent-pals attach PARENT CHILD` | Reports a direct launch between Claude Code and Codex. |
+| `pixel-agent-pals stop` | Stops the studio and takes it out of login. |
+| `pixel-agent-pals uninstall` | Removes the app and its saved studio data. |
+
+Run the install command again to update. It keeps your key, network mode and port choice unless you pass new options or the port becomes unavailable. When the studio is running, `pixel-agent-pals` shows its link without checking for tools again. Run `pixel-agent-pals start` to apply a new session folder and check which tools it finds.
 
 If another app takes the port while the demo starts, rerun the same command with a different `--port` number.
 
-To update, run the install command again. Your link and settings stay the same.
+## Optional setup
 
-When the studio is running, `pixel-agent-pals` shows its link without checking for tools again. Run `pixel-agent-pals start` to apply a new Codex folder and see which tools it finds.
+### Claude Code plan figures
 
-Set `CODEX_HOME` before installing or running `pixel-agent-pals start` to use a custom Codex folder. The login service saves the absolute path, expanding `~` and interpreting relative paths from the directory where you run the command. If the path names an unknown user, the studio skips Codex even when `~/.codex` exists.
+Add the Pals status line to `~/.claude/settings.json` to see how much of your Claude plan's 5-hour and weekly limits you have used.
 
-On Linux, if a login environment value contains an ASCII control character or invalid UTF-8, the command names the variable and exits. The running studio and its saved settings stay as they are.
+```json
+"statusLine": { "type": "command", "command": "pixel-agent-pals statusline" }
+```
+
+If you already use a status line, put its command after Pals, for example `pixel-agent-pals statusline ~/.claude/statusline.sh`. The figures are available for Pro, Max and Ultra plans after the first reply. Turn on Claude Code Remote Control to get **Open in Claude** links when the session provides them.
+
+### Custom session folders
+
+Claude Code uses `~/.claude` or `CLAUDE_CONFIG_DIR`. Codex uses `~/.codex` or `CODEX_HOME`. Set the variable before installing or running `pixel-agent-pals start` so the login service can read the same folder. For `CODEX_HOME`, the service expands `~` and saves the absolute path. Relative paths start in the directory where you run the command. A path for an unknown user makes Pals skip Codex, even when `~/.codex` exists.
+
+### Custom install paths
+
+`PIXEL_AGENT_PALS_HOME` changes the Pals data folder, `PIXEL_AGENT_PALS_BIN` changes where the installer puts the command, and `PIXEL_AGENT_PALS_SOURCE` selects the installer’s source archive. For example, on a machine where `/home/reader` is your home directory, export the data folder before running the installer.
+
+```sh
+export PIXEL_AGENT_PALS_HOME=/home/reader/pals-data
+curl -fsSL https://raw.githubusercontent.com/andretmarques/pixel-agent-pals/main/install.sh | sh -s -- --local --port 7258
+```
+
+Export the same `PIXEL_AGENT_PALS_HOME` in every fresh shell that reopens, updates, uninstalls or reports an attachment. The launcher points to the installed Python file. Pals looks up the data folder from the environment. If you set `PIXEL_AGENT_PALS_BIN`, keep its value on update and uninstall too.
 
 ## Privacy
 
-The studio reads Claude Code's and Codex's own files on your computer and sends nothing to the internet. It is read-only: it can't reply to an agent, approve anything or edit a file. It never changes your Claude Code or Codex settings. You add the status line yourself.
+Pals reads the tools' files on your computer and serves a local read-only page. Use Claude Code or Codex to reply to questions, approve commands or change files. Add the Claude Code status line only if you want to share your plan figures with the studio.
 
-Your link contains a random key. Anyone on your network who has the link can read your project names and what your agents write, so treat it like a password. The connection isn't encrypted. On a network you don't trust, use `--local`. [SECURITY.md](SECURITY.md) has the details.
+The link contains a random key. Anyone who can reach your studio and has the link can see project names, agent activity and the last message shown in a panel. The studio rejects requests with the wrong key. It uses plain HTTP, so someone on an untrusted network could read the traffic and the key. Use `pixel-agent-pals start --local` on those networks. Uninstalling and reinstalling replaces the key and clears saved studio data. [Exactly what the studio reads and shares](SECURITY.md)
 
-## Good to know
+## Troubleshooting
 
-- Claude Code and Codex don't document the files the studio reads. An update to either can break a label until the studio catches up. The studio was built against Claude Code 2.1.
-- Codex sessions show up with or without Claude Code. Token counts, plan limits, coordinators and the Open in Claude button come from Claude Code.
-- Codex writes no record when it closes. A session closed mid-turn can show as working for up to 30 minutes. A finished session stays on the gone-home list for a day.
-- Some permission prompts don't show as "Needs you", because Claude Code still reports the agent as busy.
-- Browsers only allow sound after you tap the page once. An iPad or iPhone needs another tap after it locks.
-- macOS gets daily use. Linux only has the automatic tests so far, so please [report what breaks](https://github.com/andretmarques/pixel-agent-pals/issues).
+- **An empty studio.** Start a local session in Claude Code or Codex and send a task. Check the install output to see what the CLI found. Pals refreshes every 10 seconds. While catching up with long Claude Code transcripts, it reads 64 MB of a log per refresh at most. A desk may look idle during that pass.
+- **Claude Code is missing.** If the studio says it cannot find Claude Code, check that `claude` is available on the computer running Pals, then run `pixel-agent-pals start`. If Codex is available, the studio can show those sessions on their own.
+- **A busy port at login.** The studio waits for you to start it again. Run `pixel-agent-pals start` to find an available port. Use the new link it prints if the port changes.
+- **A phone cannot reach the studio.** Check that both devices are on the same network and that it allows devices to talk to each other. On a Mac, try the numbered link if the `.local` name fails. The installer or reopen command prints both when the network address is available. A Wi-Fi link looks like `http://my-mac.local:7257/example-key/`. The Mac firewall may need to allow Python to accept incoming connections.
+- **macOS reports blocked access.** Check `~/.local/share/pixel-agent-pals/log.txt` for the Python executable that was denied. Keeping `~/.claude` on the internal disk can avoid this. If you grant that interpreter Full Disk Access in System Settings, Privacy & Security, the permission applies to every script it runs. Then run `pixel-agent-pals start`.
+- **Linux rejects a login setting.** The command names the variable when its value has an ASCII control character or invalid UTF-8. Fix that value and run `pixel-agent-pals start` again.
 
-### If a device can't open the link
+A Claude Code permission prompt can stay busy if the tool reports it as busy. A Claude Code background command stops counting after 12 hours. A Codex session closed mid-turn can show as working for up to 30 minutes because its log has no close record. A finished Codex session stays on the Gone home list for a day. Tap once on each screen to enable sound. On an iPhone or iPad, tap again after the device locks.
 
-1. Check that both devices are on the same network, and that it isn't a guest network, which often keeps devices apart.
-2. Some devices can't find names that end in `.local`. On a Mac, run `pixel-agent-pals` and try the second link it prints, the one with numbers.
-3. If your Mac's firewall is on, allow incoming connections for Python in System Settings, Network, Firewall.
-
-### If the studio can't find Claude Code
-
-If `~/.claude` exists but the studio can't find the `claude` command, it says "Can't find Claude Code on this computer." The rooms from the last successful refresh stay on screen until the next successful refresh. When Codex is installed, the studio shows your Codex sessions without that error.
-
-### If it says your computer is blocking access
-
-This can happen on a Mac when `~/.claude` is on an external disk, because macOS decides per program who may read it. The last line of `~/.local/share/pixel-agent-pals/log.txt` names the Python that was blocked. Add that program under System Settings, Privacy & Security, Full Disk Access, then run `pixel-agent-pals start`. Full Disk Access applies to everything that Python runs, so if you'd rather not grant it, keep `~/.claude` on the internal disk.
+Both readers follow the tools' local records. Updates to either tool can affect what Pals can show. The Claude Code reader was built against version 2.1.
 
 ## Work on it
 
-There's nothing to build. Clone the repo and run `python3 pals.py demo --local`, then `python3 tests/test_agents.py` before you open a pull request. [CLAUDE.md](CLAUDE.md) says where everything lives.
+Clone the repo and run `python3 pals.py demo --local` to open the sample studio. Run `python3 tests/test_agents.py` before opening a pull request. [Project files and checks](CLAUDE.md)
 
-The pictures in this README are made from the made-up studio in `demo.py`, never by hand. When you change how the page looks, remake them and commit the ones that changed. You need [uv](https://docs.astral.sh/uv/), ffmpeg and port 7257, so stop the studio first if it uses that port. The first line installs the browser that draws them, once:
+The generator captures invented sessions with the studio renderer. It needs [uv](https://docs.astral.sh/uv/), ffmpeg and a free port 7257. Install Chromium once, then run the generator when the studio’s appearance changes.
 
 ```sh
 uv run --no-project --with playwright playwright install chromium
 uv run --no-project --with playwright python _tools/pictures.py
 ```
 
-The tests also keep this README up to date. They fail when the pictures are older than the files that shape them, when a picture is edited by hand or unused, when the commands table or a number here (the idle time, the lamp hours, the size of the studio, the Python version) no longer matches the code, and when the page starts showing a new kind of information that the README doesn't mention. The message says what to run or write. If you add something people will notice, describe it here in the same pull request.
+A full run refreshes `docs/pictures.json`. To remake the still gallery, including all four recipe PNGs, run `uv run --no-project --with playwright python _tools/pictures.py stills`. The partial run skips animation encoding and leaves `docs/pictures.json` as it is. Use the full run to prepare images for a pull request.
+
+The tests check the picture inputs and hashes, the commands, the documented limits and the fields the page receives. The failure tells you which picture or README section needs updating.
 
 ## License
 
-[MIT](LICENSE). This is an unofficial project. It is not made, endorsed or supported by Anthropic. Claude and Claude Code are trademarks of Anthropic.
+[MIT](LICENSE). Pixel Agent Pals is an independent project. Claude and Claude Code are trademarks of Anthropic.
