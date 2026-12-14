@@ -1,5 +1,6 @@
 """Check the first Codex-only install on a dedicated hosted Ubuntu account."""
 import errno
+import hashlib
 import http.client
 import json
 import math
@@ -330,6 +331,7 @@ def check_interruption():
 
 def exercise(account: Account, archive: bytes) -> None:
     global interrupt_deferred
+    archive_digest = hashlib.sha256(archive).hexdigest()
     interrupt_deferred = True
     owned = False
     first = None
@@ -345,7 +347,7 @@ def exercise(account: Account, archive: bytes) -> None:
                 start_manager(account)
             with stage("fixture"):
                 run_fixture(account, archive)
-            run_mixed(account)
+            run_mixed(account, archive_digest)
         finally:
             interrupt_deferred = True
     except BaseException as error:
@@ -405,7 +407,7 @@ def mixed_timings(output):
     return tuple(timings)
 
 
-def run_mixed(account: Account) -> None:
+def run_mixed(account: Account, archive_digest: str) -> None:
     try:
         cwd = Path(__file__).resolve().parents[1]
         sha = os.environ["EXPECTED_SHA"]
@@ -413,7 +415,8 @@ def run_mixed(account: Account) -> None:
         script = run("git", "show", f"{sha}:_tools/check_mixed_startup.py", cwd=cwd).stdout
         write_fixture(account, "mixed.py", script)
         result = as_fixture(account, PYTHON, "-IB", str(account.home / "check.py"),
-                            "--mixed", str(account.uid), data=sha.encode(), timeout=120, check=False)
+                            "--mixed", str(account.uid), data=f"{sha} {archive_digest}".encode(),
+                            timeout=120, check=False)
         require(result.returncode == 0)
         timings = mixed_timings(result.stdout)
     except BaseException:
@@ -728,7 +731,8 @@ def main():
             else:
                 run(SYSTEMCTL, "--user", "show-environment")
                 script = Path.home() / "mixed.py"
-                runpy.run_path(str(script))["mixed"](sys.modules["__main__"], sys.stdin.read(41))
+                sha, archive_digest = sys.stdin.read(106).split(" ")
+                runpy.run_path(str(script))["mixed"](sys.modules["__main__"], sha, archive_digest)
         check_interruption()
     except BaseException:
         print("fail check", flush=True)

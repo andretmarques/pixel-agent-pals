@@ -165,6 +165,7 @@ def worker(root, mode):
             and agents.codex_folder() == root / "codex" and Path.home() == root / "home")
     read, listdir = Path.read_text, os.listdir
     make_server, refresh = server.make_server, server.refresh
+    expected_port = json.loads((root / "data/settings.json").read_bytes())["port"]
     released = root / "release"
     count = 0
 
@@ -194,6 +195,7 @@ def worker(root, mode):
         return listdir(path)
 
     def bind(host, port):
+        require(host == "127.0.0.1" and port == expected_port)
         listener = make_server(host, port)
         mark(root, "bound", {"pid": os.getpid(), "address": listener.server_address})
         return listener
@@ -503,11 +505,13 @@ def replay(runner, archive, script, combined):
     finally:
         runner.interrupt_deferred = True
         try:
+            # Keep the job's source and definition available if removal could not be proved.
             if job is not None:
                 job.stop(port)
-            require(all(fingerprint(path) == digest for path, digest in inputs.items()))
-            # Keep the job's source and definition available if removal could not be proved.
-            shutil.rmtree(root)
+            try:
+                require(all(fingerprint(path) == digest for path, digest in inputs.items()))
+            finally:
+                shutil.rmtree(root)
         finally:
             runner.interrupt_deferred = False
     runner.check_interruption()
@@ -526,10 +530,11 @@ def cases(runner, archive, script, sha):
         print(f"pass {label} {elapsed:.3f}s", flush=True)
 
 
-def mixed(runner, sha):
+def mixed(runner, sha, archive_digest):
     require(sys.platform == "linux" and os.getuid() == os.geteuid() != 0)
-    cases(runner, (Path.home() / "source.tar.gz").read_bytes(),
-          Path(__file__).read_bytes(), sha)
+    archive = (Path.home() / "source.tar.gz").read_bytes()
+    require(hashlib.sha256(archive).hexdigest() == archive_digest)
+    cases(runner, archive, Path(__file__).read_bytes(), sha)
 
 
 def launchd(sha):
@@ -545,7 +550,6 @@ def launchd(sha):
     signal.signal(signal.SIGALRM, runner.request_timeout)
     require(runner.run("git", "rev-parse", "HEAD", cwd=cwd).stdout == sha.encode() + b"\n"
             and not runner.run("git", "status", "--porcelain", "--untracked-files=no", cwd=cwd).stdout)
-    runner.run("/bin/launchctl", "print", f"gui/{os.getuid()}")
     archive = runner.run("git", "archive", "--format=tar.gz", f"--prefix={runner.PREFIX}", sha, cwd=cwd).stdout
     script = runner.run("git", "show", f"{sha}:_tools/check_mixed_startup.py", cwd=cwd).stdout
     print(f"HEAD {sha}", flush=True)
