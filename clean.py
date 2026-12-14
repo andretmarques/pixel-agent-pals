@@ -143,6 +143,7 @@ def _headline(said):
 
 LONG = 16  # longest name cut to one word: 15 letters and "…" fit one line of a 155 px desk name
 SHORT = 24  # longest condensed name: two lines of a 155 px desk name at 1.0625rem bold (390x844, and 12 agents at 1180x820)
+# Skip "would you like (me) to" as polite filler. Require [,!.]+ immediately after greeting "there" and whitespace or end after that to keep "there is" and "there.py". Strip any dangling zero-width joiner before the ellipsis.
 FILLER = re.compile(r"(?i)(?:(?:please|pls|kindly|(?:hi|hey|hello)(?: claude| there(?=[,!.]+(?:\s|$)))?|would you like (?:me )?to|(?:can|could|would|will) (?:you|we)|i(?:['’]d| would) like (?:you )?to"
                     r"|i (?:want|need) (?:you )?to|we need to|let['’]?s|help me|go ahead and)(?=[\s,!.:;]|$)[\s,!.:;]*)+")
 SMALL = set("a an the and or but nor for to of in on at by with from into about as so than that which who where when while if is are was be "
