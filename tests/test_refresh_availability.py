@@ -637,14 +637,19 @@ def test_combined_budget():
         discover, metadata = agents._discovery_reads.observe, places._reads.observe
         held = {"seat": Gate(), "usage": Gate()}
         observations, exhausted, waits = [], [], []
+        missed_gates = []
         elapsed = 0.0
 
         def tracked(tag, original, key, read, seconds):
             caller = threading.current_thread()
+            gate = held.get(tag)
 
             class Completion(threading.Event):
                 def wait(self, timeout=None):
                     if threading.current_thread() is caller:
+                        # Give the fixture worker time to start before spending the real completion wait.
+                        if gate is not None and not gate.entered.wait(1):
+                            missed_gates.append(tag)
                         waits.append((tag, timeout))
                     return super().wait(timeout)
 
@@ -662,14 +667,14 @@ def test_combined_budget():
         def observe(key, read, seconds):
             nonlocal elapsed
             fn, args = key
+            scope = places._scope.get()
+            if scope is not None and scope.end is not None and elapsed >= scope.end:
+                exhausted.append((fn.__name__, args, seconds, elapsed, scope.end))
             config = Path(args[0]) / ".git/config" if fn is places._repository else None
             if config not in configs:
                 return metadata(key, read, seconds)
             group = "seat" if configs.index(config) < 6 else "usage"
-            scope = places._scope.get()
             observations.append((group, scope, scope.seconds, seconds))
-            if elapsed >= scope.end:
-                exhausted.append((group, elapsed, scope.end))
             elapsed += seconds
             if sum(tag == group for tag, *_ in observations) != (5 if group == "seat" else 2):
                 raise agents.Pending
@@ -693,6 +698,10 @@ def test_combined_budget():
             with refreshing() as deadline:
                 try:
                     state = first_state(get, deadline)
+                    assert not missed_gates, f"gate-entry watchdog expired: {missed_gates}"
+                    for group, gate in held.items():
+                        assert gate.entered.is_set(), f"{group} gate was not reached before first keyed state"
+                        assert not gate.release.is_set() and not gate.returned.is_set(), group
                     discovery.assert_called_once_with("claude", mock.ANY, 1)
                     actual_waits = [(tag, round(seconds, 12) if seconds is not None else None)
                                     for tag, seconds in waits]
@@ -708,21 +717,20 @@ def test_combined_budget():
                             and {budget for _, budget in usage_scopes} == {.5}), (
                         f"metadata scopes: seat={seat_scopes}, usage={usage_scopes}")
                     grants = [(tag, round(seconds, 12)) for tag, _, _, seconds in observations]
-                    assert grants == [("seat", .4)] * 5 + [("usage", .4), ("usage", .1)] and not exhausted, (
-                        f"grant trace: {grants}, exhausted dispatches: {exhausted}")
+                    assert grants == [("seat", .4)] * 5 + [("usage", .4), ("usage", .1)], f"grant trace: {grants}"
                     assert actual_waits[1:] == [("seat", .4), ("usage", .1)], f"metadata waits: {actual_waits}"
-                    for group, gate in held.items():
-                        assert gate.entered.wait(max(0, deadline - time.monotonic())), f"{group} gate was not reached"
-                        assert not gate.release.is_set() and not gate.returned.is_set(), group
                     assert set(rooms(state)) == {"desk"} | {f"extra-{i}" for i in range(47)} | {f"claude-{i}" for i in range(6)}
                     assert state["tokens"]["total"] == 300
                     assert sum(len(room["agents"]) for room in state["rooms"]) == 54
                     message = keyed(get, "agent/desk.json", deadline)["message"]
                     assert message == "Desk report complete", f"desk reply: {message!r}"
+                    neighbor = keyed(get, "agent/extra-0.json", deadline)["message"]
+                    assert neighbor == "Ready", f"extra-0 reply: {neighbor!r}"
                     for group, gate in held.items():
                         assert gate.entered.is_set() and not gate.release.is_set() and not gate.returned.is_set(), group
                         assert len(gate.threads) == 1 and gate.threads[0].is_alive(), group
                     assert time.monotonic() <= deadline
+                    assert not exhausted, f"exhausted dispatches: {exhausted}"
                 finally:
                     for gate in held.values():
                         gate.release.set()
