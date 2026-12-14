@@ -179,11 +179,11 @@ def provision(account: Account) -> None:
     require(records(account) == (None, None) and not any(
         present(path) for path in (account.home, account.linger, account.runtime)
     ) and manager_state(account) == b"inactive\n")
-    argv = ("/usr/bin/timeout", "--foreground", "--kill-after=1s", "7s",
+    argv = ("/usr/bin/timeout", "--foreground", "--kill-after=1s", "30s",
             "/usr/sbin/useradd", "--uid", str(account.uid), "--home-dir", str(account.home),
             "--create-home", "--gid", "users", "--password", "!", "--", account.name)
     try:
-        result = admin(*argv, check=False)
+        result = admin(*argv, timeout=35, check=False)
     except subprocess.TimeoutExpired:
         print("fail creator-unconfirmed", flush=True)
         raise
@@ -192,6 +192,8 @@ def provision(account: Account) -> None:
         print("fail creator-unconfirmed", flush=True)
         raise subprocess.CalledProcessError(result.returncode, result.args)
     require(result.returncode not in (4, 9))
+    if result.returncode == 124:
+        print("fail creator-timeout", flush=True)
     if result.returncode != 0:
         raise CreationFailed
 
