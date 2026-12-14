@@ -128,7 +128,8 @@ class RecipeGallery:
         recipe = next(room for room in state["rooms"] if room["project"] == "recipe-box")
         by_id = {row["id"]: row for row in recipe["agents"]}
         codex, claude = by_id["demo-10"], by_id["demo-5"]
-        codex.update(progress=None, context=None, link=None, trouble=False, pulls=[])
+        context = 0.25 if self.scene in ("mixed", "codex") else None
+        codex.update(progress=None, context=context, link=None, trouble=False, pulls=[])
         if self.scene == "mixed":
             rows = [(codex, codex), (claude, claude)]
         elif self.scene == "approval":
@@ -191,6 +192,8 @@ def recipe_panel(browser, scene, agent_id, model, helper_model, name):
     assert helpers.locator("li div").all_text_contents() == ["Pip"]
     assert helpers.locator("li .line").inner_text().startswith(helper_model)
     assert panel.locator(".facts").get_by_text(model, exact=True).is_visible()
+    if scene == "codex":
+        assert panel.get_by_text("Context 25% full", exact=True).is_visible()
     panel.get_by_role("heading", name="Last message", exact=True).wait_for()
     assert panel.locator(".said").inner_text() == RECIPE_REPLY
     panel.evaluate("""async node => {

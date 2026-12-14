@@ -44,7 +44,7 @@ Both tools show desks, a Today timeline, the last message and helpers when their
 | --- | --- | --- |
 | Sessions | `claude agents --json` and local transcripts | Recent session logs and the local session index |
 | Front desk | Questions and permission prompts reported as waiting | Supported command approval requests |
-| Panel details | Recent steps, context usage and pull request links when available | Latest usable assistant update or completed reply |
+| Panel details | Recent steps, context usage and pull request links when available | Latest usable assistant update or completed reply, plus context usage when reported |
 | Work and plan usage | Work timeline, tokens and optional plan limits | Work timeline |
 | Project coordinator and links | Local project threads. **Open in Claude** when Remote Control supplies a link | — |
 
@@ -75,9 +75,9 @@ Tap a desk to read its last message when one is available. Look under **Helpers*
 
 *Claude Code shows Sonnet’s reply and its Haiku helper, Pip.*
 
-![The Review recipe import panel shows Astra, its Luna helper Pip and the reply The importer read all 12 recipe cards.](docs/details.png)
+![The recipe import panel shows Astra at 25% context, its Luna helper Pip and the reply The importer read all 12 recipe cards.](docs/details.png)
 
-*Codex shows the same recipe check with Astra and its Luna helper, Pip.*
+*Astra has used 25% of its context window while checking recipes with Pip, its Luna helper.*
 
 Native Codex helpers follow their recorded parent, including through another helper, while their logs are at most 120 seconds old. An active helper keeps an idle parent at its desk. A launcher can [report a helper from the other tool](#show-a-helper-from-the-other-tool).
 
@@ -154,7 +154,7 @@ On a spare screen, the lamps come on at 19:00 and the rooms dim further at 21:00
 | Green flag | The agent finished its turn with a result. |
 | Typing hands and bright laptop | The seated agent is working. |
 | Smoke or a red laptop flash | The last test or build Pals recognized for this Claude Code agent failed. A passing check clears it. |
-| Mug | The remaining context window for a Claude Code agent. It drains as the window fills and turns red near the limit. |
+| Mug | The space left in the agent’s context window, when the session reports usage. It drains as the window fills and turns red near the limit. Open the desk panel to see the percentage used. |
 | Trophy or two cups | The Claude Code agent opened one pull request or more than one. Open the panel for the links. |
 | Sleeping Zs | The seated agent is idle. |
 | Gone home sign | The number of idle agents away from their desks. Tap it for the list. |
