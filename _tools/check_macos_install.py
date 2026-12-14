@@ -39,33 +39,44 @@ def sha_value(value):
 def event():
     env = os.environ
     try:
-        payload = json.loads(Path(env["GITHUB_EVENT_PATH"]).read_bytes())
-        sha = sha_value(env["EXPECTED_SHA"])
-        require(sha == env["GITHUB_SHA"] == git("rev-parse", "HEAD").decode().strip())
-        require(not git("status", "--porcelain", "--untracked-files=all"))
-        repo, ref = env["GITHUB_REPOSITORY"], env["GITHUB_REF"]
-        actor, initiator = env["GITHUB_ACTOR"], env["GITHUB_TRIGGERING_ACTOR"]
-        run_id, attempt = env["GITHUB_RUN_ID"], env["GITHUB_RUN_ATTEMPT"]
-        require(repo == payload["repository"]["full_name"] == REPO)
-        require(actor.strip() and actor == payload["sender"]["login"] and initiator.strip())
-        require(all(re.fullmatch(r"[1-9][0-9]*", value) for value in (run_id, attempt)))
-        kind = env["GITHUB_EVENT_NAME"]
-        evidence = dict(event=kind, repository=repo, ref=ref, sha=sha,
-                        actor=actor, triggering_actor=initiator, run_id=int(run_id), attempt=int(attempt))
-        if kind == "pull_request":
-            pr, number = payload["pull_request"], payload["number"]
-            base, head = pr["base"], pr["head"]
-            require(type(number) is int and number > 0 and type(pr["number"]) is int and pr["number"] == number)
-            require(ref == f"refs/pull/{number}/merge")
-            require(base["repo"]["full_name"] == REPO and base["ref"] == env["GITHUB_BASE_REF"] == "main")
-            require(head["repo"]["full_name"] and head["repo"]["full_name"] == env["EXPECTED_HEAD_REPO"])
-            require(head["ref"] and head["ref"] == env["GITHUB_HEAD_REF"])
-            base_sha, head_sha = sha_value(base["sha"]), sha_value(head["sha"])
-            require(git("rev-list", "--parents", "-n", "1", "HEAD").decode().split() == [sha, base_sha, head_sha])
-            evidence.update(number=number, base=base_sha, head=head_sha, head_repository=head["repo"]["full_name"])
-        else:
-            require(kind == "push" and ref == payload["ref"] == "refs/heads/main")
-            require(payload["deleted"] is False and payload["after"] == sha)
+        with r.stage("event payload"):
+            payload = json.loads(Path(env["GITHUB_EVENT_PATH"]).read_bytes())
+            sha = sha_value(env["EXPECTED_SHA"])
+            require(sha == env["GITHUB_SHA"])
+            repo, ref = env["GITHUB_REPOSITORY"], env["GITHUB_REF"]
+            actor, initiator = env["GITHUB_ACTOR"], env["GITHUB_TRIGGERING_ACTOR"]
+            run_id, attempt = env["GITHUB_RUN_ID"], env["GITHUB_RUN_ATTEMPT"]
+            require(repo == payload["repository"]["full_name"] == REPO)
+            require(actor.strip() and actor == payload["sender"]["login"] and initiator.strip())
+            require(all(re.fullmatch(r"[1-9][0-9]*", value) for value in (run_id, attempt)))
+            kind = env["GITHUB_EVENT_NAME"]
+            evidence = dict(event=kind, repository=repo, ref=ref, sha=sha,
+                            actor=actor, triggering_actor=initiator, run_id=int(run_id), attempt=int(attempt))
+            if kind == "pull_request":
+                pr, number = payload["pull_request"], payload["number"]
+                base, head = pr["base"], pr["head"]
+                require(type(number) is int and number > 0 and type(pr["number"]) is int and pr["number"] == number)
+                require(ref == f"refs/pull/{number}/merge")
+                require(base["repo"]["full_name"] == REPO and base["ref"] == env["GITHUB_BASE_REF"] == "main")
+                require(head["repo"]["full_name"] and head["repo"]["full_name"] == env["EXPECTED_HEAD_REPO"])
+                require(head["ref"] and head["ref"] == env["GITHUB_HEAD_REF"])
+                base_sha, head_sha = sha_value(base["sha"]), sha_value(head["sha"])
+                evidence.update(number=number, base=base_sha, head=head_sha, head_repository=head["repo"]["full_name"])
+            else:
+                require(kind == "push" and ref == payload["ref"] == "refs/heads/main")
+                require(payload["deleted"] is False and payload["after"] == sha)
+        global event_git_active
+        event_git_active = True
+        try:
+            require(sha == env["GITHUB_SHA"] == git("rev-parse", "HEAD").decode().strip())
+            require(not git("status", "--porcelain", "--untracked-files=all"))
+            if kind == "pull_request":
+                require(git("rev-list", "--parents", "-n", "1", "HEAD").decode().split() == [sha, base_sha, head_sha])
+        except BaseException:
+            print("fail event git", flush=True)
+            raise
+        finally:
+            event_git_active = False
     except (KeyError, TypeError, ValueError):
         raise RuntimeError from None
     print("event " + json.dumps(evidence), flush=True)
@@ -323,25 +334,31 @@ def discovery(output, expected):
 
 
 active_command = None
+event_git_active = False
 
 
 def group_absent(pid, deadline):
-    own_group = os.getpgrp()
-    while True:
-        snapshot = subprocess.run(
-            ("/bin/ps", "-A", "-o", "pgid="), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE, env=SYSTEM, cwd="/", timeout=r.remaining(deadline, 5))
-        require(snapshot.returncode == 0 and not snapshot.stderr)
-        groups = set()
-        for row in snapshot.stdout.removesuffix(b"\n").split(b"\n"):
-            value = row.strip(b" \t")
-            require(value.isdigit())
-            groups.add(int(value))
-        require(own_group in groups)
-        if pid not in groups:
-            r.remaining(deadline, 5)
-            return
-        r.pause(deadline)
+    try:
+        own_group = os.getpgrp()
+        while True:
+            snapshot = subprocess.run(
+                ("/bin/ps", "-A", "-o", "pgid="), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE, env=SYSTEM, cwd="/", timeout=r.remaining(deadline, 5))
+            require(snapshot.returncode == 0 and not snapshot.stderr)
+            groups = set()
+            for row in snapshot.stdout.removesuffix(b"\n").split(b"\n"):
+                value = row.strip(b" \t")
+                require(value.isdigit())
+                groups.add(int(value))
+            require(own_group in groups)
+            if pid not in groups:
+                r.remaining(deadline, 5)
+                return
+            r.pause(deadline)
+    except BaseException:
+        if event_git_active:
+            print("fail process group observation", flush=True)
+        raise
 
 
 def stop_command(child):

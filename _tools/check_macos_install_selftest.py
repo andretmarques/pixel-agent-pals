@@ -920,7 +920,7 @@ class Checks(unittest.TestCase):
         push_env = dict(env, GITHUB_EVENT_NAME="push", GITHUB_REF="refs/heads/main")
         parents = f"{sha} {base} {head}"
 
-        def check(payload, variables, ancestry=parents, dirty=b"", accepted=False):
+        def check(payload, variables, ancestry=parents, dirty=b"", accepted=False, failure="event payload"):
             path.write_text(json.dumps(payload))
             answers = {("rev-parse", "HEAD"): sha.encode(), ("status", "--porcelain", "--untracked-files=all"): dirty,
                        ("rev-list", "--parents", "-n", "1", "HEAD"): ancestry.encode()}
@@ -934,29 +934,46 @@ class Checks(unittest.TestCase):
                 else:
                     with self.assertRaises(RuntimeError):
                         runtime.event()
-                    output.assert_not_called()
+                    calls = [entry.args[0] for entry in output.call_args_list]
+                    if failure == "event git":
+                        self.assertEqual(len(calls), 2)
+                        self.assertRegex(calls[0], r"^pass event payload [0-9]+\.[0-9]{3}s$")
+                        self.assertEqual(calls[1], "fail event git")
+                    else:
+                        self.assertEqual(calls, ["fail event payload"])
                     with patch.object(runtime, "preflight", return_value=self.root), patch.object(runtime, "Run") as install:
                         self.assertEqual(runtime.native(), 1)
                         install.assert_not_called()
 
         check(pr, pr_env, accepted=True)
         check(push, push_env, accepted=True)
-        for payload, variables, ancestry, dirty in (
-            ({}, pr_env, parents, b""),
-            (dict(pr, repository={"full_name": "other/repo"}), pr_env, parents, b""),
-            (dict(pr, number=257), pr_env, parents, b""),
-            (pr, dict(pr_env, GITHUB_REF="refs/pull/257/merge"), parents, b""),
-            (pr, dict(pr_env, EXPECTED_HEAD_REPO="other/repo"), parents, b""),
-            (pr, pr_env, parents, b"?? untracked"),
-            (dict(push, after=head), push_env, parents, b""),
-            (pr, pr_env, f"{sha} {base}", b""),
-            (pr, pr_env, f"{sha} {head} {base}", b""),
-            (pr, pr_env, f"{sha} {'d' * 40} {head}", b""),
-            (pr, dict(pr_env, EXPECTED_SHA=head), parents, b""),
-            (pr, dict(pr_env, GITHUB_ACTOR=""), parents, b""),
+        for payload, variables, ancestry, dirty, failure in (
+            ({}, pr_env, parents, b"", "event payload"),
+            (dict(pr, repository={"full_name": "other/repo"}), pr_env, parents, b"", "event payload"),
+            (dict(pr, number=257), pr_env, parents, b"", "event payload"),
+            (pr, dict(pr_env, GITHUB_REF="refs/pull/257/merge"), parents, b"", "event payload"),
+            (pr, dict(pr_env, EXPECTED_HEAD_REPO="other/repo"), parents, b"", "event payload"),
+            (pr, pr_env, parents, b"?? untracked", "event git"),
+            (dict(push, after=head), push_env, parents, b"", "event payload"),
+            (pr, pr_env, f"{sha} {base}", b"", "event git"),
+            (pr, pr_env, f"{sha} {head} {base}", b"", "event git"),
+            (pr, pr_env, f"{sha} {'d' * 40} {head}", b"", "event git"),
+            (pr, dict(pr_env, EXPECTED_SHA=head), parents, b"", "event payload"),
+            (pr, dict(pr_env, GITHUB_ACTOR=""), parents, b"", "event payload"),
         ):
             with self.subTest(payload=payload, variables=variables, ancestry=ancestry, dirty=dirty):
-                check(payload, variables, ancestry, dirty)
+                check(payload, variables, ancestry, dirty, failure=failure)
+
+    def test_group_observation_failure_label(self):
+        runtime = self.runtime
+        failed = subprocess.CompletedProcess(("/bin/ps",), 1, b"private output", b"private error")
+        with patch.object(runtime, "event_git_active", True), patch("os.getpgrp", return_value=123), \
+             patch("subprocess.run", return_value=failed), \
+             redirect_stdout(StringIO()) as output, redirect_stderr(StringIO()) as error, \
+             self.assertRaises(RuntimeError):
+            runtime.group_absent(456, runtime.time.monotonic() + 1)
+        self.assertEqual(output.getvalue(), "fail process group observation\n")
+        self.assertEqual(error.getvalue(), "")
 
 
 def run(runtime):
