@@ -14,6 +14,7 @@ STATIC = {"studio.css": "text/css; charset=utf-8", "studio.js": "text/javascript
 POLL_SECONDS = 10
 NOT_FOUND = "Can't find Claude Code on this computer."
 BLOCKED = "Your computer is blocking access to Claude Code's files. The README says how to allow it."
+SLOW_PROJECTS = "Claude Code’s projects folder is slow to open. Showing the last available Claude Code desks."
 UNREADABLE = "Can't read the agents right now. This may be out of date."
 shared = {"state": {"now": None, "rooms": [], "home": [], "today": None, "tokens": None, "plan": None}, "previous": None}
 _state_lock = threading.Lock()
@@ -59,24 +60,29 @@ def refresh():
         real = source is agents
         if real:
             current, lookup = agents.build_snapshot()
+            observed = getattr(lookup[0], "observed", current)
             try:
-                agents.record(agents.HISTORY, shared["previous"], current, current["now"], shared.get("previous_folders", {}))
+                agents.record(agents.HISTORY, shared["previous"], observed, current["now"], shared.get("previous_folders", {}))
             except OSError as e:  # a full disk costs the recap a line, not the whole page
                 print(f"history: {e}", file=sys.stderr)
             folders = {}
-            for room in current["rooms"]:
+            for room in observed["rooms"]:
                 name = room["project"]
                 if name in agents._labels:
                     folders[name] = agents._labels[name]
             # Advance both before recap so a failed recap cannot repeat a stretch or lose its folder.
-            shared["previous"], shared["previous_folders"] = current, folders
+            shared["previous"], shared["previous_folders"] = observed, folders
             # After record, so the total does not dip for one refresh when an agent stops.
-            current["today"] = agents.recap(agents.HISTORY, current["now"], current["rooms"])
+            current["today"] = agents.recap(agents.HISTORY, current["now"], observed["rooms"])
             if current.get("tokens") is None:
                 try:
                     current["tokens"] = agents.tokens(current["now"], here=True)
                 except OSError as e:  # a transcript that can't be read costs the count, not the whole page
                     print(f"tokens: {e}", file=sys.stderr)
+            if current.get("claudePending") and getattr(lookup[0], "seats", ()):
+                current["error"] = BLOCKED if observed["status"] == "blocked" else SLOW_PROJECTS
+                if current["error"] == BLOCKED and shared["state"].get("error") != BLOCKED:
+                    print(f"PermissionError: Claude projects are blocked (running {sys.executable})", file=sys.stderr, flush=True)
         else:
             current = source.snapshot()
             shared["previous"], shared["previous_folders"] = current, {}

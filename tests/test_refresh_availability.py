@@ -640,7 +640,7 @@ with t.studio() as (root, home, run, get):
 
 def test_partial_join():
     h = test_helpers
-    with studio() as (root, home, run, get), mock.patch.object(time, "time", return_value=h.NOW):
+    with studio() as (root, home, run, get), mock.patch.object(time, "time", return_value=h.NOW) as clock:
         fixture = h.Mixed(root, home)
         # Mixed reuses the temporary root and resets its listing state.
         run.return_value.stdout = json.dumps(fixture.rows)
@@ -670,16 +670,21 @@ def test_partial_join():
             board.refresh()
             assert cp not in rooms(board.shared["state"])
             assert not agents._lookup[0]  # the only Claude session is attached to a Codex parent
-            last = copy.deepcopy(board.shared["state"])
             record.reset_mock()
+            clock.return_value = h.NOW + 1
             gate = Gate()
-            with gates(directory=gate), refreshing(gate):
-                cutoff = time.monotonic() + 3
-                while "error" not in board.shared["state"] and time.monotonic() < cutoff:
+            with gates(directory=gate), refreshing(gate) as deadline:
+                while time.monotonic() < deadline:
+                    current = keyed(get, "state.json", deadline)
+                    if current["now"] == h.NOW + 1:
+                        break
                     time.sleep(.01)
-                assert board.shared["state"] == {**last, "error": board.UNREADABLE}
+                assert current["now"] == h.NOW + 1
+                assert current["claudePending"] is True
                 assert {a["id"] for a in agents.detail(xp)["subagents"]} == {"native-codex", cc}
-                record.assert_not_called()
+                assert get(f"agent/{cc}.json", deadline)[0] == 404
+                record.assert_called_once()
+                assert set(rooms(record.call_args.args[2])) == {xp, xc, "control"}
             run.return_value.stdout = json.dumps(fixture.rows)
             board.refresh()
             assert rooms(board.shared["state"]) == rooms(state)

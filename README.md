@@ -93,6 +93,8 @@ A session keeps the name you gave it, falling back to the tool’s session title
 
 If Claude Code’s projects folder is slow to open at login, you can still open Codex desks and read their replies. A desk can appear in No project until the studio can read its project name.
 
+If Claude Code’s projects folder becomes slow or inaccessible after both tools have loaded, the studio shows a warning and keeps updating Codex desks. Claude Code desks stay visible, and their panels keep the last sampled reply and steps. Cross-tool helpers can still detach if a report expires, another launch conflicts or a session becomes ineligible. When discovery works again, Claude Code desks refresh and panels resume reading live replies.
+
 ![Six project rooms with twelve agent desks, with two pals waiting at the front desk](docs/crowd.png)
 
 *The demo shows six projects with twelve agents on an iPad-sized screen.*
@@ -112,6 +114,8 @@ Tap **Today** to see how long your agents worked today and on which projects. Th
 ![The Today panel shows Claude Code plan limits and tokens above project totals and the timeline for each agent](docs/today.png)
 
 *Use the timeline to see where time went earlier in the day.*
+
+During a Claude Code discovery outage, Today stops counting Claude Code work at the last successful observation. It resumes counting when a fresh sample sees the desk working again. Readable Codex desks continue to count.
 
 An agent that has been idle for 30 minutes goes home when its helpers have finished. It returns when it starts working again. An agent stays at its desk while a helper or background command runs. Tap **Gone home** to see who left and how long each agent has been idle.
 
