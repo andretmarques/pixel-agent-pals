@@ -772,7 +772,7 @@ def build_snapshot():
         accepted.seats.append(_ClaudeSeat(agent.copy(), a, where, sign if sign and now - sign > HOME_SECONDS else None,
                                           log is not None, [step[:600] for step in steps], message, _background(agent, now, seen)))
     accepted.leads = getattr(previous, "leads", {}) if interrupted else {
-        seat.row["lead"]: lead_names.get(seat.row["lead"]) or "In the cloud" for seat in accepted.seats if seat.row["lead"]}
+        seat.row["lead"]: lead_names.get(seat.row["lead"]) for seat in accepted.seats if seat.row["lead"]}
     seats, claude_roots, shown = [], {}, set()
     for seat in accepted.seats:
         a = {**seat.row, "subagents": seat.row["subagents"].copy()}
@@ -847,11 +847,7 @@ def build_snapshot():
             changed = modified(log)
             if now - changed > KEEP_SECONDS and (not changed or (f.offset < READ and (not f.offset or log not in retry))):
                 _followed.pop(log, None)
-    with_leads(rooms)
-    if interrupted:
-        for a in itertools.chain.from_iterable(rooms.values()):
-            if a["team"]:
-                a["model"] = accepted.leads[a["id"]]
+    with_leads(rooms, accepted.leads)
     state = {"now": now, "today": None, "tokens": None if here else tokens(now, here=False), "plan": plan(now) if here else None,
              "home": sorted(home, key=lambda a: a["name"].lower()),
              "rooms": [{"project": name, "agents": people} for name, people in sorted(rooms.items(), key=lambda r: r[0].lower())]}

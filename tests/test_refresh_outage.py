@@ -259,6 +259,53 @@ def test_report_continuity():
                 assert_link(get, parent, child, True)
 
 
+def test_warm_coordinator_label():
+    h, t = f.test_helpers, f.test_agents
+    parent, child = h.sid(h.CP), h.sid(h.CC)
+    with f.studio() as (root, home, run, get), mock.patch.object(time, "time", return_value=h.NOW) as clock:
+        fixture = h.Mixed(root, home)
+        run.return_value.stdout = json.dumps(fixture.rows)
+        fixture.save((h.XP, h.CC))
+        t.transcript(root, "recipes", parent, [
+            t.spawned("session_Parent"), t.named("Earlier label", "chan_Parent"), t.text("Earlier reply")])
+        t.transcript(root, "recipes", child, [
+            t.spawned("session_Child"), t.named("Hidden label", "chan_Child"), t.text("Child reply")])
+        f.board.refresh()
+        assert_link(get, h.XP, h.CC, True)
+
+        read = agents.codex.read
+        replies = []
+
+        def read_codex(*args, **kwargs):
+            t.transcript(root, "alternate", parent, [
+                t.spawned("session_Parent"), t.named("Renamed during poll", "chan_Parent"), t.text("Newer reply")])
+            newer = agents.PROJECTS / "alternate" / f"{parent}.jsonl"
+            mtime = (agents.PROJECTS / "recipes" / f"{parent}.jsonl").stat().st_mtime + 1
+            os.utime(newer, (mtime, mtime))
+            replies.append(panel(get, parent)["message"])
+            return read(*args, **kwargs)
+
+        clock.return_value += 1
+        with mock.patch.object(agents.codex, "read", side_effect=read_codex):
+            f.board.refresh()
+        assert replies == ["Newer reply"]
+        healthy = f.keyed(get, "state.json", time.monotonic() + 5)
+        assert healthy["now"] == h.NOW + 1 and "error" not in healthy
+        assert "chan_Child" not in h.desks(healthy)
+        published = h.desks(healthy)["chan_Parent"]["model"]
+
+        clock.return_value = h.NOW + 121
+        with denied():
+            f.board.refresh()
+        outage = f.keyed(get, "state.json", time.monotonic() + 5)
+        assert outage["now"] == h.NOW + 121 and outage["claudePending"] is True
+        retained = h.desks(outage)["chan_Parent"]["model"]
+        assert retained == published, f"outage rolled back a published coordinator label: {published!r} to {retained!r}"
+        assert published == "Earlier label"
+        assert_link(get, h.XP, h.CC, False)
+        assert h.desks(outage)["chan_Child"]["model"] == "Hidden label"
+
+
 def test_warm_links():
     h = f.test_helpers
     for change in ("expiry", "conflict", "malformed", "missing", "idle", "duplicate", "overlap"):

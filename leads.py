@@ -87,12 +87,14 @@ def replaced(logs):
     return {old for old, (_, last) in spans.items() for new, (first, _) in spans.items() if lead_names[old] == lead_names[new] and last < first}
 
 
-def with_leads(rooms):
+def with_leads(rooms, labels=None):
     """Adds each coordinator to the room with the most of its threads. Ties go to the first room by name, ignoring case.
     The function groups the coordinator with its threads already in that room. Threads in other rooms stay there.
     The coordinator stands in the strip at the right end of the first row. Its name tag shows the cleaned project name
     or "In the cloud" if the name is missing or empty. Threads keep their desks.
-    `rooms` maps a project to its agents, each with a `lead`. The function changes `rooms` in place."""
+    `rooms` maps a project to its agents, each with a `lead`. The function changes `rooms` in place.
+    Use the supplied label sample, or the live names when no sample was supplied."""
+    labels = lead_names if labels is None else labels
     teams = {}
     for where, people in sorted(rooms.items(), key=lambda r: r[0].lower()):
         for a in people:
@@ -102,7 +104,7 @@ def with_leads(rooms):
         where = max(by_room, key=lambda r: len(by_room[r]))  # the first by name of those with the most
         team = sorted((a for people in by_room.values() for a in people), key=lambda a: a["name"].lower())
         busy = [a for a in team if a["state"] != "Idle"]  # it waits while any of its threads works or asks
-        rooms.setdefault(where, []).append({"id": lead, "name": LEAD, "family": "unknown", "model": lead_names.get(lead) or "In the cloud", "effort": None,
+        rooms.setdefault(where, []).append({"id": lead, "name": LEAD, "family": "unknown", "model": labels.get(lead) or "In the cloud", "effort": None,
                              "state": "Waiting" if busy else "Idle", "activity": f"Waiting on {plural(len(busy), 'thread')}" if busy else "",
                              "done": False, "context": None, "trouble": False, "pulls": [],
                              "progress": None, "since": None, "link": f"https://claude.ai/code/project/{lead}" if lead.startswith("chan_") else f"https://claude.ai/code/{lead}", "subagents": [],
