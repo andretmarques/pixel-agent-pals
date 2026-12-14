@@ -418,12 +418,12 @@ def _parse(path, size):
 _cache = {}
 
 
-def _read(path, size, mtime):
-    key = (size, mtime, agents.CAP)
+def _read(path, st):
+    key = (st.st_size, st.st_mtime_ns, agents.CAP)
     hit = _cache.get(path)
     if hit is None or hit[0] != key:
         try:
-            facts = _parse(path, size)
+            facts = _parse(path, st.st_size)
         except (ValueError, TypeError, AttributeError, KeyError):
             facts = None
         hit = _cache[path] = key, facts
@@ -465,14 +465,14 @@ def _collect(now, mode):
         except OSError:
             continue  # removed after the listing
         if stat.S_ISREG(st.st_mode) and now - st.st_mtime <= agents.KEEP_SECONDS and os.path.realpath(p).startswith(inside):  # a link out of sessions/ is not followed
-            logs.append((st.st_mtime, st.st_size, p))
-    for gone in set(_cache) - {p for _, _, p in logs}:
+            logs.append((p, st))
+    for gone in set(_cache) - {p for p, _ in logs}:
         _cache.pop(gone, None)
     names = _names(home) if logs else {}
     roots, children, seen = {}, {}, set()
-    for mtime, size, p in sorted(logs, key=lambda x: (-x[0], str(x[2]))):
+    for p, st in sorted(logs, key=lambda x: (-x[1].st_mtime_ns, str(x[0]))):
         try:
-            facts = _read(p, size, mtime)
+            facts = _read(p, st)
         except OSError:
             continue  # one unreadable log never empties the list
         if facts is None:
@@ -482,7 +482,7 @@ def _collect(now, mode):
             continue
         seen.add(sid)
         if isinstance(facts, RootFacts):
-            agent = _root_agent(facts, size, mtime, now, names)
+            agent = _root_agent(facts, st.st_size, st.st_mtime, now, names)
             cwd = facts.ctx.get("cwd", facts.cwd)
             cwd = cwd if isinstance(cwd, str) else None
             if mode == "full":
@@ -497,7 +497,7 @@ def _collect(now, mode):
             model = facts.ctx.get("model")
             helper = {"id": sid, "name": facts.nickname or "Subagent", "family": family(model), "model": model_name(model),
                       "effort": facts.ctx.get("effort"), "state": "Working"}
-            children[sid] = (facts.parent, mtime, helper)
+            children[sid] = (facts.parent, st.st_mtime, helper)
     if children:
         _attach(roots, children, now)
     return roots
