@@ -79,7 +79,7 @@ def refresh():
             shared["previous"], shared["previous_folders"] = observed, folders
             # After record, so the total does not dip for one refresh when an agent stops.
             current["today"] = agents.recap(agents.HISTORY, current["now"], observed["rooms"])
-            if observed["status"] == "fresh":
+            if observed.get("status") == "fresh":
                 current["tokens"] = None
                 try:
                     current["tokens"] = agents.tokens(current["now"], here=True)

@@ -452,6 +452,7 @@ def test_token_count_scheduling_uses_private_fresh_status():
     accepted = type("Accepted", (), {"observed": observed, "seats": []})()
     incoming = {"now": 17, "rooms": [], "home": [], "today": None, "tokens": {"total": 8}, "plan": None}
     with mock.patch.object(board, "shared", {"state": {"now": None}, "previous": None}), \
+            mock.patch.object(agents, "_lookup", None), \
             mock.patch.object(agents, "build_snapshot", return_value=(incoming, (accepted, {}))), \
             mock.patch.object(agents, "record"), \
             mock.patch.object(agents, "recap", side_effect=lambda *a: events.append("recap") or 1), \
@@ -465,6 +466,7 @@ def test_token_count_scheduling_uses_private_fresh_status():
     incoming = {"now": 18, "rooms": [], "home": [], "today": None, "tokens": None, "plan": None}
     accepted.observed = {"status": "fresh", "rooms": []}  # a fresh empty listing remains countable
     with mock.patch.object(board, "shared", {"state": {"now": None}, "previous": None}), \
+            mock.patch.object(agents, "_lookup", None), \
             mock.patch.object(agents, "build_snapshot", return_value=(incoming, (accepted, {}))), \
             mock.patch.object(agents, "record"), \
             mock.patch.object(agents, "recap", side_effect=lambda *a: events.append("recap") or 1), \
@@ -475,6 +477,7 @@ def test_token_count_scheduling_uses_private_fresh_status():
 
     incoming["tokens"] = {"total": 99}
     with mock.patch.object(board, "shared", {"state": {"now": None}, "previous": None}), \
+            mock.patch.object(agents, "_lookup", None), \
             mock.patch.object(agents, "build_snapshot", return_value=(incoming, (accepted, {}))), \
             mock.patch.object(agents, "record"), mock.patch.object(agents, "recap", return_value=1), \
             mock.patch.object(agents, "tokens", side_effect=OSError("token read")) as count:
@@ -488,11 +491,14 @@ def test_token_count_scheduling_skips_nonfresh_despite_null_public_value():
         accepted = type("Accepted", (), {"observed": {"status": status, "rooms": []}, "seats": []})()
         incoming = {"now": 19, "rooms": [], "home": [], "today": None, "tokens": None, "plan": None}
         with mock.patch.object(board, "shared", {"state": {"now": None}, "previous": None}), \
+                mock.patch.object(agents, "_lookup", None), \
                 mock.patch.object(agents, "build_snapshot", return_value=(incoming, (accepted, {}))), \
                 mock.patch.object(agents, "record"), mock.patch.object(agents, "recap", return_value=1), \
                 mock.patch.object(agents, "tokens") as count:
             board.refresh()
             count.assert_not_called()
+            assert board.shared["state"] is incoming, status
+            assert "error" not in board.shared["state"], status
 
 
 def test_discovery_permission_sources():
