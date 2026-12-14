@@ -30,12 +30,16 @@ COVERED = {
 
 # ---------- the pictures ----------
 
+def quoted_attr(tag, name):
+    attributes = re.findall(r"""\s([\w:-]+)\s*=\s*("[^"]*"|'[^']*')""", tag)
+    return next((value[1:-1] for key, value in attributes if key == name), "")
+
+
 def images(readme):
     """(file, alt text) of every picture the README shows, Markdown or HTML."""
     found = [(src, alt) for alt, src in re.findall(r"!\[([^\]]*)\]\(([^)\s]+)\)", readme)]
     for tag in re.findall(r"<img\b[^>]*>", readme):
-        attr = lambda name: (re.search(name + r'="([^"]*)"', tag) or [None, ""])[1]
-        found.append((attr("src"), attr("alt")))
+        found.append((quoted_attr(tag, "src"), quoted_attr(tag, "alt")))
     return found
 
 
@@ -66,11 +70,26 @@ def check_pictures(readme, root):
         elif made[name] != have[name]:
             problems.append(f"docs/{name} differs from the one the script made. Run: {stamp.COMMAND}, or restore it with git checkout.")
     used = {src for src, _ in shown}
-    # shortcut: one quoted path per source, parse srcset if the README adds multiple candidates.
-    used.update(re.findall(r'<source\b[^>]*\ssrcset="([^"\s]+)"[^>]*>', readme))
+    # shortcut: one source and one img per picture, revisit if the README adds more candidates.
+    for picture in re.findall(r"<picture\b[^>]*>(.*?)</picture>", readme, re.S):
+        children = re.fullmatch(r"\s*(<source\s[^>]*>)\s*(<img\s[^>]*>)\s*", picture)
+        if not children:
+            problems.append("README.md: put the reduced-motion <source> before the fallback <img> inside <picture>.")
+            continue
+        source, fallback = children.groups()
+        srcset = quoted_attr(source, "srcset")
+        if not re.fullmatch(r"[^,\s]+", srcset) or Path(srcset).is_absolute():
+            problems.append('README.md: the picture <source> needs one local path in srcset="...".')
+        else:
+            used.add(srcset)
+        if quoted_attr(source, "media") != "(prefers-reduced-motion: reduce)":
+            problems.append('README.md: set the picture source media="(prefers-reduced-motion: reduce)".')
+        src = quoted_attr(fallback, "src")
+        if not src or Path(src).is_absolute():
+            problems.append('README.md: the picture fallback <img> needs a local src="...".')
     for src, alt in shown:
         if not alt.strip():
-            problems.append(f"README.md: the picture {src} has no alt text. Write what it shows between the brackets.")
+            problems.append(f"README.md: the picture {src} has no alt text. Describe what it shows in the Markdown brackets or the img alt attribute.")
     for src in sorted(used):
         if not (Path(root) / src).is_file():
             problems.append(f"README.md shows {src}, which is not there. Make it in _tools/pictures.py or fix the path.")
@@ -278,6 +297,26 @@ def test_picture_sources():
         fails(check_pictures(page.replace("docs/b.png", ""), root), "b.png is not used")
         fails(check_pictures(page.replace(alt, " "), root), "no alt text")
         fails(check_pictures(page.replace(f'<img src="docs/a.png" alt="{alt}">', ""), root), "shows no pictures")
+
+        opening, source, img, closing = page.splitlines()
+        gallery = "\n\n![Another studio](docs/a.png)"
+        assert check_pictures(page + gallery, root) == []
+        mutations = [
+            ("source after picture", "\n".join((opening, img, closing, source)), "inside <picture>"),
+            ("img after picture", "\n".join((opening, source, closing, img)), "inside <picture>"),
+            ("img before source", "\n".join((opening, img, source, closing)), "inside <picture>"),
+            ("wrong media", page.replace("motion: reduce", "motion: no-preference"), "prefers-reduced-motion: reduce"),
+            ("data-alt only", page.replace(" alt=", " data-alt="), "no alt text"),
+            ("data-src only", page.replace(" src=", " data-src="), 'fallback <img> needs a local src'),
+            ("alt in title", page.replace(f' alt="{alt}"', f""" title=' alt="{alt}"'"""), "no alt text"),
+            ("src in title", page.replace(' src="docs/a.png"', """ title=' src="docs/a.png"'"""), 'fallback <img> needs a local src'),
+        ]
+        missed = {}
+        for name, changed, expected in mutations:
+            problems = check_pictures(changed + gallery, root)
+            if expected not in "\n".join(problems):
+                missed[name] = problems
+        assert not missed, missed
 
 
 def test_a_section_without_a_picture_fails():
