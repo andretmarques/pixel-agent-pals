@@ -134,6 +134,8 @@ Both sessions must be visible to the studio's readers, and the child must be wor
 | `pixel-agent-pals stop` | Stops it and takes it out of login |
 | `pixel-agent-pals uninstall` | Removes the app and everything it saved |
 
+If another app takes the port while the demo starts, rerun the same command with a different `--port` number.
+
 To update, run the install command again. Your link and settings stay the same.
 
 When the studio is running, `pixel-agent-pals` shows its link without checking for tools again. Run `pixel-agent-pals start` to apply a new Codex folder and see which tools it finds.

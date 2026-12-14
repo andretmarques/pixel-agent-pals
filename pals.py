@@ -58,7 +58,7 @@ def _icon_headers(headers: bytes, icon_size: int) -> bool:
 
 
 def studio_answers(port: int) -> bool:
-    """Checks the public icon before showing a saved link."""
+    """Checks the public icon before showing the studio link."""
     import server
 
     try:
@@ -105,8 +105,31 @@ def studio_answers(port: int) -> bool:
         return False
 
 
-def free_port(port):
-    return next(p for p in (*range(port, PORTS[-1] + 1), *PORTS) if not answers(p))
+def bind_host(wifi: bool) -> str:
+    return "0.0.0.0" if wifi else "127.0.0.1"
+
+
+def check_port(port: int, wifi: bool) -> None:
+    import server
+
+    with server.Server((bind_host(wifi), port), None):
+        pass
+    if wifi:  # login also needs the loopback address
+        with server.Server((bind_host(False), port), None):
+            pass
+
+
+def free_port(port: int, wifi: bool) -> int:
+    for candidates in (range(port, PORTS.stop), range(PORTS.start, port)):
+        for candidate in candidates:
+            try:
+                check_port(candidate, wifi)
+            except OSError as error:
+                if error.errno != errno.EADDRINUSE:
+                    raise
+            else:
+                return candidate
+    sys.exit("No studio port is available. Free a port and try again.")
 
 
 def quiet(*command):
@@ -159,21 +182,40 @@ def install_service(payload):
 def start(wifi=None, port=None):
     """Runs the studio now and at every login. Choices are remembered for updates."""
     chosen = settings()
+    saved_port = chosen["port"]
     chosen.update({k: v for k, v in (("wifi", wifi), ("port", port)) if v is not None})
     payload = service_file()
-    running = SERVICE.exists()
+    preferred = chosen["port"]
+    candidate = free_port(preferred, chosen["wifi"])
+    restart = SERVICE.exists() and preferred == saved_port
     stop()
-    for _ in range(50 if running else 0):
-        if not answers(chosen["port"]):
-            break
-        time.sleep(0.1)
-    chosen["port"] = free_port(chosen["port"])
+    reclaimed = False
+    if restart:
+        for _ in range(50):
+            if not answers(preferred):
+                break
+            time.sleep(0.1)
+        if candidate != preferred:
+            try:
+                check_port(preferred, chosen["wifi"])
+            except OSError as error:
+                if error.errno != errno.EADDRINUSE:
+                    print(f"Could not reuse port {preferred}: {error}", file=sys.stderr)
+            else:
+                reclaimed = True
+    if not reclaimed:
+        try:
+            check_port(candidate, chosen["wifi"])
+        except OSError as error:
+            sys.exit(f"Cannot start the studio on port {candidate}: {error}. "
+                     "Rerun the same command with a different --port number.")
+    chosen["port"] = preferred if reclaimed else candidate
     import server
     server.key()
     SETTINGS.write_text(json.dumps(chosen))
     done = install_service(payload)
     for _ in range(50):
-        if answers(chosen["port"]):
+        if studio_answers(chosen["port"]):
             return show(chosen)
         time.sleep(0.2)
     stop()
@@ -209,7 +251,7 @@ def show(chosen, demo=False, *, reopening=False):
 
 def serve(chosen):
     import server
-    server.serve("0.0.0.0" if chosen["wifi"] else "127.0.0.1", chosen["port"])
+    server.serve(bind_host(chosen["wifi"]), chosen["port"])
 
 
 def statusline(rest):
@@ -314,14 +356,53 @@ def main():
         print(f"Port {chosen['port']} is already in use. Run pixel-agent-pals start", file=sys.stderr)
     elif given.command == "demo":
         import demo, server
-        server.source = demo
-        chosen = {"wifi": chosen["wifi"] if given.wifi is None else given.wifi, "port": free_port(given.port or chosen["port"])}
-        threading.Thread(target=serve, args=[chosen], daemon=True).start()
-        while not answers(chosen["port"]):
-            time.sleep(0.1)
-        show(chosen, demo=True)
-        print("This is the demo. Press Ctrl+C to close it.", flush=True)
-        threading.Event().wait()
+        wifi = chosen["wifi"] if given.wifi is None else given.wifi
+        port = free_port(given.port or chosen["port"], wifi)
+        retry = "Rerun the same command with a different --port number."
+        try:
+            httpd = server.make_server(bind_host(wifi), port)
+        except OSError as error:
+            if error.errno != errno.EADDRINUSE:
+                raise
+            sys.exit(f"Port {port} is already in use ({error.strerror}). {retry}")
+
+        with httpd:
+            timeout = httpd.socket.gettimeout()
+            try:
+                deadline = time.monotonic() + 1
+                with socket.socket() as client:
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        raise socket.timeout
+                    client.settimeout(remaining)
+                    client.connect((bind_host(False), port))
+                    local = client.getsockname()
+                    while True:
+                        remaining = deadline - time.monotonic()
+                        if remaining <= 0:
+                            raise socket.timeout
+                        httpd.socket.settimeout(remaining)
+                        peer, address = httpd.socket.accept()
+                        with peer:
+                            if address != local:
+                                continue
+                        if time.monotonic() >= deadline:
+                            raise socket.timeout
+                        break
+            except (socket.timeout, TimeoutError, ConnectionRefusedError):
+                sys.exit(f"Port {port} did not reach the demo locally. {retry}")
+            finally:
+                httpd.socket.settimeout(timeout)
+
+            server.source = demo
+            threading.Thread(target=server.poll, daemon=True).start()
+            threading.Thread(target=httpd.serve_forever, daemon=True).start()
+            try:
+                show({"wifi": wifi, "port": port}, demo=True)
+                print("This is the demo. Press Ctrl+C to close it.", flush=True)
+                threading.Event().wait()
+            finally:
+                httpd.shutdown()
     elif given.command is None and given.wifi is None and given.port is None and SERVICE.exists() and studio_answers(chosen["port"]):
         show(chosen, reopening=True)
     else:
