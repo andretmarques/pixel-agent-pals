@@ -1,5 +1,6 @@
 """Checks for tokens counted from the logs. Run with the others: python3 tests/test_agents.py"""
 import contextlib, io, json, os, tempfile, time
+from decimal import Decimal
 from pathlib import Path
 from unittest import mock
 
@@ -171,7 +172,8 @@ def test_codex_usage_latest():
         week = {"week": {"used": 5, "resets": x.BASE + 20}}
         assert codex.read(now, studio=True).limits == week
         assert codex.read(now + 2, studio=True).limits == week, "A future report stays ignored until its log changes"
-        assert codex.read(x.BASE + 4, studio=True).limits == {"hours": {"used": 30, "resets": x.BASE + 20}}
+        assert codex.read(x.BASE + 2, studio=True).limits == {"hours": {"used": 30, "resets": x.BASE + 20}}
+        assert codex.read(x.BASE + 4, studio=True).limits == {"hours": {"used": 3, "resets": x.BASE + 20}}
 
         copied = {**winning, "timestamp": x.iso(9)}
         x.write_log(home, "fork", [copied], now - 2)
@@ -311,6 +313,178 @@ def test_codex_usage_rollback(start=9, end=6):
 
 def test_codex_usage_advance():
     test_codex_usage_rollback(6, 9)
+
+
+def _usage_poll(home, paths=(), *, snapshot_time=None):
+    with mock.patch.object(codex, "_parts", wraps=codex._parts) as parts, \
+            x.count_reads() as counts, mock.patch("builtins.open", wraps=open) as opened, \
+            mock.patch.object(Path, "glob", autospec=True, side_effect=Path.glob) as walk:
+        rows = codex.read(studio=True, snapshot_time=snapshot_time)
+    assert [call.args[0] for call in parts.call_args_list] == list(paths)
+    assert [call.args[0] for call in opened.call_args_list] == list(paths)
+    assert counts == {path: min(path.stat().st_size, agents.CAP) for path in paths}
+    walk.assert_called_once_with(home / "sessions", "*/*/*/rollout-*.jsonl")
+    return rows
+
+
+def test_codex_usage_same_root(warm_first=False):
+    for polls in (
+        [(9, 6, 20), (9, 6, 20), (6, 9, 80), (9, 9, 80)],
+        [(9, 10, 80)],
+        [(6, 9, 20), (9, 9, 20)],
+    ):
+        with tempfile.TemporaryDirectory() as tmp, x.codex_home(tmp) as home, mock.patch.object(codex, "time") as clock:
+            log = x.write_log(home, "only-root", [
+                _limit_reading(t, _limit_window(10080, used, account=f"MARKER-ACCOUNT-{t}"),
+                               credits={"balance": f"MARKER-CREDITS-{t}"},
+                               extra={"prompt": f"MARKER-PROMPT-{t}"})
+                for t, used in ((4, 20), (8, 80))
+            ], x.BASE + 8)
+            real_read = codex._read
+
+            def poll(intake, cutoff, used, paths=()):
+                def move_clock(*args):
+                    facts = real_read(*args)
+                    assert clock.time.call_args_list == [mock.call()] * len(paths)
+                    clock.time.return_value = x.BASE + cutoff
+                    return facts
+
+                clock.time.reset_mock()
+                clock.time.return_value = x.BASE + intake
+                with mock.patch.object(codex, "_read", side_effect=move_clock) as read:
+                    rows = _usage_poll(home, paths, snapshot_time=x.BASE + 5)
+                read.assert_called_once()
+                assert clock.time.call_args_list == [mock.call()] * (len(paths) + 1)
+                assert list(rows) == ["only-root"]
+                expected = {"week": {"used": used, "resets": x.BASE + 20}}
+                assert rows.limits == expected, (intake, cutoff, bool(paths), rows.limits, expected)
+                rows.limits["week"]["used"] = 99
+
+            if warm_first:
+                poll(9, 9, 80, (log,))
+                poll(9, 6, 20)
+                return
+            for index, (intake, cutoff, used) in enumerate(polls):
+                poll(intake, cutoff, used, () if index else (log,))
+            if polls[0][0] == 6:
+                with log.open("ab") as stream:
+                    stream.write(b"\n")
+                poll(9, 9, 80, (log,))
+            assert codex._cache[log][1].reports == (
+                ((x.BASE + 4, Decimal("0")), (("week", 20, x.BASE + 20),)),
+                ((x.BASE + 8, Decimal("0")), (("week", 80, x.BASE + 20),)),
+            )
+
+
+def test_codex_usage_retention():
+    def week(used):
+        return {"week": {"used": used, "resets": x.BASE + 20}}
+
+    def report(t, used):
+        return _limit_reading(t, _limit_window(10080, used))
+
+    order = [12, 11, 8, 2, 1, 7, 9, 10, 6, 5, 4, 3]
+    for stamps, pad, competing in ((order, False, False), (order[::-1], False, True), (order, True, False)):
+        with tempfile.TemporaryDirectory() as tmp, x.codex_home(tmp) as home, mock.patch.object(codex, "time") as clock:
+            records = ([report(14, 99), x.ri("reasoning", 1, encrypted_content="x" * agents.CAP)] if pad else [])
+            records += [report(t, t) for t in stamps]
+            records += [report(8, used) for used in range(77, 89)]
+            records += [report(15, 99), {**report(14, 99), "timestamp": "invalid"},
+                        x.rec("response_item", 14, **report(14, 99)["payload"])]
+            log = x.write_log(home, "wide", records, x.BASE + 12)
+            paths = [log]
+            if competing:
+                paths.append(x.write_log(home, "other", [report(3, 33)], x.BASE + 3))
+            if pad:
+                assert log.stat().st_size > 8_388_608
+            clock.time.return_value = x.BASE + (14 if pad else 13)
+            assert _usage_poll(home, paths).limits == week(12)
+            for cutoff, used in [(4, 33 if competing else None), (5, 5), (6, 6), (7, 7), (8, 88),
+                                 (9, 9), (10, 10), (11, 11), (12, 12), (15, 12)]:
+                clock.time.return_value = x.BASE + cutoff
+                actual = _usage_poll(home).limits
+                expected = None if used is None else week(used)
+                assert actual == expected, (cutoff, actual, expected)
+            assert codex._cache[log][1].reports == tuple(
+                ((x.BASE + t, Decimal("0")), (("week", used, x.BASE + 20),))
+                for t, used in ((5, 5), (6, 6), (7, 7), (8, 88), (9, 9), (10, 10), (11, 11), (12, 12))
+            )
+
+    for count, first in ((7, 1), (8, 1), (9, 2)):
+        with tempfile.TemporaryDirectory() as tmp, x.codex_home(tmp) as home, mock.patch.object(codex, "time") as clock:
+            log = x.write_log(home, "count", [report(t, t) for t in range(1, count + 1)], x.BASE + 9)
+            clock.time.return_value = x.BASE + 10
+            with mock.patch.object(codex, "_windows", wraps=codex._windows) as normalize:
+                assert _usage_poll(home, (log,)).limits == week(count)
+            clock.time.return_value = x.BASE + 1
+            assert _usage_poll(home).limits == (week(1) if first == 1 else None)
+            clock.time.return_value = x.BASE + first
+            assert _usage_poll(home).limits == week(first)
+            assert normalize.call_count == min(count, 8)
+            assert codex._cache[log][1].reports == tuple(
+                ((x.BASE + t, Decimal("0")), (("week", t, x.BASE + 20),)) for t in range(first, count + 1)
+            )
+
+    with tempfile.TemporaryDirectory() as tmp, x.codex_home(tmp) as home, mock.patch.object(codex, "time") as clock:
+        stamp = x.iso(5).removesuffix(".000Z")
+        offset_stamp = time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(x.BASE + 5 + 5400))
+        records = [{**report(5, used), "timestamp": timestamp} for used, timestamp in (
+            (51, offset_stamp + ".1234567890+01:30"),
+            (59, stamp + ".123456789Z"),
+            (50, stamp + ".123456788Z"),
+        )]
+        log = x.write_log(home, "fractional", records + [report(t, t) for t in range(6, 13)], x.BASE + 12)
+        clock.time.return_value = x.BASE + 13
+        assert _usage_poll(home, (log,)).limits == week(12)
+        clock.time.return_value = x.BASE + 5.123
+        assert _usage_poll(home).limits is None
+        clock.time.return_value = x.BASE + 5.124
+        assert _usage_poll(home).limits == week(59)
+        assert codex._cache[log][1].reports == (
+            ((x.BASE + 5, Decimal("0.123456789")), (("week", 59, x.BASE + 20),)),
+            *(((x.BASE + t, Decimal("0")), (("week", t, x.BASE + 20),)) for t in range(6, 13)),
+        )
+
+
+def test_codex_usage_empty_guard(only=None):
+    resets, expiry = x.BASE + 20, x.BASE + 7
+    fallback = {"week": {"used": 20, "resets": resets}}
+    zero = {"hours": {"used": 0, "resets": resets}}
+    expired = _limit_window(300, 9, resets_at=expiry)
+    tied_empty = {**_limit_reading(6), "timestamp": x.iso(6).replace(".000Z", ".0000+00:00")}
+    for label, middle, expected, windows in (
+        ("missing", [x.ev("token_count", 6)], fallback, None),
+        ("wrong id", [_limit_reading(6, limit_id="other")], fallback, None),
+        ("bad stamp", [{**_limit_reading(6), "timestamp": "invalid"}], fallback, None),
+        ("empty", [_limit_reading(6)], None, ()),
+        ("invalid-slots", [_limit_reading(6, _limit_window(301, 7), _limit_window(300, "7"))], None, ()),
+        ("expired", [_limit_reading(6, expired)], None, (("hours", 9, expiry),)),
+        ("zero", [_limit_reading(6, _limit_window(300, 0), expired)], zero, (("hours", 0, resets),)),
+        ("empty-tie", [_limit_reading(6, _limit_window(300, 9)), tied_empty], None, ()),
+    ):
+        if only is not None and label != only:
+            continue
+        for competing in (False, True):
+            with tempfile.TemporaryDirectory() as tmp, x.codex_home(tmp) as home, mock.patch.object(codex, "time") as clock:
+                log = x.write_log(home, "guard", [
+                    _limit_reading(4, _limit_window(10080, 20)), *middle,
+                    _limit_reading(8, _limit_window(10080, 80)),
+                ], x.BASE + 8)
+                paths = [log]
+                if competing:
+                    paths.append(x.write_log(home, "other", [_limit_reading(3, _limit_window(10080, 33))], x.BASE + 3))
+                clock.time.return_value = x.BASE + 9
+                assert _usage_poll(home, paths).limits == {"week": {"used": 80, "resets": resets}}
+                for cutoff, limits in ((7, expected), (9, {"week": {"used": 80, "resets": resets}}), (4, fallback)):
+                    clock.time.return_value = x.BASE + cutoff
+                    actual = _usage_poll(home).limits
+                    assert actual == limits, (label, competing, cutoff, actual, limits)
+                retained_middle = () if windows is None else (((x.BASE + 6, Decimal("0")), windows),)
+                assert codex._cache[log][1].reports == (
+                    ((x.BASE + 4, Decimal("0")), (("week", 20, resets),)),
+                    *retained_middle,
+                    ((x.BASE + 8, Decimal("0")), (("week", 80, resets),)),
+                )
 
 
 def test_codex_usage_windows():
@@ -557,6 +731,15 @@ def test_usage_publication():
 
         f.board.refresh()
         assert read()["usage"] == [claude, {"provider": "codex", "limits": {"week": {"used": 9, "resets": x.BASE + 20}}}]
+        assert read(control_path)["message"] == "New reply"
+        with control_log.open("a") as stream:
+            stream.write(json.dumps(_limit_reading(
+                7, extra={"prompt": "MARKER-EMPTY", "account": "MARKER-NESTED"})) + "\n")
+        f.board.refresh()
+        cleared = read()
+        assert cleared["usage"] == [claude]
+        assert cleared["plan"] == hours and cleared["tokens"]["total"] == 42
+        assert control in f.rooms(cleared)
         assert read(control_path)["message"] == "New reply"
         rollout.unlink()
         control_log.unlink()

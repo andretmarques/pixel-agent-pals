@@ -4,6 +4,7 @@ Codex's files under $CODEX_HOME are undocumented, so every read tolerates missin
 sessions/ and session_index.jsonl are opened, and only a few fields of them reach the result.
 """
 import html, os, re, stat, time
+from bisect import bisect_left
 from collections import namedtuple
 from contextlib import suppress
 from datetime import datetime
@@ -18,6 +19,7 @@ from common import codex_folder, parse
 from turns import describe_tool
 
 HEAD = 1_000_000  # bytes read from a log's start, as agents.first_request reads
+REPORT_LIMIT = 8  # A cutoff before the oldest retained report can omit this rollout.
 TIERS = re.compile(r"(?<![a-z])(astra|sol|terra|luna)(?![a-z])")
 BLANK_FENCE = re.compile(r"^[ \t]*((`|~)\2{2,})[^`\n]*\n[ \t\n]*\1\2*[ \t]*$", re.M)
 PANEL_MARKS = re.compile(r"\*\*|`|^#+(?: |$)", re.M)
@@ -46,7 +48,7 @@ JS_VALUE = re.compile(rf"{JS_GAP}:({JS_GAP}(?:\({JS_GAP})*)({JS_STRINGS})({JS_GA
 JS_REGEX = re.compile(r"/(?![/*])(?:[^/\\[\r\n\u2028\u2029]|\\[^\r\n\u2028\u2029]|\[(?:[^\]\\\r\n\u2028\u2029]|\\[^\r\n\u2028\u2029])*\])*/\w*")
 JS_CLOSE = {"(": ")", "[": "]", "{": "}"}
 WAITING = "Waiting for your answer"
-RootFacts = namedtuple("RootFacts", "sid ctx cwd asked life doing ask steps message context pulls calls report")
+RootFacts = namedtuple("RootFacts", "sid ctx cwd asked life doing ask steps message context pulls calls reports")
 HelperFacts = namedtuple("HelperFacts", "sid ctx parent nickname")
 
 
@@ -311,8 +313,8 @@ def _windows(reading):
             continue
         if agents._number(used) and type(resets) is int and 1 <= resets <= 253402300799:
             name = "hours" if minutes == 300 else "week"
-            windows.setdefault(name, {"used": round(max(0, min(100, used))), "resets": resets})
-    return windows
+            windows.setdefault(name, (round(max(0, min(100, used))), resets))
+    return tuple((name, used, resets) for name, (used, resets) in windows.items())
 
 
 def _call_paths(kind, item):
@@ -411,7 +413,8 @@ def _parse(path, size, now):
         return HelperFacts(sid, _slim(ctx) or _slim(first), parent, _title(_text(name)))
     life = ctx = doing = ask = None
     outputs, looked, current = set(), False, True
-    steps, pulls, calls, context, message, report = [], [], [], None, None, None
+    steps, pulls, calls, reports = [], [], [], []
+    context = message = None
     remaining = agents.LOOK_BACK
     for rec in _scan(tail, WANT):
         top, p = rec.get("type"), _payload(rec)
@@ -437,8 +440,15 @@ def _parse(path, size, now):
             limits = _dict(p.get("rate_limits"))
             if limits.get("limit_id") == "codex":
                 stamp = _record_time(rec)
-                if stamp is not None and stamp <= observed and (report is None or stamp > report[0]):
-                    report = stamp, limits
+                if stamp is not None and stamp <= observed:
+                    i = bisect_left(reports, (stamp,))
+                    # The reverse scan has already kept the last physical row on a tie.
+                    duplicate = i < len(reports) and reports[i][0] == stamp
+                    if not duplicate and (i > 0 or len(reports) < REPORT_LIMIT):
+                        if len(reports) == REPORT_LIMIT:
+                            reports.pop(0)
+                            i -= 1
+                        reports.insert(i, (stamp, _windows(limits)))
         if message is None:
             message = _visible_message(top, p)
         if not current:
@@ -459,9 +469,8 @@ def _parse(path, size, now):
                 why = _question(args)
                 if why:
                     ask = (agents._when(rec), why)
-    if report is not None:
-        report = report[0], _windows(report[1])
-    return RootFacts(sid, _slim(ctx or first), meta.get("cwd"), asked, life, doing, ask, steps, message, context, pulls, calls, report)
+    return RootFacts(sid, _slim(ctx or first), meta.get("cwd"), asked, life, doing, ask, steps, message,
+                     context, pulls, calls, tuple(reports))
 
 
 # One snapshot thread caches facts or None by path and version. I/O failures are retried.
@@ -469,7 +478,7 @@ _cache = {}
 
 
 def _read(path, st, now):
-    # A read with a fixed cutoff can cache a different winner from a live read.
+    # Fixed and live reads can admit different reports from the same file version.
     key = (st.st_size, st.st_mtime_ns, agents.CAP, now is None)
     hit = _cache.get(path)
     if hit is None or hit[0] != key:
@@ -522,7 +531,7 @@ def _collect(now, mode, snapshot_time=None):
     for gone in set(_cache) - {p for p, _ in logs}:
         _cache.pop(gone, None)
     names = _names(home) if logs else {}
-    children, seen, reports = {}, set(), []
+    children, seen, report_groups = {}, set(), []
     for p, st in sorted(logs, key=lambda x: (-x[1].st_mtime_ns, str(x[0]))):
         try:
             facts = _read(p, st, now)
@@ -544,8 +553,8 @@ def _collect(now, mode, snapshot_time=None):
             elif mode == "studio":
                 agent.update(model=model_name(facts.ctx.get("model")), context=facts.context)
                 roots[sid] = (agent, cwd, [], [], facts.message)
-                if facts.report is not None:
-                    reports.append(facts.report)
+                if facts.reports:
+                    report_groups.append(facts.reports)
             else:
                 roots[sid] = (agent, cwd)
         elif mode != "sessions":
@@ -555,13 +564,14 @@ def _collect(now, mode, snapshot_time=None):
             children[sid] = (facts.parent, st.st_mtime, helper)
     if children:
         _attach(roots, children, seated_at)
-    if reports:
+    if report_groups:
         usage_now = clock()
         cutoff = divmod(usage_now, 1)
-        report = max((r for r in reports if r[0] <= cutoff), key=lambda r: r[0], default=None)
+        report = max((r for group in report_groups for r in group if r[0] <= cutoff),
+                     key=lambda r: r[0], default=None)
         if report is not None:
-            roots.limits = {name: window.copy() for name, window in report[1].items()
-                            if window["resets"] > usage_now} or None
+            roots.limits = {name: {"used": used, "resets": resets} for name, used, resets in report[1]
+                            if resets > usage_now} or None
     return roots
 
 
