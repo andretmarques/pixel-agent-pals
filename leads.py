@@ -1,4 +1,4 @@
-"""Claude project coordinators: their desks and the threads that sit beside them."""
+"""Claude project coordinators: a name tag and their threads in the studio's strip."""
 import html, re
 
 from common import _items, modified, parse, plural
@@ -26,9 +26,9 @@ def _project_of(rec):
 
 
 def coordinator(path):
-    """The Claude project that started this session, from the note it opened with: the project's id when its system prompt names
-    one, else the cloud session that sent the note; else None. Claude Code marks that note as its own text, so a person typing one
-    is never taken for a coordinator. Every thread of a project shares one desk, however many sessions sent their notes."""
+    """The project coordinator shown by the name tag: the project's id when its system prompt names one, else the cloud session
+    that sent the note; else None. Claude Code marks that note as its own text, so a person typing one is never taken for a
+    coordinator. Every thread of a project shares one coordinator identity, however many sessions sent their notes."""
     try:
         size = path.stat().st_size
         kept = _leads.get(path)
@@ -72,8 +72,11 @@ def coordinator(path):
 
 
 def replaced(logs):
-    """Claude project ids that a newer project of the same name replaced: every listed log of the old id last changed before any
-    of the new one's. A deleted project's logs stop, so two projects in use at once never replace each other."""
+    """Same-name project ids hidden by a newer project. The latest listed log modification for one id must strictly precede the
+    earliest for the other; ties and overlapping ranges do not qualify. A quiet log can hide a busy thread, so this shortcut can
+    miss overlapping work. Revisit this rule if people need to run same-name projects together. On the first snapshot without the
+    thread, history can close a known Working stretch; earlier entries stay, and continued absence adds nothing. If no snapshot saw
+    it Working, there is no stretch to close."""
     spans = {}
     for log in logs:
         lead = coordinator(log)  # fills lead_names
@@ -84,8 +87,9 @@ def replaced(logs):
 
 
 def with_leads(rooms):
-    """Adds a desk for each Claude project coordinator, in the room where most of the threads it started sit, and seats its
-    threads there right after it. `rooms` maps a project to its agents, each with a `lead`. Changes `rooms` in place."""
+    """Adds the coordinator's name tag in the room with the most of its threads, then seats its threads beside it in the strip at
+    the right end of the first row. Ties between rooms go to the first by name. `rooms` maps a project to its agents, each with a
+    `lead`. Changes `rooms` in place."""
     teams = {}
     for where, people in sorted(rooms.items(), key=lambda r: r[0].lower()):
         for a in people:

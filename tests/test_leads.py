@@ -82,7 +82,7 @@ def test_threads_sit_beside_the_coordinator_that_started_them():
         assert [a["lead"] for a in s["rooms"][1]["agents"]] == [None, "session_01B", "session_01A"]
         agents._counted.clear()
         agents.record(agents.HISTORY, s, s, s["now"] + 5)
-        assert all(line["id"] != lead["id"] for line in lines_of(agents.HISTORY)), "a coordinator's desk records no time worked"
+        assert all(line["id"] != lead["id"] for line in lines_of(agents.HISTORY)), "a coordinator records no work"
         assert agents.detail("session_01A") is None, "nothing on this computer to show for it"
         idle = agents.with_leads({"app": [{"id": "t9", "name": "Nine", "state": "Idle", "lead": "session_01C", "team": None}]})
         assert (idle["app"][0]["state"], idle["app"][0]["activity"]) == ("Idle", ""), "with every thread idle it has nothing to wait on"
@@ -121,7 +121,7 @@ def test_a_coordinator_has_a_desk_only_while_a_thread_is_in_a_room():
         rooms_of = lambda s: {r["project"]: [(a["name"], a["team"]) for a in r["agents"]] for r in s["rooms"]}
         with mock.patch("os.path.ismount", lambda p: p == "/Volumes/Disk"):
             agents.listing = lambda: [{"sessionId": "mine", "cwd": "/Volumes/Disk", "name": "Mine", "status": "busy", "pid": 1}]
-            assert rooms_of(agents.snapshot()) == {"No project": [("Mine", None)]}, "a coordinator none of whose threads is listed has no desk"
+            assert rooms_of(agents.snapshot()) == {"No project": [("Mine", None)]}, "a coordinator needs a listed thread to appear"
             agents.listing = lambda: [{"sessionId": "live", "cwd": "/Volumes/Disk", "name": "Live", "status": "busy", "pid": 2}]
             s = agents.snapshot()
             assert rooms_of(s) == {"pals": [(agents.LEAD, ["live"]), ("Live", None)]}, "a thread that names no project sits in its coordinator's room"
@@ -129,38 +129,51 @@ def test_a_coordinator_has_a_desk_only_while_a_thread_is_in_a_room():
             os.utime(root / "projects" / "-disk" / "live.jsonl", (time.time() - agents.HOME_SECONDS - 60,) * 2)
             agents.listing = lambda: [{"sessionId": "live", "cwd": "/Volumes/Disk", "name": "Live", "status": "idle"}]
             s = agents.snapshot()
-            assert [a["id"] for a in s["home"]] == ["live"] and rooms_of(s) == {}, "the board leaves with its last thread"
+            assert [a["id"] for a in s["home"]] == ["live"] and rooms_of(s) == {}, "the coordinator leaves with its last thread"
 
 
 def test_a_project_replaced_by_one_of_its_name_leaves_with_its_threads():
     with tempfile.TemporaryDirectory() as tmp:
         root = use_root(tmp)
         agents._rooms.clear()
-        now = time.time()
-        rows = [("old1", "Site 002", "chan_01Old", -3600, True), ("old2", "Site 002", "chan_01Old", -4000, False), ("new1", "Site 002", "chan_01New", -60, False),
-                ("lib", "Library", "chan_01Lib", -5000, False), ("twinA1", "Twin", "chan_01TwinA", -300, False), ("twinB", "Twin", "chan_01TwinB", -200, False),
-                ("twinA2", "Twin", "chan_01TwinA", -100, False), ("blank1", "\u200b", "chan_01Blank1", -900, False), ("blank2", "\u200b\u200b", "chan_01Blank2", -30, False)]
-        for sid, name, chan, offset, _ in rows:
-            transcript(root, "-x-app", sid, [spawned("session_01S"), named(name, chan), text("on it")])
-            os.utime(root / "projects" / "-x-app" / f"{sid}.jsonl", (now + offset,) * 2)
-        listed = lambda skip: [{"sessionId": sid, "cwd": "/x/app", "name": sid, **({"status": "busy", "pid": 1} if busy else {"status": "idle"})}
-                               for sid, _, _, _, busy in rows if sid != skip]
-        desks = lambda s: {a["id"]: a["team"] for r in s["rooms"] for a in r["agents"] if a["team"] is not None}
-        shown = lambda s: {a["id"] for _, a in agents.people(s)}
-        agents.listing = lambda: listed("new1")
-        s = agents.snapshot()
-        assert desks(s)["chan_01Old"] == ["old1"] and "old2" in {a["id"] for a in s["home"]}, "before the name is taken again, the old project shows"
-        agents.listing = lambda: listed(None)
-        s = agents.snapshot()
-        assert "chan_01Old" not in desks(s) and not {"old1", "old2"} & shown(s), "the replaced project and its threads leave the rooms and home"
-        assert desks(s)["chan_01New"] == ["new1"] and [a["model"] for r in s["rooms"] for a in r["agents"] if a["team"] is not None].count("Site 002") == 1
-        assert {"chan_01TwinA", "chan_01TwinB", "chan_01Blank1", "chan_01Blank2"} <= desks(s).keys(), "projects in use at once keep their desks"
-        assert {"twinA1", "twinA2", "twinB", "blank1", "blank2", "new1"} <= shown(s) and "chan_01Lib" not in desks(s) and "lib" in {a["id"] for a in s["home"]}
-        before = (desks(s), shown(s))
-        for cache in (agents._leads, agents.lead_names, agents._rooms, agents._places):
-            cache.clear()
-        s = agents.snapshot()
-        assert (desks(s), shown(s)) == before, "a restart gives the same board"
+        with mock.patch("time.time", return_value=1700000000) as clock, mock.patch.dict(agents._counted, clear=True):
+            now = time.time()
+            rows = [("old1", "Site 002", "chan_01Old", -3600, True), ("old2", "Site 002", "chan_01Old", -4000, False), ("new1", "Site 002", "chan_01New", -60, False),
+                    ("lib", "Library", "chan_01Lib", -5000, False), ("twinA1", "Twin", "chan_01TwinA", -300, False), ("twinB", "Twin", "chan_01TwinB", -200, False),
+                    ("twinA2", "Twin", "chan_01TwinA", -100, False), ("blank1", "\u200b", "chan_01Blank1", -900, False), ("blank2", "\u200b\u200b", "chan_01Blank2", -30, False)]
+            for sid, name, chan, offset, _ in rows:
+                transcript(root, "-x-app", sid, [spawned("session_01S"), named(name, chan), text("on it")])
+                os.utime(root / "projects" / "-x-app" / f"{sid}.jsonl", (now + offset,) * 2)
+            listed = lambda skip: [{"sessionId": sid, "cwd": "/x/app", "name": sid, **({"status": "busy", "pid": 1} if busy else {"status": "idle"})}
+                                   for sid, _, _, _, busy in rows if sid != skip]
+            desks = lambda s: {a["id"]: a["team"] for r in s["rooms"] for a in r["agents"] if a["team"] is not None}
+            shown = lambda s: {a["id"] for _, a in agents.people(s)}
+            previous = None
+            agents.listing = lambda: listed("new1")
+            s = agents.snapshot()
+            agents.record(agents.HISTORY, previous, s, s["now"])
+            assert lines_of(agents.HISTORY) == []
+            previous = s
+            assert desks(s)["chan_01Old"] == ["old1"] and "old2" in {a["id"] for a in s["home"]}, "before the name is taken again, the old project shows"
+            clock.return_value = now + 10
+            agents.listing = lambda: listed(None)
+            s = agents.snapshot()
+            agents.record(agents.HISTORY, previous, s, s["now"])
+            previous = s
+            assert "chan_01Old" not in desks(s) and not {"old1", "old2"} & shown(s), "the replaced project and its threads leave the rooms and home"
+            saved = lines_of(agents.HISTORY)
+            assert [(e["id"], e["at"], e["seconds"]) for e in saved] == [("old1", now + 10, 10)]
+            assert desks(s)["chan_01New"] == ["new1"] and [a["model"] for r in s["rooms"] for a in r["agents"] if a["team"] is not None].count("Site 002") == 1
+            assert {"chan_01TwinA", "chan_01TwinB", "chan_01Blank1", "chan_01Blank2"} <= desks(s).keys(), "overlapping log ranges and empty names keep separate coordinators"
+            assert {"twinA1", "twinA2", "twinB", "blank1", "blank2", "new1"} <= shown(s) and "chan_01Lib" not in desks(s) and "lib" in {a["id"] for a in s["home"]}
+            before = (desks(s), shown(s))
+            clock.return_value = now + 20
+            for cache in (agents._leads, agents.lead_names, agents._rooms, agents._places):
+                cache.clear()
+            s = agents.snapshot()
+            agents.record(agents.HISTORY, previous, s, s["now"])
+            assert (desks(s), shown(s)) == before, "restart preserves coordinators and threads"
+            assert lines_of(agents.HISTORY) == saved
 
 
 def test_a_login_in_a_project_name_never_shows():
