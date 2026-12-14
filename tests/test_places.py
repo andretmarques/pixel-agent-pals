@@ -1,10 +1,12 @@
 """Checks for which project and room a folder is. Run with the others: python3 tests/test_agents.py"""
-import json, os, tempfile, threading, time
+import errno, json, os, tempfile, threading, time
+from concurrent.futures import Future
+from contextlib import ExitStack, contextmanager
 from pathlib import Path
 from unittest import mock
 
-import agents, places
-from test_agents import call, make_repo, spawned, text, transcript, use_root, user, within
+import agents, common, places, server
+from test_agents import NOON, call, lines_of, make_repo, spawned, text, transcript, use_root, user, within
 
 
 def test_clones_share_a_room_after_a_restart():
@@ -200,7 +202,7 @@ def test_a_slow_disk_holds_up_only_its_own_lookup():
         slow, known, fresh = (Path(tmp) / n for n in ("slow", "known", "fresh"))
         for d in (slow, known, fresh):
             d.mkdir()
-        assert agents.label(known) == "known"  # the history is loaded
+        assert agents.label(known) == "known"  # preload history to isolate the slow identity read
         patch, inside, go = hold(places, "_identity", slow)
         got, done = [], []
         with patch:
@@ -224,6 +226,7 @@ def test_a_slow_first_load_lets_others_on_and_keeps_the_names_it_reads():
         use_root(tmp)
         kept, other = make_repo(tmp / "client-a", "web"), make_repo(tmp / "client-b", "web")
         agents.HISTORY.write_text(json.dumps({"at": time.time(), "id": "a", "name": "A", "project": "web", "family": "opus", "seconds": 5, "folder": str(kept)}) + "\n")
+        # Both callers start cold. The second publishes before the first reads the rewritten history.
         patch, inside, go = hold(places, "_history_lines", agents.HISTORY)
         got, done = [], []
         with patch:
@@ -304,7 +307,303 @@ def test_no_disk_is_read_while_the_name_lock_is_held():
                 held.setdefault(name, []).append(places._lock._is_owned())
                 return real(*args)
             return mock.patch.object(places.os.path if name == "exists" else places, name, look)
+        # Check lock ownership during each real filesystem operation.
         with spy("_identity", places._identity), spy("origin", places.origin), spy("_history_lines", places._history_lines), spy("exists", os.path.exists):
             names = [agents.repository(b), agents.label(a), agents.label(tmp / "link"), agents.label(fresh), agents.label(fresh)]
         assert names == ["pals", "pals", "pals", "fresh", "fresh"], names
         assert sorted(held) == ["_history_lines", "_identity", "exists", "origin"] and not any(any(v) for v in held.values()), held
+
+
+def saved_name(folder, name):
+    return json.dumps({"folder": str(folder), "project": name}) + "\n"
+
+
+def saved_workspaces(tmp):
+    a, b, c = (make_repo(Path(tmp) / team, "workspace") for team in ("team-a", "team-b", "team-c"))
+    agents.HISTORY.write_text(saved_name(a, "team-a/workspace") + saved_name(b, "workspace"))
+    return a, b, c
+
+
+def history_open(visit):
+    real_open = Path.open
+
+    def open_path(path, mode="r", *args, **kwargs):
+        if path == agents.HISTORY and mode == "rb":
+            return visit(lambda: real_open(path, mode, *args, **kwargs))
+        return real_open(path, mode, *args, **kwargs)
+
+    return mock.patch.object(Path, "open", open_path)
+
+
+def fail_history(attempts, operation=None, failures=1):
+    def visit(open_file):
+        attempts.append(operation)
+        if len(attempts) > failures:
+            return open_file()
+        if operation is None:
+            raise OSError(errno.EMFILE, "injected history open failure")
+
+        @contextmanager
+        def damaged():
+            with open_file() as stream:
+                file = mock.Mock(wraps=stream)
+                if operation in ("end seek", "start seek"):
+                    def seek(offset, whence=0):
+                        if whence == (2 if operation == "end seek" else 0):
+                            raise OSError(errno.EIO, "injected history seek failure")
+                        return stream.seek(offset, whence)
+                    file.seek.side_effect = seek
+                else:
+                    file.read.side_effect = (FileNotFoundError(errno.ENOENT, "injected missing stream")
+                                             if operation == "missing stream" else OSError(errno.EIO, "injected history read failure"))
+                yield file
+        return damaged()
+
+    return history_open(visit)
+
+
+def test_saved_room_name_retries_after_io_error():
+    for operation, failures in ((None, 1), (None, 2), ("end seek", 1), ("start seek", 1), ("read", 1), ("missing stream", 1)):
+        with tempfile.TemporaryDirectory() as tmp:
+            use_root(tmp)
+            a, b, c = saved_workspaces(tmp)
+            with agents.HISTORY.open("a") as history:
+                history.write("invalid JSON\n")
+            attempts = []
+            remote = "example.com/team-a/workspace"
+            with fail_history(attempts, operation, failures):
+                for i in range(failures):
+                    assert places.label(a, remote) == "workspace", (operation, i)
+                    assert not places._loaded[0], (operation, i)
+                    assert not places._known and not places._labels, (operation, i)
+                    assert len(attempts) == i + 1
+                assert places.label(a, remote) == "team-a/workspace", operation
+                assert places.label(b) == "workspace" and places.label(c) == "team-c/workspace"
+            assert places._labels["team-a/workspace"] == str(a) and places._labels["workspace"] == str(b)
+            assert len(attempts) == failures + 1
+
+
+def test_first_history_outcomes():
+    for contents in ("saved", "empty", "absent"):
+        with tempfile.TemporaryDirectory() as tmp:
+            use_root(tmp)
+            a = make_repo(Path(tmp) / "team-a", "workspace")
+            if contents != "absent":
+                agents.HISTORY.write_text(saved_name(a, "team-a/workspace") + "invalid JSON\n" if contents == "saved" else "")
+            name = "team-a/workspace" if contents == "saved" else "workspace"
+            attempts = []
+            with fail_history(attempts, failures=0):
+                assert places.label(a) == places.label(a) == name
+            assert places._loaded[0] and places._labels == {name: str(a)} and len(attempts) == 1
+
+    for operation in (None, "end seek", "start seek", "read", "missing stream"):
+        with tempfile.TemporaryDirectory() as tmp:
+            use_root(tmp)
+            history = agents.HISTORY
+            history.write_text(json.dumps({"at": NOON, "seconds": 10, "project": "workspace"}) + "\n")
+            with fail_history([], operation):
+                assert common._history_lines(history) == []
+            with fail_history([], operation):
+                assert agents.recap(history, NOON) == {"seconds": 0, "projects": []}
+
+
+def test_saved_names_use_only_the_history_tail():
+    for inside in (False, True):
+        with tempfile.TemporaryDirectory() as tmp:
+            use_root(tmp)
+            a, b, c = saved_workspaces(tmp)
+            padding = "x" * 1_000_002 + "\n"
+            row = saved_name(b, "workspace")
+            agents.HISTORY.write_text((padding + row if inside else row + padding) + saved_name(a, "Saved override"))
+            assert places.label(c) == ("team-c/workspace" if inside else "workspace")
+            assert (str(b) in places._known) == inside
+            assert places.label(a) == "Saved override"
+            assert places._labels["workspace"] == str(b if inside else c)
+
+
+@contextmanager
+def label_worker(folder, release, remote=None):
+    result = Future()
+
+    def lookup():
+        try:
+            result.set_result(places.label(folder, remote))
+        except BaseException as error:
+            result.set_exception(error)
+
+    thread = threading.Thread(target=lookup, daemon=True)
+    thread.start()
+    try:
+        yield result
+    finally:
+        release.set()
+        thread.join(5)
+        assert not thread.is_alive()
+        result.result()
+
+
+def test_failed_first_load_races_a_success():
+    for fail_first in (True, False):
+        with tempfile.TemporaryDirectory() as tmp:
+            use_root(tmp)
+            a, b, c = saved_workspaces(tmp)
+            inside, release = threading.Event(), threading.Event()
+
+            def visit(open_file):
+                first = not inside.is_set()
+                if first:
+                    inside.set()
+                    assert release.wait(5)
+                if first != fail_first:
+                    raise OSError(errno.EMFILE, "injected history open failure")
+                return open_file()
+
+            with history_open(visit), label_worker(b if fail_first else a, release) as held:
+                assert inside.wait(5)
+                with label_worker(a if fail_first else b, threading.Event()) as peer:
+                    assert peer.result(5) == "workspace"
+                    assert not held.done()
+                    if fail_first:
+                        assert not places._loaded[0] and not places._labels and not places._known
+                    else:
+                        assert places._loaded[0] and places._labels["workspace"] == str(b)
+                release.set()
+                assert held.result(5) == ("workspace" if fail_first else "team-a/workspace")
+            assert places.label(a) == "team-a/workspace" and places.label(b) == "workspace"
+            assert places.label(c) == "team-c/workspace" and places._labels["workspace"] == str(b)
+
+
+def test_failed_label_keeps_its_private_maps():
+    with tempfile.TemporaryDirectory() as tmp:
+        use_root(tmp)
+        _, b, c = saved_workspaces(tmp)
+        remote = "example.com/team-c/workspace"
+        clone = make_repo(Path(tmp) / "clone", "workspace")
+        for repo in (c, clone):
+            (repo / ".git/config").write_text(f'[remote "origin"]\n\turl = https://{remote}.git\n')
+        alias = Path(tmp) / "alias"
+        alias.symlink_to(c)
+        patch, inside, release = hold(places, "_identity", c)
+        attempts = []
+        with fail_history(attempts), patch, label_worker(c, release, remote) as held:
+            assert inside.wait(5)
+            with label_worker(b, threading.Event()) as peer:
+                assert peer.result(5) == "workspace"
+                assert not held.done() and places._loaded[0]
+                labels, known = places._labels.copy(), places._known.copy()
+                assert labels["workspace"] == str(b)
+            release.set()
+            assert held.result(5) == "workspace"
+        assert len(attempts) == 2
+        assert places._labels == labels and places._known == known
+        assert str(c) not in known and places._identity(c) not in known and ("remote", remote) not in known
+        assert places.repository(c) == places.label(alias) == places.repository(clone) == "team-c/workspace"
+        assert places.label(b) == "workspace"
+
+
+def test_bounded_name_retry():
+    for publish in (False, True):
+        with tempfile.TemporaryDirectory() as tmp:
+            use_root(tmp)
+            a, b, c = saved_workspaces(tmp)
+            attempts = []
+
+            @places.bounded(2)
+            def deferred():
+                for folder in (a, c):
+                    try:
+                        places.label(folder)
+                    except places.Pending:
+                        pass
+                    else:
+                        raise AssertionError("unreadable history must defer the name")
+                    assert places.provisional()
+                    if folder == a:
+                        assert len(attempts) == 1
+                        assert not places._loaded[0] and not places._labels and not places._known
+                        if publish:
+                            with label_worker(b, threading.Event()) as peer:
+                                assert peer.result(5) == "workspace"
+
+            @places.bounded(2)
+            def recovered():
+                assert places.label(a) == "team-a/workspace" and not places.provisional()
+
+            with fail_history(attempts):
+                deferred()
+                assert len(attempts) == 1 + publish
+                recovered()
+                assert len(attempts) == 2 and places._labels["workspace"] == str(b)
+
+
+def test_refresh_after_name_read_error():
+    for publish, fail_tokens in ((True, False), (False, False), (False, True)):
+        with tempfile.TemporaryDirectory() as tmp, ExitStack() as stack:
+            root = Path(tmp)
+            for name in ("_labels", "_known", "_rooms", "_digests", "_places", "_usage",
+                         "_followed", "_counted", "_leads", "lead_names", "_names"):
+                stack.enter_context(mock.patch.dict(getattr(agents, name), clear=True))
+            stack.callback(agents._loaded.__setitem__, 0, agents._loaded[0])
+            stack.enter_context(mock.patch.multiple(agents, **{
+                name: getattr(agents, name) for name in ("PROJECTS", "SESSIONS", "DATA", "HOME", "HISTORY", "claude", "_lookup")
+            }))
+            stack.enter_context(mock.patch.object(places, "HISTORY", places.HISTORY))
+            stack.enter_context(mock.patch.multiple(server, WEB=server.WEB, KEY_FILE=server.KEY_FILE,
+                                                    source=agents, shared={"state": {}, "previous": None}))
+            stack.enter_context(mock.patch.dict(os.environ, HOME=tmp, CODEX_HOME=str(root / "codex")))
+            use_root(root)
+            a, b, _ = saved_workspaces(root)
+            reply = {**text("Invented update"), "timestamp": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(NOON - 5)),
+                     "sessionId": "desk", "cwd": str(a)}
+            reply["message"].update(id="reply", usage={"input_tokens": 100})
+            transcript(root, "-test", "desk", [reply])
+            os.utime(agents.PROJECTS / "-test/desk.jsonl", (NOON - 5,) * 2)
+            (agents.SESSIONS / "desk.json").write_text(json.dumps({"sessionId": "desk", "statusUpdatedAt": (NOON - 5) * 1000}))
+            listing = [{"sessionId": "desk", "cwd": str(a), "name": "Desk", "status": "busy"}]
+            stack.enter_context(mock.patch.multiple(agents, PLAN=root / "plan.json", listing=lambda: listing))
+            clock = stack.enter_context(mock.patch.object(time, "time", return_value=NOON))
+            snapshot, read_history = agents.build_snapshot, places._history_lines
+            attempts, before_copy, stage = [], [], "seating"
+
+            def build():
+                nonlocal stage
+                current, lookup = snapshot()
+                if stage == "seating" and publish:
+                    before_copy.extend((current["rooms"][0]["project"], "desk" in places._rooms,
+                                        bool(places._labels), bool(places._known)))
+                    stage = "peer"
+                    before_copy.append(places.label(b))
+                stage = "tokens"
+                return current, lookup
+
+            def read(history, *args):
+                def visit(open_file):
+                    attempts.append(stage)
+                    if stage == "seating" or (stage == "tokens" and fail_tokens):
+                        raise OSError(errno.EMFILE, "injected room history open failure")
+                    return open_file()
+                with history_open(visit):
+                    return read_history(history, *args)
+
+            with mock.patch.object(agents, "build_snapshot", build), mock.patch.object(places, "_history_lines", read):
+                server.refresh()
+
+            state = server.shared["state"]
+            assert [(r["project"], [d["id"] for d in r["agents"]]) for r in state["rooms"]] == [("No project", ["desk"])]
+            assert "desk" not in places._rooms and server.shared["previous_folders"] == {}
+            assert attempts == ["seating", "peer" if publish else "tokens"]
+            if publish:
+                assert before_copy == ["No project", False, False, False, "workspace"]
+            where = "No project" if fail_tokens else "team-a/workspace"
+            assert state["tokens"] == {"total": 100, "projects": [{"project": where, "tokens": 100}]}
+            if fail_tokens:
+                assert not places._labels and not places._known and not places._loaded[0]
+            assert not [row for row in lines_of(agents.HISTORY) if row.get("id") == "desk"]
+
+            clock.return_value += 10
+            server.refresh()
+            state = server.shared["state"]
+            assert [(r["project"], [d["id"] for d in r["agents"]]) for r in state["rooms"]] == [("team-a/workspace", ["desk"])]
+            assert state["tokens"] == {"total": 100, "projects": [{"project": "team-a/workspace", "tokens": 100}]}
+            ended = [row for row in lines_of(agents.HISTORY) if row.get("id") == "desk"]
+            assert len(ended) == 1 and ended[0]["project"] == "No project" and "folder" not in ended[0]
