@@ -119,6 +119,20 @@ class Checks(unittest.TestCase):
             for rows in (xpc + rate, xpc, rate, rate.replace(b"64", b"1"), rate.replace(b"64", b"999")):
                 with patch.dict(answers, {job: (0, loaded.replace(header, header + rows), b"")}):
                     self.assertEqual(runner.identity(), original)
+            plist = plistlib.loads(runner.plist.read_bytes())
+            path_row = f"\t\tPATH => {plist['EnvironmentVariables']['PATH']}\n".encode()
+            valid = loaded.replace(header, header + rate, 1)
+            for name, row in (("OSLogRateLimit", rate), ("PATH", path_row)):
+                end = valid.index(row) + len(row) - 1
+                for separator in (b"\n", b"\r\n", b"\r", "\u2028".encode()):
+                    changed = valid[:end] + separator + valid[end + 1:]
+                    with self.subTest(name=name, separator=separator), patch.dict(answers, {job: (0, changed, b"")}):
+                        if separator == b"\n":
+                            self.assertEqual(runner.identity(), original)
+                        else:
+                            with redirect_stdout(StringIO()) as stdout, self.assertRaises(RuntimeError):
+                                runner.identity()
+                            self.assertTrue(stdout.getvalue().endswith("fail identity environment\n"))
             invalid = [rate + rate, xpc + xpc, xpc + rate + b"\t\tUNKNOWN => value\n",
                        xpc.replace(b"pixel-agent-pals", b"wrong") + rate]
             for value in ("", "0", "01", "1000", "9" * 400, "+1", "-1", " 1", "1 ", "1.5", "６４", "text"):
@@ -127,7 +141,6 @@ class Checks(unittest.TestCase):
                 with patch.dict(answers, {job: (0, loaded.replace(header, header + rows), b"")}):
                     with self.assertRaises(RuntimeError):
                         runner.identity()
-            plist = plistlib.loads(runner.plist.read_bytes())
             for name, value in plist["EnvironmentVariables"].items():
                 row = f"\t\t{name} => {value}\n".encode()
                 for replacement in (b"", f"\t\t{name} => wrong\n".encode()):
@@ -397,6 +410,20 @@ class Checks(unittest.TestCase):
                 install.assert_not_called()
 
         check(accept=True)
+        rows = "\t\tA => \n\t\tB => x \n"
+        self.assertEqual(runtime.environment_block(""), {})
+        self.assertEqual(runtime.environment_block(rows), {"A": "", "B": "x "})
+        for body in ("\n", rows + "\n", rows[:-1]):
+            with self.subTest(body=body), self.assertRaises(RuntimeError):
+                runtime.environment_block(body)
+        for body in ("", rows):
+            output = f"{domain} = {{\n\tenvironment = {{\n{body}\t}}\n}}\n".encode()
+            check(changes={("/bin/launchctl", "print", domain): (0, output, b"")}, accept=True)
+        for separator in "\r\v\f\x1c\x1d\x1e\x85\u2028\u2029":
+            with self.subTest(separator=separator):
+                body = f"\t\tA => x{separator}\t\tCODEX_HOME => /other\n"
+                output = f"{domain} = {{\n\tenvironment = {{\n{body}\t}}\n}}\n".encode()
+                check(changes={("/bin/launchctl", "print", domain): (0, output, b"")})
         self.assertEqual(list(home.iterdir()), [])
         check(dict(env, HOST_ENVIRONMENT="self-hosted"))
         check(effective=uid + 1)

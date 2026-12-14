@@ -153,8 +153,10 @@ def definition_blocks(output, name):
 
 def environment_block(body):
     fields = {}
-    for line in body.splitlines():
-        match = re.fullmatch(r"\t\t([^\s=]+) => (.*)", line)
+    rows = body.split("\n")
+    require(rows.pop() == "")
+    for line in rows:
+        match = re.fullmatch(r"\t\t([^\s=]+) => ([^\r\v\f\x1c-\x1e\x85\u2028\u2029]*)", line)
         require(match and match[1] not in fields)
         fields[match[1]] = match[2]
     return fields
