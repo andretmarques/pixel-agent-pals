@@ -1,5 +1,5 @@
 """Claude project coordinators stand in the strip with a name tag. Their threads keep their rooms and use desks."""
-import html, os, re
+import html, os, re, stat
 
 from common import _items, parse, plural
 from clean import INVISIBLE, _shorten
@@ -35,11 +35,11 @@ def coordinator(path):
 
 def _observation(path):
     try:
-        stat = path.stat()
-        size = stat.st_size
+        info = path.stat()
+        size = info.st_size
         kept = _leads.get(path)
         if kept and (kept[2] or kept[0] == size):
-            return kept[1], kept[3], stat.st_mtime
+            return kept[1], kept[3], info
         with open(path, "rb") as f:
             lines = f.read(1_000_000).split(b"\n")
     except (OSError, AttributeError):
@@ -75,22 +75,32 @@ def _observation(path):
     final = (decided and (not sender or project is not None)) or size >= 1_000_000
     project = project if sender else None
     _leads[path] = (size, found, final, project)
-    return found, project, stat.st_mtime
+    return found, project, info
 
 
 def replaced(logs):
-    """Replacement requires two distinct project IDs with the same source name. Each ID's listed logs must supply exactly one
-    source spelling for its selected nonempty display label. The latest listed log modification for the older ID must strictly
-    precede the earliest for the newer ID. A quiet log can hide a busy thread, so this shortcut can miss overlapping work.
+    """Replacement requires two distinct project IDs with the same source name. Each ID's known listed logs must be readable
+    regular files and supply exactly one source spelling for its selected nonempty display label. The older ID's last
+    modification must strictly precede the newer ID's first. A quiet log can hide a busy thread, so this shortcut can miss overlapping work.
     Revisit this rule if people need to run same-name projects together. On the first snapshot without the thread, history can
     close a known Working stretch. Earlier entries stay, and continued absence adds nothing. If no snapshot saw it Working,
     there is no stretch to close."""
     spans, spellings = {}, {}
+    incomplete = set()
     for log in logs:
-        lead, project, mtime = _observation(log)
-        # A cached parse can still seat its coordinator after the log loses read access.
-        if project is None or not os.access(log, os.R_OK):
+        lead, project, info = _observation(log)
+        # A cached ID can flag an incomplete span, but its spelling cannot prove replacement.
+        if info is None:
+            kept = _leads.get(log)
+            if kept:
+                incomplete.add(kept[1])
             continue
+        if project is None:
+            continue
+        if not stat.S_ISREG(info.st_mode) or not os.access(log, os.R_OK):
+            incomplete.add(lead)
+            continue
+        mtime = info.st_mtime
         label, _, source = project
         first, last = spans.get(lead, (mtime, mtime))
         spans[lead] = min(first, mtime), max(last, mtime)
@@ -99,7 +109,7 @@ def replaced(logs):
     eligible = {}
     for lead in spans:
         choices = spellings.get((lead, lead_names.get(lead)), ())
-        if len(choices) == 1:
+        if lead not in incomplete and len(choices) == 1:
             eligible[lead] = next(iter(choices))
     return {old for old, source in eligible.items() for new, other in eligible.items()
             if source == other and spans[old][1] < spans[new][0]}

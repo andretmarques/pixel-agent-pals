@@ -274,6 +274,49 @@ def test_warm_unreadable_log_cannot_change_replacement():
                 assert agents.coordinator(unreadable) == project, "warm coordinator consumers keep their team"
 
 
+def test_incomplete_listed_project_cannot_replace_or_be_replaced():
+    with tempfile.TemporaryDirectory() as tmp:
+        root = use_root(tmp)
+        a, b = "chan_01A", "chan_01B"
+        logs = []
+        for sid, project, stamp in (("first", a, 10), ("peer", b, 20), ("sibling", a, 30)):
+            transcript(root, "-x-app", sid, [spawned("session_01Demo"), named("Release 1", project)])
+            log = agents.transcript(sid)
+            os.utime(log, (stamp, stamp))
+            assert agents.coordinator(log) == project
+            logs.append(log)
+        first, peer, sibling = logs
+        assert leads.replaced(logs) == set(), "the sibling overlaps the peer"
+
+        def check(reason):
+            for stamp, older in ((20, a), (5, b)):
+                os.utime(peer, (stamp, stamp))
+                with mock.patch.object(leads, "open", side_effect=AssertionError, create=True):
+                    assert leads.replaced([first, peer]) == {older}, "unlisted siblings do not count"
+                    for listed in (logs, logs[::-1]):
+                        gone = leads.replaced(listed)
+                        assert not gone, (reason, older, gone)
+
+        with mock.patch.object(os, "access", side_effect=lambda path, mode: path != sibling):
+            check("unreadable sibling")
+
+        stat = Path.stat
+
+        def denied(path, *args, **kwargs):
+            if path == sibling:
+                raise PermissionError(path)
+            return stat(path, *args, **kwargs)
+
+        with mock.patch.object(Path, "stat", denied):
+            check("failed stat")
+        sibling.unlink()
+        check("missing sibling")
+        sibling.mkdir()
+        os.utime(sibling, (1, 1))
+        assert leads.replaced([sibling, peer]) == set(), "a directory cannot supply a cached name"
+        check("directory at the cached path")
+
+
 def test_replacement_uses_successful_log_stat_including_epoch():
     with tempfile.TemporaryDirectory() as tmp:
         root = use_root(tmp)
