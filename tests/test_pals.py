@@ -25,10 +25,12 @@ def test_plan_comes_from_the_status_line():
             agents.PLAN = kept
 
 
-def run_statusline(home, stdin, *args):
+def run_statusline(home, stdin, *args, snippet=None):
     """The real command, in its own process, with its files in a temporary folder."""
     env = {**os.environ, "PIXEL_AGENT_PALS_HOME": str(home)}
-    return subprocess.run([sys.executable, str(Path(pals.__file__)), "statusline", *args], input=stdin, capture_output=True, env=env, timeout=60)
+    cmd = [sys.executable, str(Path(pals.__file__)), "statusline", *args] if snippet is None else [sys.executable, "-c", snippet]
+    cwd = None if snippet is None else Path(pals.__file__).parent
+    return subprocess.run(cmd, input=stdin, capture_output=True, env=env, cwd=cwd, timeout=60)
 
 
 def limits(five, week=140):
@@ -38,8 +40,7 @@ def limits(five, week=140):
 def test_statusline_loads_neither_the_server_nor_the_qr_code():
     with tempfile.TemporaryDirectory() as tmp:
         code = "import sys, pals; sys.argv = ['pals', 'statusline']; pals.main(); print(sorted({'server', 'qr'} & set(sys.modules)))"
-        env = {**os.environ, "PIXEL_AGENT_PALS_HOME": tmp}
-        r = subprocess.run([sys.executable, "-c", code], input=b"{}", capture_output=True, env=env, cwd=Path(pals.__file__).parent, timeout=60)
+        r = run_statusline(tmp, b"{}", snippet=code)
         assert r.returncode == 0 and r.stdout.decode().splitlines()[-1] == "[]", r
 
 
