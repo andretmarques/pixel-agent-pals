@@ -11,7 +11,7 @@ from pathlib import Path
 
 import agents  # looked up at call time: agents.py will import this module
 from clean import INVISIBLE, PREFIX, _asked, _condense, _headline, _shorten, _title
-from common import _number, codex_folder, parse
+from common import codex_folder, parse
 from turns import describe_tool
 
 HEAD = 1_000_000  # bytes read from a log's start, as agents.first_request reads
@@ -269,8 +269,9 @@ def _context(payload):
     info = _dict(payload.get("info"))
     used = _dict(info.get("last_token_usage")).get("total_tokens")
     window = info.get("model_context_window")
-    if _number(used) and _number(window) and used >= 0 and window > 0:
-        return round(float(min(used, window) / window), 2)
+    maximum = 2 ** 63 - 1
+    if type(used) is int and type(window) is int and 0 <= used <= maximum and 0 < window <= maximum:
+        return round(min(used, window) / window, 2)
     return None
 
 
@@ -489,7 +490,7 @@ def _collect(now, mode):
                 agent.update(model=model_name(facts.ctx.get("model")), context=facts.context, pulls=list(facts.pulls))
                 roots[sid] = (agent, cwd, _projects(facts.calls, cwd, home), list(facts.steps), facts.message)
             elif mode == "studio":
-                agent["model"] = model_name(facts.ctx.get("model"))
+                agent.update(model=model_name(facts.ctx.get("model")), context=facts.context)
                 roots[sid] = (agent, cwd, [], [], facts.message)
             else:
                 roots[sid] = (agent, cwd)
