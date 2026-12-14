@@ -21,6 +21,7 @@ COVERED = {
     "rooms": ("each project is a room",), "project": ("each project is a room",), "agents": ("each agent",),
     "name": ("shows the agent's name", "name you gave"), "family": ("the hat tells you the model",), "model": ("name, model, effort, status",),
     "effort": ("name, model, effort, status",), "state": ("name, model, effort, status",), "activity": ("speech bubble",), "progress": ("task list",),
+    "action": ("open in codex",),
     "since": ("time on the task",), "link": ("open in claude",), "subagents": ("helpers",), "steps": ("recent steps",), "message": ("last message",),
     "lead": ("coordinator",), "team": ("its threads",),
     "done": ("finished its turn",), "context": ("context window",), "trouble": ("test or build",), "pulls": ("pull request",),
@@ -384,6 +385,8 @@ def test_a_new_key_of_the_page_fails_until_it_is_listed():
     fails(check_keys(README, keys, {**COVERED, "an old key": "gone"}), "no longer receives")
     fails(check_keys(README, keys, {**COVERED, "message": ("an unwritten phrase",)}), "says anything about 'message'")
     fails(check_keys(README.replace("last message", "last note"), keys, COVERED), "'message'")
+    for phrase, key in (("open in codex", "action"), ("open in claude", "link")):
+        fails(check_keys(README.lower().replace(phrase, ""), keys, COVERED), f"'{key}'")
     fails(check_keys(README, {"now"}, {"now": "x", "id": "y"}), "lists 'id'")
 
 
