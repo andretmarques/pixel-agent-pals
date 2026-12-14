@@ -1,0 +1,699 @@
+"""Check the first Codex-only install on a dedicated hosted Ubuntu account."""
+import errno
+import http.client
+import json
+import math
+import os
+import pwd
+import re
+import secrets
+import shutil
+import signal
+import socket
+import stat
+import subprocess
+import sys
+import tarfile
+import time
+from contextlib import contextmanager
+from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+SYSTEM_PATH = "/usr/bin:/bin"
+SYSTEMCTL = "/usr/bin/systemctl"
+LOGINCTL = "/usr/bin/loginctl"
+PYTHON = "/usr/bin/python3"
+UNIT = "pixel-agent-pals.service"
+PREFIX = "pixel-agent-pals/"
+FIXTURE_STAGES = ("install", "service", "assets", "empty", "desk", "reply", "denials", "reopen", "uninstall")
+REPLY = "The tide is rising."
+SIGNALS = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
+retirement_deadline = None
+command_env = {"PATH": SYSTEM_PATH}
+interrupt_pending = False
+interrupt_deferred = False
+
+
+@dataclass(frozen=True)
+class Account:
+    name: str
+    uid: int
+    home: Path
+
+    @property
+    def runtime(self):
+        return Path("/run/user") / str(self.uid)
+
+    @property
+    def linger(self):
+        return Path("/var/lib/systemd/linger") / self.name
+
+    @property
+    def manager(self):
+        return f"user@{self.uid}.service"
+
+
+def require(condition):
+    if not condition:
+        raise RuntimeError
+
+
+def remaining(deadline, limit):
+    left = limit if deadline is None else min(limit, deadline - time.monotonic())
+    if left <= 0:
+        raise TimeoutError
+    return left
+
+
+def pause(deadline):
+    time.sleep(remaining(deadline, 0.5))
+
+
+def run(*argv, data=None, env=None, cwd="/", timeout=10, deadline=None, check=True):
+    return subprocess.run(
+        argv, input=data, stdin=subprocess.DEVNULL if data is None else None,
+        capture_output=True, check=check, cwd=cwd,
+        env=command_env if env is None else env,
+        timeout=remaining(retirement_deadline, remaining(deadline, timeout)),
+    )
+
+
+@contextmanager
+def stage(label):
+    start = time.monotonic()
+    try:
+        yield
+    except BaseException:
+        print(f"fail {label}", flush=True)
+        raise
+    print(f"pass {label} {time.monotonic() - start:.3f}s", flush=True)
+
+
+def preflight() -> bytes:
+    env = os.environ
+    require(sys.platform == "linux" and os.getuid() != 0 and os.geteuid() == os.getuid()
+            and env.get("GITHUB_ACTIONS") == "true" and env.get("RUNNER_ENVIRONMENT") == "github-hosted")
+    require(re.search(r'^ID=(?:"ubuntu"|ubuntu)$', Path("/etc/os-release").read_text(), re.M))
+    require(Path("/proc/1/comm").read_text().strip() == "systemd")
+    run(SYSTEMCTL, "is-active", "--quiet", "systemd-logind.service")
+    expected = env.get("EXPECTED_SHA", "")
+    require(re.fullmatch(r"[a-f0-9]{40}", expected))
+    event = env.get("GITHUB_EVENT_NAME")
+    if event == "pull_request":
+        declared = json.loads(Path(env["GITHUB_EVENT_PATH"]).read_bytes())["pull_request"]["head"]["sha"]
+    else:
+        require(event == "push" and env.get("GITHUB_REF") == "refs/heads/main")
+        declared = env.get("GITHUB_SHA")
+    require(declared == expected)
+    cwd = Path(__file__).resolve().parents[1]
+    require(run("git", "rev-parse", "HEAD", cwd=cwd).stdout == expected.encode() + b"\n")
+    require(not run("git", "status", "--porcelain", "--untracked-files=no", cwd=cwd).stdout)
+    archive = run("git", "archive", "--format=tar.gz", f"--prefix={PREFIX}", "HEAD", cwd=cwd).stdout
+    print(f"HEAD {expected}", flush=True)
+    return archive
+
+
+def passwd(get, key):
+    try:
+        return get(key)
+    except KeyError:
+        return None
+
+
+def records(account):
+    return passwd(pwd.getpwnam, account.name), passwd(pwd.getpwuid, account.uid)
+
+
+def present(path):
+    try:
+        path.lstat()
+        return True
+    except FileNotFoundError:
+        return False
+
+
+def home_present(account):
+    try:
+        info = account.home.lstat()
+    except FileNotFoundError:
+        return False
+    require(stat.S_ISDIR(info.st_mode) and info.st_uid == account.uid)
+    return True
+
+
+def lookup(account: Account, *, home_required=True) -> Account:
+    by_name, by_uid = records(account)
+    require(by_name is not None and by_name == by_uid)
+    found = Account(by_name.pw_name, by_name.pw_uid, Path(by_name.pw_dir))
+    require(found == account)
+    require(home_present(account) or not home_required)
+    return found
+
+
+def admin(*argv, **options):
+    return run("/usr/bin/sudo", "-n", "--", *argv, **options)
+
+
+def manager_state(account, deadline=None):
+    return run(SYSTEMCTL, "show", "-p", "ActiveState", "--value", account.manager, deadline=deadline).stdout
+
+
+def reserve() -> Account:
+    for _ in range(10):
+        name = "pals" + secrets.token_hex(6)
+        account = Account(name, 20000 + secrets.randbelow(10000), Path("/home") / name)
+        if records(account) == (None, None):
+            return account
+    raise RuntimeError
+
+
+def provision(account: Account) -> None:
+    require(re.fullmatch(r"pals[a-f0-9]{12}", account.name)
+            and 20000 <= account.uid <= 29999 and account.uid != os.getuid()
+            and account.home == Path("/home") / account.name)
+    require(records(account) == (None, None) and not any(
+        present(path) for path in (account.home, account.linger, account.runtime)
+    ) and manager_state(account) == b"inactive\n")
+    argv = ("/usr/bin/timeout", "--foreground", "--kill-after=1s", "60s",
+            "/usr/sbin/useradd", "--no-log-init", "--uid", str(account.uid),
+            "--home-dir", str(account.home),
+            "--create-home", "--gid", "users", "--password", "!", "--", account.name)
+    try:
+        result = admin(*argv, timeout=65, check=False)
+    except subprocess.TimeoutExpired:
+        print("fail creator-unconfirmed", flush=True)
+        raise
+    if not 0 <= result.returncode <= 124:
+        print("fail creator-unconfirmed", flush=True)
+    if result.returncode == 124:
+        print("fail creator-timeout", flush=True)
+    result.check_returncode()
+    require(lookup(account) == account)
+
+
+def fixture_env(account):
+    return {
+        "HOME": str(account.home), "USER": account.name, "LOGNAME": account.name,
+        "PATH": f"{account.home}/.local/bin:{SYSTEM_PATH}",
+        "XDG_RUNTIME_DIR": str(account.runtime),
+        "DBUS_SESSION_BUS_ADDRESS": f"unix:path={account.runtime}/bus",
+    }
+
+
+def as_fixture(account, *argv, **options):
+    require(lookup(account) == account)
+    return run("/usr/bin/sudo", "-n", "-u", f"#{account.uid}", "--", "/usr/bin/env", "-i",
+               *(f"{name}={value}" for name, value in fixture_env(account).items()), *argv, **options)
+
+
+def start_manager(account: Account) -> None:
+    deadline = time.monotonic() + 30
+    require(not present(account.runtime) and not present(account.linger))
+    as_fixture(account, "/usr/bin/chmod", "0700", str(account.home), deadline=deadline)
+    require(as_fixture(account, "/usr/bin/stat", "-c", "%a", str(account.home), deadline=deadline).stdout == b"700\n")
+    require(lookup(account) == account)
+    require(manager_state(account, deadline) == b"inactive\n"
+            and not present(account.runtime) and not present(account.linger))
+    admin(LOGINCTL, "enable-linger", account.name, deadline=deadline)
+    require(lookup(account) == account)
+    check_linger(account)
+    runtime_present(account, private=True)
+    admin(SYSTEMCTL, "start", account.manager, deadline=deadline)
+    while True:
+        if manager_state(account, deadline) == b"active\n":
+            info = as_fixture(account, "/usr/bin/stat", "-c", "%u:%F:%a", str(account.runtime),
+                              str(account.runtime / "bus"), deadline=deadline, check=False)
+            if info.returncode == 0:
+                formats = f"{account.uid}:directory:700\n{account.uid}:socket:[0-7]{{3,4}}\n".encode()
+                require(re.fullmatch(formats, info.stdout))
+                bus = as_fixture(account, SYSTEMCTL, "--user", "show-environment", deadline=deadline, check=False)
+                if bus.returncode == 0:
+                    return
+        pause(deadline)
+
+
+def service_paths(home):
+    data = home / ".local/share/pixel-agent-pals"
+    user_units = home / ".config/systemd/user"
+    return data, home / ".local/bin/pixel-agent-pals", user_units / UNIT, user_units / "default.target.wants" / UNIT
+
+
+def runtime_present(account, *, private=False):
+    try:
+        info = account.runtime.lstat()
+    except FileNotFoundError:
+        return False
+    require(info.st_uid == account.uid and stat.S_ISDIR(info.st_mode)
+            and (not private or stat.S_IMODE(info.st_mode) == 0o700))
+    return True
+
+
+def check_linger(account: Account) -> None:
+    info = account.linger.lstat()
+    require(info.st_uid == 0 and stat.S_ISREG(info.st_mode))
+
+
+def unit_properties(*names, deadline=None):
+    options = [f"--property={name}" for name in names]
+    output = run(SYSTEMCTL, "--user", "show", "--all", *options, UNIT, deadline=deadline).stdout.decode()
+    properties = dict(line.split("=", 1) for line in output.splitlines())
+    require(set(names) <= properties.keys())
+    return properties
+
+
+def stop_manager(account: Account) -> None:
+    first = None
+    require(lookup(account, home_required=False) == account)
+    runtime_present(account)
+    if present(account.linger):
+        check_linger(account)
+        try:
+            admin(LOGINCTL, "disable-linger", account.name)
+        except Exception as error:
+            first = error
+    require(lookup(account, home_required=False) == account)
+    runtime = runtime_present(account)
+    if manager_state(account) != b"inactive\n" or runtime:
+        require(lookup(account, home_required=False) == account)
+        # Linger removal can race with termination. Verify the end state below.
+        admin(LOGINCTL, "terminate-user", str(account.uid), check=False)
+    while manager_state(account) != b"inactive\n" or runtime_present(account) or present(account.linger):
+        require(lookup(account, home_required=False) == account)
+        pause(retirement_deadline)
+    if first is not None:
+        raise first
+
+
+def remove_account(account: Account) -> None:
+    require(lookup(account, home_required=False) == account)
+    require(manager_state(account) == b"inactive\n" and not present(account.runtime) and not present(account.linger))
+    require(lookup(account, home_required=False) == account)
+    options = ("--remove",) if home_present(account) else ()
+    admin("/usr/sbin/userdel", *options, "--", account.name)
+    require(records(account) == (None, None) and not present(account.home)
+            and manager_state(account) == b"inactive\n"
+            and not present(account.runtime) and not present(account.linger))
+
+
+def retire(account: Account) -> None:
+    global retirement_deadline
+    require(lookup(account, home_required=False) == account)
+    retirement_deadline = time.monotonic() + 60
+    first = None
+    try:
+        for action in (stop_manager, remove_account):
+            try:
+                require(lookup(account, home_required=False) == account)
+                action(account)
+            except Exception as error:
+                if first is None:
+                    first = error
+        if first is not None:
+            raise first
+    finally:
+        retirement_deadline = None
+
+
+def interrupt(*_):
+    global interrupt_pending
+    interrupt_pending = True
+    if not interrupt_deferred and sys.exc_info()[0] is None:
+        raise KeyboardInterrupt
+
+
+def check_interruption():
+    if interrupt_pending:
+        raise KeyboardInterrupt
+
+
+def exercise(account: Account, archive: bytes) -> None:
+    global interrupt_deferred
+    interrupt_deferred = True
+    owned = False
+    first = None
+    try:
+        with stage("provision"):
+            provision(account)
+            owned = True
+        try:
+            interrupt_deferred = False
+            check_interruption()
+            with stage("manager"):
+                require(lookup(account) == account)
+                start_manager(account)
+            with stage("fixture"):
+                run_fixture(account, archive)
+        finally:
+            interrupt_deferred = True
+    except BaseException as error:
+        first = error
+        raise
+    finally:
+        try:
+            if owned:
+                try:
+                    with stage("retirement"):
+                        retire(account)
+                except BaseException:
+                    if first is None:
+                        raise
+            if first is None:
+                check_interruption()
+        finally:
+            interrupt_deferred = False
+
+
+def run_fixture(account, archive):
+    write = ('import os,sys,pathlib; os.umask(0o077); '
+             'f=(pathlib.Path.home()/sys.argv[1]).open("xb"); f.write(sys.stdin.buffer.read()); f.close()')
+    for name, content in (("check.py", Path(__file__).read_bytes()), ("source.tar.gz", archive)):
+        as_fixture(account, PYTHON, "-IB", "-c", write, name, data=content)
+    result = as_fixture(account, PYTHON, "-IB", str(account.home / "check.py"),
+                        "--fixture", str(account.uid), timeout=240, check=False)
+    passed = 0
+    for line in result.stdout.splitlines():
+        if passed == len(FIXTURE_STAGES):
+            break
+        label = FIXTURE_STAGES[passed]
+        match = re.fullmatch(rb"pass " + label.encode() + rb" ([0-9]{1,3}\.[0-9]{3})s", line)
+        if match:
+            print(f"pass {label} {match[1].decode()}s", flush=True)
+            passed += 1
+        else:
+            if line == b"fail " + label.encode():
+                print(f"fail {label}", flush=True)
+            break
+    require(result.returncode == 0 and passed == len(FIXTURE_STAGES)
+            and len(result.stdout.splitlines()) == passed)
+
+
+def archive_member(archive, name):
+    with tarfile.open(archive, "r:gz") as source:
+        member = source.getmember(PREFIX + name)
+        require(member.isreg() and member.size > 0)
+        return source.extractfile(member).read()
+
+
+def free_port():
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        return sock.getsockname()[1]
+
+
+def saved_link(output):
+    data, _, _, _ = service_paths(Path.home())
+    saved = json.loads((data / "settings.json").read_bytes())
+    port, key = saved["port"], (data / "key").read_text().strip()
+    require(saved["wifi"] is False and type(port) is int and 1024 <= port <= 65535
+            and re.fullmatch(r"[a-zA-Z0-9_-]+", key))
+    links = [line for line in output.splitlines() if line.startswith(b"The studio:")]
+    require(links == [f"The studio: http://localhost:{port}/{key}/".encode()])
+    return port, key
+
+
+def install(archive: Path) -> tuple[int, str]:
+    script = Path.home() / "install.sh"
+    with script.open("xb") as file:
+        file.write(archive_member(archive, "install.sh"))
+    result = run("/bin/sh", str(script), "--local", "--port", str(free_port()),
+                 env={**command_env, "PIXEL_AGENT_PALS_SOURCE": archive.as_uri()}, timeout=90)
+    discovery = [line for line in result.stdout.splitlines()
+                 if line.startswith((b"It shows your ", b"Neither Claude Code nor Codex"))]
+    require(discovery == [b"It shows your Codex sessions."])
+    return saved_link(result.stdout)
+
+
+def main_pid(deadline):
+    pid = int(unit_properties("MainPID", deadline=deadline)["MainPID"])
+    require(pid > 0)
+    return pid
+
+
+def listening(pid, port):
+    descriptors = Path(f"/proc/{pid}/fd")
+    nodes = set()
+    for fd in descriptors.iterdir():
+        try:
+            nodes.add(os.readlink(fd))
+        except FileNotFoundError:
+            continue
+    local = f"0100007F:{port:04X}"
+    for line in Path("/proc/net/tcp").read_text().splitlines()[1:]:
+        fields = line.split()
+        if fields[1] == local and fields[3] == "0A" and f"socket:[{fields[9]}]" in nodes:
+            return True
+    return False
+
+
+def service(port: int) -> int:
+    deadline = time.monotonic() + 15
+    home, uid = Path.home(), os.getuid()
+    data, cli, fragment, wants = service_paths(home)
+    while True:
+        enabled = run(SYSTEMCTL, "--user", "is-enabled", UNIT, deadline=deadline, check=False)
+        active = run(SYSTEMCTL, "--user", "is-active", UNIT, deadline=deadline, check=False)
+        if (enabled.returncode, enabled.stdout, active.returncode, active.stdout) == (0, b"enabled\n", 0, b"active\n"):
+            unit = unit_properties("FragmentPath", "MainPID", deadline=deadline)
+            require(unit["FragmentPath"] == str(fragment))
+            info = fragment.lstat()
+            require(info.st_uid == uid and stat.S_ISREG(info.st_mode))
+            for link, target in ((cli, data / "run"), (wants, fragment)):
+                info = link.lstat()
+                require(info.st_uid == uid and stat.S_ISLNK(info.st_mode) and link.resolve(strict=True) == target)
+            pid = int(unit["MainPID"])
+            if pid > 0:
+                proc = Path(f"/proc/{pid}")
+                try:
+                    require(proc.stat().st_uid == uid)
+                    require((proc / "cmdline").read_bytes().split(b"\0") ==
+                            [PYTHON.encode(), os.fsencode(data / "app/pals.py"), b"serve", b""])
+                    if listening(pid, port):
+                        return pid
+                except FileNotFoundError:
+                    pass
+        pause(deadline)
+
+
+def fetch(port, key, path, deadline, status=200):
+    timeout = remaining(deadline, 2)
+    peer = http.client.HTTPConnection("127.0.0.1", port, timeout=timeout)
+    signal.setitimer(signal.ITIMER_REAL, timeout)
+    try:
+        peer.request("GET", f"/{key}/{path}")
+        response = peer.getresponse()
+        require(response.status == status)
+        limit = 4 * 1024 * 1024
+        body = response.read(limit + 1)
+        require(len(body) <= limit)
+        return response.headers.get_content_type(), body
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        peer.close()
+
+
+def state(port, key, deadline):
+    _, body = fetch(port, key, "state.json", deadline)
+    row = json.loads(body)
+    require(isinstance(row, dict) and "error" not in row and isinstance(row["rooms"], list)
+            and isinstance(row["home"], list))
+    now = row["now"]
+    require(now is None or (type(now) in (int, float) and math.isfinite(now) and now > 0))
+    return row
+
+
+def seed(home):
+    codex = home / ".codex"
+    harbor = home / "harbor"
+    harbor.mkdir()
+    cwd = str(harbor)
+    end = datetime.now(timezone.utc)
+    records = [
+        ("session_meta", dict(id="tide", source="cli", cwd=cwd)),
+        ("event_msg", dict(type="task_started")),
+        ("turn_context", dict(model="gpt-6.2-sol", cwd=cwd)),
+        ("event_msg", dict(type="task_complete", last_agent_message="The tide is low.")),
+        ("event_msg", dict(type="task_started")),
+        ("turn_context", dict(model="gpt-6.2-sol", cwd=cwd)),
+        ("response_item", dict(type="message", role="assistant", content=[dict(type="output_text", text=REPLY)])),
+        ("event_msg", dict(type="task_complete")),
+    ]
+    log = codex / end.strftime("sessions/%Y/%m/%d/rollout-%Y-%m-%dT%H-%M-%S-tide.jsonl")
+    log.parent.mkdir(parents=True)
+    index = codex / "session_index.jsonl"
+    lines = [dict(timestamp=(end - timedelta(seconds=len(records) - i - 1)).isoformat(), type=kind, payload=payload)
+             for i, (kind, payload) in enumerate(records)]
+    inputs = {
+        index: (json.dumps(dict(id="tide", thread_name="Tide", updated_at=end.isoformat())) + "\n").encode(),
+        log: "".join(json.dumps(line) + "\n" for line in lines).encode(),
+    }
+    for path, body in inputs.items():
+        new = path.with_suffix(".new")
+        with new.open("xb") as file:
+            file.write(body)
+        new.replace(path)
+    return inputs
+
+
+def desk_matches(row):
+    desks = [desk for room in row["rooms"] for desk in room["agents"]]
+    return (len(desks) == 1 and not row["home"] and
+            (desks[0]["id"], desks[0]["name"], desks[0]["family"]) == ("tide", "Tide", "codex-sol"))
+
+
+def check_detail(detail: dict) -> None:
+    if not isinstance(detail, dict) or (detail.get("id"), detail.get("family"), detail.get("message")) != ("tide", "codex-sol", REPLY):
+        raise ValueError
+
+
+def read_detail(port, key, deadline):
+    _, body = fetch(port, key, "agent/tide.json", deadline)
+    check_detail(json.loads(body))
+
+
+def observe(port: int, key: str, archive: Path) -> dict[Path, bytes]:
+    with stage("assets"):
+        deadline = time.monotonic() + 12
+        for path in ("", "scan"):
+            media, body = fetch(port, key, path, deadline)
+            require(media == "text/html" and body)
+        for path, media in (("studio.css", "text/css"), ("studio.js", "text/javascript"), ("art.js", "text/javascript")):
+            require(fetch(port, key, path, deadline) == (media, archive_member(archive, "web/" + path)))
+    with stage("empty"):
+        deadline = time.monotonic() + 25
+        while True:
+            empty = state(port, key, deadline)
+            require(empty["rooms"] == empty["home"] == [])
+            if empty["now"] is not None:
+                break
+            pause(deadline)
+    with stage("desk"):
+        inputs = seed(Path.home())
+        deadline = time.monotonic() + 25
+        while True:
+            row = state(port, key, deadline)
+            require(row["now"] is not None and row["now"] >= empty["now"] and not row["home"])
+            if row["rooms"]:
+                require(row["now"] > empty["now"] and desk_matches(row))
+                break
+            pause(deadline)
+    with stage("reply"):
+        read_detail(port, key, deadline)
+    with stage("denials"):
+        wrong = ("B" if key[0] == "A" else "A") + key[1:]
+        deadline = time.monotonic() + 10
+        for path in ("", "scan", "state.json", "agent/tide.json"):
+            fetch(port, wrong, path, deadline, status=404)
+    return inputs
+
+
+def reopen(port: int, key: str, pid: int) -> None:
+    home = Path.home()
+    _, cli, _, _ = service_paths(home)
+    missing = (home / "absent-codex", home / "absent-claude")
+    require(not any(present(path) for path in missing))
+    proc_env = Path(f"/proc/{pid}/environ")
+    before = proc_env.read_bytes()
+    require(before and not any(entry.startswith((b"CODEX_HOME=", b"CLAUDE_CONFIG_DIR="))
+                               for entry in before.split(b"\0")))
+    result = run(str(cli), env={**command_env, "CODEX_HOME": str(missing[0]), "CLAUDE_CONFIG_DIR": str(missing[1])})
+    require(saved_link(result.stdout) == (port, key))
+    deadline = time.monotonic() + 25
+    previous = None
+    while True:
+        require(main_pid(deadline) == pid)
+        row = state(port, key, deadline)
+        require(row["now"] is not None and desk_matches(row))
+        read_detail(port, key, deadline)
+        if previous is None:
+            previous = row["now"]
+        elif row["now"] > previous:
+            require(main_pid(deadline) == pid and proc_env.read_bytes() == before
+                    and not any(present(path) for path in missing))
+            require(saved_link(result.stdout) == (port, key))
+            return
+        else:
+            require(row["now"] == previous)
+        pause(deadline)
+
+
+def connect_result(port, deadline):
+    with socket.socket() as sock:
+        sock.settimeout(remaining(deadline, 2))
+        return sock.connect_ex(("127.0.0.1", port))
+
+
+def uninstall(port: int, pid: int, inputs: dict[Path, bytes]) -> None:
+    home = Path.home()
+    data, cli, fragment, wants = service_paths(home)
+    run(str(cli), "uninstall")
+    deadline = time.monotonic() + 15
+    paths = (cli, fragment, wants, data / "run", data / "app", data / "key",
+             data / "settings.json", Path(f"/proc/{pid}"))
+    while True:
+        unit = unit_properties("ActiveState", deadline=deadline)
+        if (unit["ActiveState"] == "inactive" and not any(present(path) for path in paths)
+                and connect_result(port, deadline) == errno.ECONNREFUSED):
+            record = pwd.getpwuid(os.getuid())
+            info = home.lstat()
+            require(Path(record.pw_dir) == home and stat.S_ISDIR(info.st_mode) and info.st_uid == record.pw_uid)
+            require(all(path.read_bytes() == body for path, body in inputs.items()))
+            return
+        pause(deadline)
+
+
+def fixture() -> None:
+    home = Path.home()
+    archive = home / "source.tar.gz"
+    with stage("install"):
+        require(not any(present(path) for path in (*service_paths(home), home / ".codex", home / ".claude", home / ".claude.json")))
+        require(not shutil.which("claude") and not any(path.exists() for path in (
+            home / ".local/bin/claude", home / ".claude/local/claude",
+            Path("/opt/homebrew/bin/claude"), Path("/usr/local/bin/claude"))))
+        unit = unit_properties("LoadState", "ActiveState")
+        require(unit == {"LoadState": "not-found", "ActiveState": "inactive"})
+        (home / ".codex").mkdir(mode=0o700)
+        port, key = install(archive)
+    with stage("service"):
+        pid = service(port)
+    inputs = observe(port, key, archive)
+    with stage("reopen"):
+        reopen(port, key, pid)
+    with stage("uninstall"):
+        uninstall(port, pid, inputs)
+
+
+def main():
+    def request_timeout(*_):
+        raise TimeoutError
+
+    try:
+        for sig in SIGNALS:
+            signal.signal(sig, interrupt)
+        if len(sys.argv) == 1:
+            with stage("preflight"):
+                archive = preflight()
+            exercise(reserve(), archive)
+        else:
+            require(sys.platform == "linux" and len(sys.argv) == 3 and sys.argv[1] == "--fixture")
+            uid = int(sys.argv[2])
+            require(20000 <= uid <= 29999 and os.getuid() == os.geteuid() == uid)
+            record = pwd.getpwuid(uid)
+            require(re.fullmatch(r"pals[a-f0-9]{12}", record.pw_name)
+                    and Path.home() == Path(record.pw_dir) == Path("/home") / record.pw_name)
+            account = Account(record.pw_name, uid, Path(record.pw_dir))
+            env = fixture_env(account)
+            require(all(os.environ.get(name) == value for name, value in env.items()))
+            command_env.update(env)
+            signal.signal(signal.SIGALRM, request_timeout)
+            os.chdir(record.pw_dir)
+            fixture()
+        check_interruption()
+    except BaseException:
+        print("fail check", flush=True)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
