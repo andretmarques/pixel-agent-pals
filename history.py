@@ -46,10 +46,17 @@ def record(history, before, after, now):
     for sid in [k for k, v in _counted.items() if k not in new and v < now - KEEP_SECONDS]:
         del _counted[sid]
     if lines:
-        with history.open("a+b") as f:
+        try:
+            stream = history.open("a+b")
+        except PermissionError:
+            stream = history.open("ab")
+        with stream as f:
             if f.seek(0, 2):
-                f.seek(-1, 2)
-                if f.read(1) != b"\n":
+                last = None
+                if f.readable():
+                    f.seek(-1, 2)
+                    last = f.read(1)
+                if last != b"\n":
                     f.write(b"\n")
             for line in lines:
                 f.write((json.dumps(line) + "\n").encode())

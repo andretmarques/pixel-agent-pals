@@ -73,6 +73,35 @@ def test_record_separates_history_tail():
             assert agents.recap(h, NOON)["seconds"] == (35 if prefix else 30)
 
 
+def test_record_appends_to_write_only_history():
+    with tempfile.TemporaryDirectory() as tmp:
+        use_root(tmp)
+        h = agents.HISTORY
+        good = json.dumps({"at": NOON - 10, "id": "a", "name": "A", "project": "App", "family": "opus", "seconds": 5}).encode()
+        before = snap(row("App", "b", "Working", since=NOON - 30), now=NOON - 10)
+        expected = {"at": NOON, "id": "b", "name": "b", "project": "App", "family": "opus", "seconds": 30}
+        open_path = Path.open
+
+        def open_write_only(path, mode="r", *args, **kwargs):
+            if path == h:
+                modes.append(mode)
+                if mode == "a+b":
+                    raise PermissionError("history is write-only")
+            return open_path(path, mode, *args, **kwargs)
+
+        for prefix, separator in ((b"", b""), (good + b"\n", b"\n"), (good + b'\n{"id":"torn', b"\n")):
+            agents._counted.clear()
+            h.write_bytes(prefix)
+            modes = []
+            with mock.patch.object(Path, "open", open_write_only):
+                agents.record(h, before, snap(now=NOON), NOON)
+            assert modes == ["a+b", "ab"]
+            assert h.read_bytes() == prefix + separator + (json.dumps(expected) + "\n").encode()
+            rows = [json.loads(x) for x in common._history_lines(h) if x not in ("", '{"id":"torn')]
+            assert rows == ([json.loads(good), expected] if prefix else [expected])
+            assert agents.recap(h, NOON)["seconds"] == (35 if prefix else 30)
+
+
 def test_a_question_that_keeps_its_status_time_loses_nothing():
     # Work from 0 to 300, a question seen at 310 with the same status time, answered at 390, idle at 500; each change is seen up to 10 s late.
     def state(t):
