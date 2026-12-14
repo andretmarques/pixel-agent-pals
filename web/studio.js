@@ -475,7 +475,7 @@ function labels() {
     const words = [`${tally('Working')} working`, tally('Waiting') ? `${tally('Waiting')} waiting` : '', done ? `${done} done` : '', tally('Idle') - done || !done ? `${tally('Idle') - done} idle` : '', helpers ? plural(helpers, 'helper') : ''].filter(Boolean).join(', ');
     const [title, body] = staying.length ? ['Nobody needs you', words]
       : data.home.length ? ['Everyone went home', 'They walk back in when they start working.']
-      : [seen ? 'The studio is empty' : 'Opening the studio…', seen ? 'Start a Claude Code agent or a Codex session to see a desk here.' : ''];
+      : [seen ? 'The studio is empty' : 'Opening the studio…', seen ? 'Start a Claude Code agent or a Codex session on the computer running Pals.' : ''];
     $('.queue').replaceChildren(put(el('div', 'quiet', el('b', '', title), body), lobby, phone ? 6 : from + 4, (phone ? 16 : lobby.h - 36) + plan.note));
     $('.quiet').style.maxWidth = `${(phone ? lobby.w - 12 : lobby.w - board - from - 8) * s}px`;
   }
