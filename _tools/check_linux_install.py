@@ -23,6 +23,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 SYSTEM_PATH = "/usr/bin:/bin"
+CLAUDE_FIXTURE_BIN = ".fixture-bin"
 SYSTEMCTL = "/usr/bin/systemctl"
 LOGINCTL = "/usr/bin/loginctl"
 PYTHON = "/usr/bin/python3"
@@ -209,19 +210,22 @@ def provision(account: Account) -> None:
     require(lookup(account) == account)
 
 
-def fixture_env(account):
+def fixture_env(account, mode=None):
+    path = f"{account.home}/.local/bin:{SYSTEM_PATH}"
+    if mode == "claude":
+        path = f"{account.home / CLAUDE_FIXTURE_BIN}:{path}"
     return {
         "HOME": str(account.home), "USER": account.name, "LOGNAME": account.name,
-        "PATH": f"{account.home}/.local/bin:{SYSTEM_PATH}",
+        "PATH": path,
         "XDG_RUNTIME_DIR": str(account.runtime),
         "DBUS_SESSION_BUS_ADDRESS": f"unix:path={account.runtime}/bus",
     }
 
 
-def as_fixture(account, *argv, **options):
+def as_fixture(account, *argv, mode=None, **options):
     require(lookup(account) == account)
     return run("/usr/bin/sudo", "-n", "-u", f"#{account.uid}", "--", "/usr/bin/env", "-i",
-               *(f"{name}={value}" for name, value in fixture_env(account).items()), *argv, **options)
+               *(f"{name}={value}" for name, value in fixture_env(account, mode).items()), *argv, **options)
 
 
 def start_manager(account: Account) -> None:
@@ -394,7 +398,7 @@ def run_fixture(account, archive, mode):
     write_fixture(account, "check.py", Path(__file__).read_bytes())
     write_fixture(account, "source.tar.gz", archive)
     result = as_fixture(account, PYTHON, "-IB", str(account.home / "check.py"),
-                        FIXTURE_SWITCHES[mode], str(account.uid), timeout=240, check=False)
+                        FIXTURE_SWITCHES[mode], str(account.uid), mode=mode, timeout=240, check=False)
     passed = 0
     for line in result.stdout.splitlines():
         if passed == len(FIXTURE_STAGES):
@@ -562,7 +566,8 @@ def prepare_claude(home):
     claude = home / ".claude"
     (claude / "projects").mkdir(parents=True)
     (claude / "listing.json").write_bytes(b"[]")
-    stub = home / ".local/bin/claude"
+    # Keep the stub outside Claude discovery's fallback paths.
+    stub = home / CLAUDE_FIXTURE_BIN / "claude"
     stub.parent.mkdir(parents=True, exist_ok=True)
     body = (b'#!/bin/sh\n'
             b'[ "$#" = 2 ] && [ "$1" = agents ] && [ "$2" = --json ] || exit 64\n'
@@ -819,7 +824,8 @@ def main():
             require(re.fullmatch(r"pals[a-f0-9]{12}", record.pw_name)
                     and Path.home() == Path(record.pw_dir) == Path("/home") / record.pw_name)
             account = Account(record.pw_name, uid, Path(record.pw_dir))
-            env = fixture_env(account)
+            mode = "claude" if switch == FIXTURE_SWITCHES["claude"] else "codex"
+            env = fixture_env(account, mode)
             require(all(os.environ.get(name) == value for name, value in env.items()))
             command_env.update(env)
             signal.signal(signal.SIGALRM, request_timeout)
@@ -830,7 +836,7 @@ def main():
                 sha, archive_digest = sys.stdin.read(106).split(" ")
                 runpy.run_path(str(script))["mixed"](sys.modules["__main__"], sha, archive_digest)
             else:
-                fixture("claude" if switch == FIXTURE_SWITCHES["claude"] else "codex")
+                fixture(mode)
         check_interruption()
     except BaseException:
         print("fail check", flush=True)
