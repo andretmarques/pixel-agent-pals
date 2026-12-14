@@ -128,6 +128,10 @@ def make_server(host, port):
             return scan_page(secret, host != "127.0.0.1", port)
         found = re.fullmatch(r"agent/([^/]+)\.json", rest)
         if found:
+            if source is agents:
+                with _state_lock:
+                    if shared["state"]["now"] is None:
+                        return not_found()
             detail = source.detail(found[1])
             return as_json(detail) if detail else not_found()
         if rest in STATIC:

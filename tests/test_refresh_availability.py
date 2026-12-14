@@ -703,6 +703,7 @@ with t.studio() as (root, home, run, get):
         assert t.rooms(t.board.shared['state']) == {'desk': 'No project'}
 """
     with subprocess.Popen([sys.executable, "-B", "-c", script],
+                          cwd=Path(__file__).resolve().parents[1],
                           env={**os.environ, "PYTHONPATH": str(Path(__file__).parent.resolve())}) as child:
         try:
             assert child.wait(timeout=5) == 0
@@ -829,3 +830,147 @@ def test_room_retry():
             else:
                 assert rooms(state)[sid if path else "desk"] == expected
             assert desk.exists()
+
+
+@contextlib.contextmanager
+def startup_panel():
+    with studio() as (root, home, run, get):
+        claude_log(root, run, test_agents.make_repo(root, "garden"), [test_agents.text("First reply")])
+        with mock.patch.object(agents, "detail", wraps=agents.detail) as detail:
+            deadline = time.monotonic() + 5
+            path = "agent/claude-desk.json"
+            assert get(path, deadline, "wrong-key") == (404, b"Not found")
+            detail.assert_not_called()
+            yield get, path, deadline, detail
+            state = keyed(get, "state.json", deadline)
+            assert state["now"] is not None and "error" not in state and "claudePending" not in state
+            assert rooms(state) == {"claude-desk": "garden"}
+            run.assert_called_once()
+            assert get(path, deadline, "wrong-key") == (404, b"Not found")
+            detail.assert_not_called()
+            panel = keyed(get, path, deadline)
+            assert (panel["id"], panel["message"]) == ("claude-desk", "First reply")
+            detail.assert_called_once_with("claude-desk")
+            run.assert_called_once()
+
+
+def test_startup_request_first():
+    with startup_panel() as (get, path, deadline, detail):
+        directory = Gate()
+        first, release_response = threading.Event(), threading.Event()
+        send = board.BaseHTTPRequestHandler.send_response
+        hold = directory.hold
+        stages, responses = [], []
+
+        def hold_directory():
+            stages.append("discovery")
+            first.set()
+            hold()
+
+        def hold_response(handler, status):
+            if handler.path == "/invented-key/" + path:
+                stages.append("response")
+                first.set()
+                assert release_response.wait(5)
+            send(handler, status)
+
+        with mock.patch.object(directory, "hold", hold_directory), gates(directory), mock.patch.object(
+                board.BaseHTTPRequestHandler, "send_response", hold_response):
+            request = threading.Thread(target=lambda: responses.append(get(path, deadline)))
+            request.start()
+            try:
+                assert first.wait(2)
+                with refreshing():
+                    if stages[0] == "response":
+                        assert directory.entered.wait(2)
+                        directory.release.set()
+                        release_response.set()
+                # If the request took discovery, let the first poll finish before releasing it.
+            finally:
+                directory.release.set()
+                release_response.set()
+                request.join(3)
+                assert not request.is_alive()
+        state = keyed(get, "state.json", deadline)
+        assert stages == ["response", "discovery"], (stages, responses[0][0], state["now"], detail.call_count)
+        assert responses == [(404, b"Not found")]
+        detail.assert_not_called()
+
+
+def test_startup_poller_first():
+    with startup_panel() as (get, path, deadline, detail):
+        directory = Gate()
+        with gates(directory), refreshing(directory):
+            result = get(path, deadline)
+            cold_calls = detail.call_count
+        assert result == (404, b"Not found")
+        assert cold_calls == 0, (result, cold_calls)
+
+
+def test_failed_first_recap_panel():
+    with studio() as (root, home, run, get):
+        claude_log(root, run, root, [test_agents.text("First reply")])
+        deadline = time.monotonic() + 5
+        with mock.patch.object(agents, "recap", side_effect=ValueError("fixture recap")):
+            board.refresh()
+        assert board.shared["previous"]["now"] is not None
+        state = keyed(get, "state.json", deadline)
+        assert state["now"] is None and state["error"] == board.UNREADABLE
+        with mock.patch.object(agents, "detail", wraps=agents.detail) as detail:
+            assert get("agent/claude-desk.json", deadline) == (404, b"Not found")
+            detail.assert_not_called()
+        run.assert_called_once()
+        board.refresh()
+        state = keyed(get, "state.json", deadline)
+        assert state["now"] is not None and "error" not in state and "claude-desk" in rooms(state)
+        assert keyed(get, "agent/claude-desk.json", deadline)["message"] == "First reply"
+
+
+def cold_command_error(error):
+    with studio() as (root, home, run, get):
+        run.side_effect = error
+        try:
+            agents.listing()
+        except OSError as caught:
+            assert caught is error
+        else:
+            raise AssertionError("standalone listing must raise the launch error")
+        run.assert_called_once()
+        run.reset_mock()
+        with mock.patch.object(agents, "detail", wraps=agents.detail) as detail:
+            deadline = time.monotonic() + 5
+            path = "agent/claude-desk.json"
+            assert get(path, deadline) == (404, b"Not found")
+            run.assert_not_called()
+            board.refresh()
+            run.assert_called_once()
+            state = keyed(get, "state.json", deadline)
+            assert state["now"] is None and state.get("error")
+            run.reset_mock()
+            assert get(path, deadline) == (404, b"Not found")
+            run.assert_not_called()
+            detail.assert_not_called()
+
+
+def test_cold_missing_command():
+    cold_command_error(FileNotFoundError("fixture command"))
+
+
+def test_cold_denied_command():
+    cold_command_error(PermissionError("fixture command"))
+
+
+def test_standalone_and_substitute_panels():
+    import demo
+
+    with studio() as (root, home, run, get):
+        claude_log(root, run, root, [test_agents.text("First reply")])
+        assert agents.detail("claude-desk")["message"] == "First reply"
+        run.assert_called_once()
+        deadline = time.monotonic() + 5
+        with mock.patch.object(board, "source", demo), mock.patch.object(demo, "clock", return_value=12345):
+            assert keyed(get, "agent/demo-1.json", deadline) == demo.detail("demo-1")
+        fake = SimpleNamespace(detail=mock.Mock(return_value={"message": "sentinel"}))
+        with mock.patch.object(board, "source", fake):
+            assert keyed(get, "agent/other.json", deadline) == {"message": "sentinel"}
+            fake.detail.assert_called_once_with("other")
