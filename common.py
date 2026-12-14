@@ -1,10 +1,51 @@
 """Shared by every reader: parsing, a record's parts, numbers, plurals and the end of the history file."""
-import json, os, sys
+import json, os, sys, threading, time
 from pathlib import Path
 
 
 DATA = Path(os.environ.get("PIXEL_AGENT_PALS_HOME") or Path.home() / ".local/share/pixel-agent-pals")  # key, history and settings
 SYNTHETIC = "<synthetic>"
+
+
+class Pending(Exception):
+    """The observation could not finish within its budget."""
+
+
+class Reads:
+    """Independent daemon reads with no backlog or shared results."""
+    def __init__(self, limit):
+        self.limit, self.live, self.lock = limit, set(), threading.Lock()
+
+    def observe(self, key, read, seconds):
+        cutoff = time.monotonic() + seconds
+        ready, result = threading.Event(), []
+
+        def observe():
+            try:
+                result.append((read(), None))
+            except BaseException as error:
+                result.append((None, error))
+            finally:
+                with self.lock:
+                    self.live.remove(key)
+                    result.append(time.monotonic())
+                    ready.set()
+
+        with self.lock:
+            if key in self.live or len(self.live) >= self.limit:
+                raise Pending
+            self.live.add(key)
+            try:
+                threading.Thread(target=observe, daemon=True).start()
+            except BaseException:
+                self.live.remove(key)
+                raise
+        if not ready.wait(max(0, cutoff - time.monotonic())) or result[1] > cutoff:
+            raise Pending
+        value, error = result[0]
+        if error is not None:
+            raise error
+        return value
 
 
 def codex_folder():

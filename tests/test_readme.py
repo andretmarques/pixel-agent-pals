@@ -7,6 +7,7 @@ from unittest import mock
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT), str(ROOT / "_tools")]
 import demo, pals, stamp
+from test_refresh_availability import partial_state
 from agents import HOME_SECONDS, READ, WAIT_SECONDS
 from server import POLL_SECONDS
 
@@ -14,6 +15,7 @@ COMMANDS_ONLY_FOR_THE_LOGIN_SERVICE = {"serve"}
 WORDS = {w: i for i, w in enumerate("zero one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen".split())}
 # Each key the page receives: README words of which one must appear, or a reason (a sentence) readers needn't know it.
 COVERED = {
+    "claudePending": ("claude code’s projects folder",),
     "now": "the clock every time on the page is counted from",
     "id": "tells agents apart; never shown",
     "rooms": ("each project is a room",), "project": ("each project is a room",), "agents": ("each agent",),
@@ -194,7 +196,7 @@ def keys_of(value):
 
 
 def state_keys():
-    keys = set()
+    keys = keys_of(partial_state())
     for second in range(0, demo.LOOP, 5):
         with mock.patch.object(demo, "clock", lambda: demo.LOOP + second):
             keys |= keys_of(demo.snapshot()) | keys_of(demo.detail("demo-1"))
