@@ -63,7 +63,7 @@ LOCATIONS = re.compile(  # shortcut: an unquoted folder name with a space is cut
     r"(?:[a-zA-Z][a-zA-Z0-9+]{0,30}://|(?:(?<![/\\~])|(?<=//))(?=[wW]{3}\.[\w-]+\.\w))(?P<address>[^" + ENDS + "]+)"
     r"|(?<!\w)(?P<q>[\"'])(?P<quoted>~(?:/[^/\"'\n]+)+|(?:/[^/\"'\n]+){2,})/?(?P=q)"  # a quoted folder name may hold spaces
     "|" + PATH.pattern + "/?")
-# A web address without https:// or www., read in what LOCATIONS left: it starts a word and has a site with a dot, localhost or an IP address, then /, ? or #.
+# After LOCATIONS, match a bare site followed by /, ? or #, or a login before a site, even at the end of the text.
 # A user name and password before the site go with the match, and a port of digits before / is no password. Labels, parts, the user name and the password are capped, so each start does bounded work.
 _HOST = (r"(?:(?:[\w-]{1,63}\.){1,29}(?!(?i:" + FILES + r")\.?[/?#:])[^\W\d_]{2,24}\.?|(?i:localhost)|\d{1,3}(?:\.\d{1,3}){3}(?!/\d))(?::\d+)?")
 _SITE = r"(?:(?:(?:[\w-]{1,63}\.){1,29}[\w-]{1,63}|(?i:localhost))(?::\d+)?)"  # any dotted site: a password makes it an address
@@ -78,10 +78,14 @@ _LSTART = r"(?!(?:(?<=\[)(?=(?![^\]]{0,45}::[^\]]{0,45}::)[^\]]{0,45}(?<!:)::(?!
 # else a password that holds / ? # only before its first at-sign before a site. The last two read on to the last at-sign before the path, as a password may hold one.
 _TAIL = r"(?:[^" + ENDS + r"/?#\\]{0,200}[" + AT + r"](?=\w|" + _V6 + r"))?"  # on to the last at-sign before the path
 _LOGIN = _LSTART + r"(?:[^" + ENDS + r"?#:" + AT + r"]{0,200}:|" + _ASCII + "[：﹕])" + r"(?!\d+[/?#])"
-BARE = re.compile(r"(?:" + _START + r"(?:" + _NAMED + r"[" + AT + r"](?=" + _HOST + r"[/?#])|(?=" + _HOST + r"[/?#]))"
-                  + "|" + _LOGIN + r"\S{0,200}?[" + AT + r"](?=" + _HOST + r"[/?#]|" + _V6 + r"[/?#])"
-                  + "|" + _LOGIN + r"[^\s/]{0,200}?[" + AT + r"](?=" + _SITE + r"\.*(?![\w." + AT + r"-])(?!:\S))" + _TAIL
-                  + "|" + _LOGIN + r"(?:[^\s" + AT + r"]|[" + AT + r"](?!(?:" + _SITE + "|" + _V6 + r"))){0,200}[" + AT + r"](?=(?:" + _SITE + "|" + _V6 + r"))" + _TAIL
+_HOST_PATH = _HOST + r"[/?#]"
+_SITE_OR_V6 = r"(?:" + _SITE + "|" + _V6 + ")"
+_BARE_PATH = _START + r"(?:" + _NAMED + r"[" + AT + r"](?=" + _HOST_PATH + r")|(?=" + _HOST_PATH + r"))"
+_LOGIN_PATH = _LOGIN + r"\S{0,200}?[" + AT + r"](?=" + _HOST_PATH + r"|" + _V6 + r"[/?#])"
+_LOGIN_END = _LOGIN + r"[^\s/]{0,200}?[" + AT + r"](?=" + _SITE + r"\.*(?![\w." + AT + r"-])(?!:\S))" + _TAIL
+_LOGIN_FALLBACK = (_LOGIN + r"(?:[^\s" + AT + r"]|[" + AT + r"](?!" + _SITE_OR_V6 + r")){0,200}"
+                   + r"[" + AT + r"](?=" + _SITE_OR_V6 + r")" + _TAIL)
+BARE = re.compile(r"(?:" + "|".join((_BARE_PATH, _LOGIN_PATH, _LOGIN_END, _LOGIN_FALLBACK))
                   + r")(?P<address>[^" + ENDS + "]+)")
 SENTENCE = re.compile(r"(?<!\.[^\W\d_])[.!?]+(?=\s|$)|[。！？।॥۔؟]+")  # not the dot of "e.g." or "U.S."
 PLAIN_CONTINUATION = re.compile(r"(?: [A-Za-z ]*\.?)?")
