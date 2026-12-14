@@ -83,12 +83,13 @@ def main() -> None:
         if Path(top).resolve() != checkout:
             raise ValueError("the tool must be in the checkout's _tools directory")
         commit = git("rev-parse", "--verify", "HEAD^{commit}").decode("ascii").strip()
-        # gettempdir probes configured directories by writing a file.
+        # gettempdir may probe the current checkout by writing a file.
         configured_temp = env.get("TMPDIR") or env.get("TEMP") or env.get("TMP")
-        parent = Path(configured_temp or tempfile.gettempdir()).resolve()
-        if parent.is_relative_to(checkout):
-            parent = Path("/tmp").resolve()
-        if parent.is_relative_to(checkout):
+        for candidate in filter(None, (configured_temp, "/tmp")):
+            parent = Path(candidate).resolve()
+            if not any(path.samefile(checkout) for path in (parent, *parent.parents)):
+                break
+        else:
             raise ValueError("no temporary directory outside the checkout")
         with tempfile.TemporaryDirectory(prefix="pals-heredoc-", dir=parent) as scratch:
             root = Path(scratch).resolve()
