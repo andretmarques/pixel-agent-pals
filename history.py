@@ -46,9 +46,20 @@ def record(history, before, after, now):
     for sid in [k for k, v in _counted.items() if k not in new and v < now - KEEP_SECONDS]:
         del _counted[sid]
     if lines:
-        with history.open("a") as f:
+        try:
+            stream = history.open("a+b")
+        except PermissionError:
+            stream = history.open("ab")
+        with stream as f:
+            if f.seek(0, 2):
+                last = None
+                if f.readable():
+                    f.seek(-1, 2)
+                    last = f.read(1)
+                if last != b"\n":
+                    f.write(b"\n")
             for line in lines:
-                f.write(json.dumps(line) + "\n")
+                f.write((json.dumps(line) + "\n").encode())
 
 
 def recap(history, now, rooms=()):
@@ -70,7 +81,10 @@ def recap(history, now, rooms=()):
             if not (all(isinstance(x, str) for x in (where, kind)) and all(x is None or isinstance(x, str) for x in (sid, name))
                     and _number(e["at"]) and _number(e["seconds"])):
                 continue
-            add(where, sid if sid and name else None, name if sid and name else "Earlier work", kind, e["at"] - e["seconds"], e["at"])
+            start = e["at"] - e["seconds"]
+            if not _number(start):
+                continue
+            add(where, sid if sid and name else None, name if sid and name else "Earlier work", kind, start, e["at"])
         except (ValueError, KeyError, TypeError, AttributeError):
             continue
     for room in rooms:
