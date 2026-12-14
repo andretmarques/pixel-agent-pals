@@ -100,12 +100,12 @@ def preflight() -> bytes:
     expected = env.get("EXPECTED_SHA", "")
     require(re.fullmatch(r"[a-f0-9]{40}", expected))
     event = env.get("GITHUB_EVENT_NAME")
+    ref = env.get("GITHUB_REF", "")
     if event == "pull_request":
-        declared = json.loads(Path(env["GITHUB_EVENT_PATH"]).read_bytes())["pull_request"]["head"]["sha"]
+        require(re.fullmatch(r"refs/pull/[1-9][0-9]*/merge", ref))
     else:
-        require(event == "push" and env.get("GITHUB_REF") == "refs/heads/main")
-        declared = env.get("GITHUB_SHA")
-    require(declared == expected)
+        require(event == "push" and ref == "refs/heads/main")
+    require(env.get("GITHUB_SHA") == expected)
     cwd = Path(__file__).resolve().parents[1]
     require(run("git", "rev-parse", "HEAD", cwd=cwd).stdout == expected.encode() + b"\n")
     require(not run("git", "status", "--porcelain", "--untracked-files=no", cwd=cwd).stdout)
