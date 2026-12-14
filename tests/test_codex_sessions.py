@@ -91,7 +91,9 @@ def test_studio_codex_fields():
             ri("reasoning", 3, content=hidden), ri("custom_tool_call_output", 4, output="MARKER-OUTPUT"),
             item("CommandExecution", 5, command="gh pr create /srv/MARKER-DIR/project",
                  aggregated_output="https://github.com/orchard/bench/pull/42"),
-            ev("token_count", 6, info={"last_token_usage": {"total_tokens": 25}, "model_context_window": 100}),
+            ev("token_count", 6, info={"last_token_usage": {"total_tokens": 25_000}, "model_context_window": 100_000,
+                                       "total_token_usage": {"total_tokens": 900_000}},
+               rate_limits={"marker": "MARKER-RATE"}),
             ri("message", 7, role="developer", content=hidden), ri("message", 8, role="user", content=hidden),
             ri("message", 9, role="assistant", phase="private", content=hidden),
             ev("message", 10, role="assistant", content=hidden),
@@ -101,11 +103,13 @@ def test_studio_codex_fields():
         with mock.patch.object(agents, "listing", return_value=None), mock.patch.object(codex, "read", wraps=codex.read) as read, \
                 mock.patch.object(codex, "_projects", wraps=codex._projects) as projects, mock.patch.object(agents.time, "time", return_value=now):
             state = agents.snapshot()
+            desk = next(a for _, a in agents.people(state) if a["id"] == "root")
             path.unlink()
             detail = agents.detail("root")
             assert detail["message"] == "Visible reply."
             assert detail == agents.detail("root")
-            assert (detail["steps"], detail["context"], detail["pulls"]) == ([], None, [])
+            assert desk["context"] == detail["context"] == 0.25, (desk["context"], detail["context"])
+            assert (detail["steps"], detail["pulls"]) == ([], [])
             assert "MARKER" not in json.dumps([state, detail])
             assert "Visible reply." not in json.dumps(state)
             read.assert_called_once_with(now, studio=True)
@@ -115,6 +119,97 @@ def test_studio_codex_fields():
         history = agents.HISTORY.read_text()
         assert history.splitlines()
         assert "Visible reply." not in history and "MARKER" not in history
+        assert '"context"' not in history
+        public = json.dumps([state, detail]) + history
+        for key in ("last_token_usage", "total_token_usage", "total_tokens", "model_context_window", "rate_limits"):
+            assert json.dumps(key) not in public, key
+
+
+def test_studio_context_refresh():
+    def count(t, used, window, total):
+        return ev("token_count", t, info={"last_token_usage": {"total_tokens": used}, "model_context_window": window,
+                                         "total_token_usage": {"total_tokens": total}})
+
+    def check(expected):
+        (_, desk), = agents.people(agents.snapshot())
+        assert desk["id"] == "root"
+        actual = desk["context"], agents.detail("root")["context"]
+        assert actual == (expected, expected), (expected, actual)
+
+    now = int(time.time())
+    with tempfile.TemporaryDirectory() as tmp, codex_home(tmp) as home, mock.patch.object(test_codex, "BASE", now - 10):
+        use_root(tmp)
+        with mock.patch.object(agents, "listing", return_value=None), mock.patch.object(agents.time, "time") as clock:
+            clock.return_value = now
+            first = count(2, 80, 100, 800)
+            write_log(home, "root", running(first), now)
+            check(0.8)
+
+            clock.return_value = now + 1
+            path = write_log(home, "root", running(first, count(3, 30, 200, 900),
+                                                   ev("task_started", 4), count(5, 999, 0, 1000)), now + 1)
+            with path.open("a") as log:
+                log.write('{"type":"event_msg","payload":{"type":"token_count"\n')
+            os.utime(path, (now + 1, now + 1))
+            check(0.15)
+
+            clock.return_value = now + 2
+            with path.open("a") as log:
+                log.write(json.dumps(count(6, 0, 200, 1100)) + "\n")
+            os.utime(path, (now + 2, now + 2))
+            check(0.0)
+
+            clock.return_value = now + 3
+            write_log(home, "root", running(), now + 3)
+            check(None)
+
+            clock.return_value = now + 4
+            write_log(home, "root", running(count(7, 40, 200, 1200), *test_codex.padding()), now + 4)
+            with mock.patch.object(agents, "CAP", 2048):
+                check(None)
+
+            clock.return_value = now + 4 + agents.KEEP_SECONDS + 1
+            assert not agents.people(agents.snapshot())
+            assert agents.detail("root") is None
+
+
+def test_studio_context_bounds():
+    def count(used, window):
+        return ev("token_count", 2, info={"last_token_usage": {"total_tokens": used}, "model_context_window": window})
+
+    now = int(time.time())
+    maximum = 2 ** 63 - 1
+    valid = [(count(maximum, maximum), 1.0), (count(maximum, 1), 1.0), (count(1, 3), 0.33), (count(0, maximum), 0.0)]
+    invalid = (-1, True, 1.5, "1", None, float("nan"), float("inf"), maximum + 1, 10 ** 400)
+    with tempfile.TemporaryDirectory() as tmp, codex_home(tmp) as home, mock.patch.object(test_codex, "BASE", now - 10):
+        expected = {}
+        for i, (record, fraction) in enumerate(valid):
+            sid = f"valid-{i}"
+            write_log(home, sid, running(record), now)
+            expected[sid] = fraction
+        for i, value in enumerate(invalid):
+            for sid, record in ((f"used-{i}", count(value, 3)), (f"window-{i}", count(1, value))):
+                write_log(home, sid, running(record), now)
+                expected[sid] = None
+        for sid, records in (
+            ("zero-window", [count(1, 0)]),
+            ("list-info", [ev("token_count", 2, info=[])]),
+            ("missing-halves", [ev("token_count", 2, info={"last_token_usage": {"total_tokens": 1}}),
+                                ev("token_count", 3, info={"model_context_window": 3})]),
+            ("lifetime-only", [ev("token_count", 2, info={"total_token_usage": {"total_tokens": 1}, "model_context_window": 3})]),
+            ("response-item", [ri("token_count", 2, info={"last_token_usage": {"total_tokens": 1}, "model_context_window": 3})]),
+        ):
+            write_log(home, sid, running(*records), now)
+            expected[sid] = None
+        write_log(home, "oversized-suffix", running(count(1, 3), count(maximum + 1, 1)), now)
+        expected["oversized-suffix"] = 0.33
+
+        rows = codex.read(now, studio=True)
+        assert rows.keys() == expected.keys()
+        for sid, fraction in expected.items():
+            actual = rows[sid][0]["context"], codex.detail(sid, rows)["context"]
+            assert actual == (fraction, fraction), (sid, fraction, actual)
+        assert all(agent["context"] is None for agent, _ in codex.sessions(now))
 
 
 def test_no_codex_changes_nothing():
