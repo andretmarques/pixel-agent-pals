@@ -235,7 +235,7 @@ def test_recap_reads_only_the_end_of_a_big_history():
         old = json.dumps({"at": NOON - 100, "id": "x", "name": "Far back", "project": "gone", "family": "opus", "seconds": 60}) + "\n"
         recent = json.dumps({"at": NOON - 10, "id": "a", "name": "A", "project": "app", "family": "opus", "seconds": 5}) + "\n"
         filler = json.dumps({"at": 1, "project": "p", "family": "opus", "seconds": 1}) + "\n"
-        h.write_text(old + filler * (agents.HISTORY_BYTES // len(filler) + 10) + recent)
+        h.write_text(old + filler * (common.HISTORY_BYTES // len(filler) + 10) + recent)
         today = agents.recap(h, NOON)
         assert [p["project"] for p in today["projects"]] == ["app"], "the first lines are beyond the end that is read"
 
