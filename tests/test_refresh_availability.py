@@ -608,10 +608,14 @@ def test_host_controls():
 
 
 def test_combined_budget():
-    with studio() as (root, home, run, get), mock.patch.object(time, "time", return_value=test_agents.NOON):
+    import common
+
+    clock = mock.Mock(wraps=time)
+    clock.time.return_value = test_agents.NOON
+    with studio() as (root, home, run, get), mock.patch.object(agents, "time", clock):
         test_codex.BASE = test_agents.NOON - 10
         cwd = test_agents.make_repo(root, "coding")
-        log(home, "desk", cwd)
+        log(home, "desk", cwd, message="Desk report complete")
         for i in range(47):
             log(home, f"extra-{i}", cwd)
         configs = []
@@ -630,64 +634,98 @@ def test_combined_budget():
             os.utime(agents.PROJECTS / "usage" / (sid + ".jsonl"), (test_agents.NOON,) * 2)
             configs.append(project / ".git/config")
 
-        listdir, read_text = os.listdir, Path.read_text
-        discovery, stages, timings, held, timers = [], [[], []], [], [], []
-        drain = threading.Event()
+        discover, metadata = agents._discovery_reads.observe, places._reads.observe
+        held = {"seat": Gate(), "usage": Gate()}
+        observations, exhausted, waits = [], [], []
+        elapsed = 0.0
 
-        def listing(path):
-            if path == agents.PROJECTS:
-                start = time.monotonic()
-                time.sleep(.90)
-                discovery.append(time.monotonic() - start)
-            return listdir(path)
+        def tracked(tag, original, key, read, seconds):
+            caller = threading.current_thread()
 
-        def read(path, *args, **kwargs):
-            if path in configs:
-                stage = int(configs.index(path) >= 6)
-                times = stages[stage]
-                times.append(time.monotonic())
-                gate = Gate()
-                held.append(gate)
-                if len(times) != (5 if stage == 0 else 2):
-                    timer = threading.Timer(.45, gate.release.set)
-                    timers.append(timer)
-                    timer.start()
-                if drain.is_set():
-                    gate.release.set()
-                gate.hold()
-            return read_text(path, *args, **kwargs)
+            class Completion(threading.Event):
+                def wait(self, timeout=None):
+                    if threading.current_thread() is caller:
+                        waits.append((tag, timeout))
+                    return super().wait(timeout)
 
-        def measured(fn):
-            def call(*args, **kwargs):
-                result = fn(*args, **kwargs)
-                timings.append(time.monotonic())
-                return result
-            return call
+            def worker(*args, **kwargs):
+                thread = threading.Thread(*args, **kwargs)
+                cleanup.callback(join_worker, thread)
+                return thread
 
-        with mock.patch.object(os, "listdir", listing), mock.patch.object(Path, "read_text", read), \
-                mock.patch.object(agents, "build_snapshot", measured(agents.build_snapshot)), \
-                mock.patch.object(agents, "tokens", measured(agents.tokens)):
+            with mock.patch.multiple(
+                common, threading=SimpleNamespace(Event=Completion, Thread=worker),
+                time=SimpleNamespace(monotonic=lambda: 0.0),
+            ):
+                return original(key, read, seconds)
+
+        def observe(key, read, seconds):
+            nonlocal elapsed
+            fn, args = key
+            config = Path(args[0]) / ".git/config" if fn is places._repository else None
+            if config not in configs:
+                return metadata(key, read, seconds)
+            group = "seat" if configs.index(config) < 6 else "usage"
+            scope = places._scope.get()
+            observations.append((group, scope, scope.seconds, seconds))
+            if elapsed >= scope.end:
+                exhausted.append((group, elapsed, scope.end))
+            elapsed += seconds
+            if sum(tag == group for tag, *_ in observations) != (5 if group == "seat" else 2):
+                raise agents.Pending
+
+            def blocked():
+                held[group].hold()
+                return read()
+
+            return tracked(group, metadata, key, blocked, seconds)
+
+        def join_worker(worker):
+            if worker.ident is not None:
+                worker.join(3)
+                assert not worker.is_alive(), worker
+
+        place_clock = SimpleNamespace(time=lambda: test_agents.NOON, monotonic=lambda: elapsed)
+        with mock.patch.object(places, "time", place_clock), \
+                mock.patch.object(places._reads, "observe", observe), \
+                mock.patch.object(agents._discovery_reads, "observe", side_effect=lambda *args: tracked(
+                    "claude", discover, *args)) as discovery, contextlib.ExitStack() as cleanup:
             with refreshing() as deadline:
                 try:
                     state = first_state(get, deadline)
-                    assert 0.85 <= discovery[0] < 1 and run.call_count == 1
-                    assert run.call_args.kwargs["timeout"] == 20
-                    assert tuple(map(len, stages)) == (5, 2), stages
-                    assert timings[0] - stages[0][0] >= 1.8
-                    assert timings[1] - stages[1][0] >= .45
+                    discovery.assert_called_once_with("claude", mock.ANY, 1)
+                    actual_waits = [(tag, round(seconds, 12) if seconds is not None else None)
+                                    for tag, seconds in waits]
+                    assert actual_waits[:1] == [("claude", 1)], f"discovery wait: {actual_waits}"
+                    assert run.call_count == 1, f"command count: {run.call_args_list}"
+                    assert run.call_args.args[0] == ["/x/claude", "agents", "--json"], f"command: {run.call_args}"
+                    assert run.call_args.kwargs["timeout"] == 20, f"command timeout: {run.call_args}"
+                    seat_scopes = {(scope, budget) for tag, scope, budget, _ in observations if tag == "seat"}
+                    usage_scopes = {(scope, budget) for tag, scope, budget, _ in observations if tag == "usage"}
+                    assert (len(seat_scopes) == len(usage_scopes) == 1
+                            and next(iter(seat_scopes))[0] is not next(iter(usage_scopes))[0]
+                            and {budget for _, budget in seat_scopes} == {2}
+                            and {budget for _, budget in usage_scopes} == {.5}), (
+                        f"metadata scopes: seat={seat_scopes}, usage={usage_scopes}")
+                    grants = [(tag, round(seconds, 12)) for tag, _, _, seconds in observations]
+                    assert grants == [("seat", .4)] * 5 + [("usage", .4), ("usage", .1)] and not exhausted, (
+                        f"grant trace: {grants}, exhausted dispatches: {exhausted}")
+                    assert actual_waits[1:] == [("seat", .4), ("usage", .1)], f"metadata waits: {actual_waits}"
+                    for group, gate in held.items():
+                        assert gate.entered.wait(max(0, deadline - time.monotonic())), f"{group} gate was not reached"
+                        assert not gate.release.is_set() and not gate.returned.is_set(), group
                     assert set(rooms(state)) == {"desk"} | {f"extra-{i}" for i in range(47)} | {f"claude-{i}" for i in range(6)}
                     assert state["tokens"]["total"] == 300
-                    assert not held[4].release.is_set() and not held[6].release.is_set()
-                    assert keyed(get, "agent/desk.json", deadline)["message"] == "Ready"
+                    assert sum(len(room["agents"]) for room in state["rooms"]) == 54
+                    message = keyed(get, "agent/desk.json", deadline)["message"]
+                    assert message == "Desk report complete", f"desk reply: {message!r}"
+                    for group, gate in held.items():
+                        assert gate.entered.is_set() and not gate.release.is_set() and not gate.returned.is_set(), group
+                        assert len(gate.threads) == 1 and gate.threads[0].is_alive(), group
                     assert time.monotonic() <= deadline
                 finally:
-                    drain.set()
-                    for gate in held:
+                    for gate in held.values():
                         gate.release.set()
-                    for gate in held:
-                        gate.finish()
-                    for timer in timers:
-                        timer.join(1)
 
 
 def test_exit_blocked():
