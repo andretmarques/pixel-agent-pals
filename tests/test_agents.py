@@ -292,17 +292,17 @@ def test_without_claude_code_nothing_runs_and_nothing_fails():
     for found, home in ((None, False), ("/x/claude", False), (None, True), ("/x/claude", True)):  # no command, no folder, only one of them, and both
         with tempfile.TemporaryDirectory() as tmp:
             root = use_root(tmp)
-            now = time.time()
+            now = NOON
             reply = {"type": "assistant", "sessionId": "s1", "cwd": str(root), "timestamp": time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime(now)),
                      "message": {"id": "m1", "model": "claude-opus-5-5", "usage": {"input_tokens": 42}, "content": []}}
             transcript(root, "-x-app", "s1", [reply])  # what a Claude Code that is gone leaves behind
             plan = root / "plan.json"
             plan.write_text(json.dumps({"five_hour": {"used_percentage": 5, "resets_at": now + 3600}}))
             agents._usage.clear()
-            agents.HOME = root if home else root / "missing"
-            agents.listing = LISTING
             done = type("Done", (), {"stdout": "[]"})
             with mock.patch.object(agents, "PLAN", plan), mock.patch.object(agents, "claude", return_value=found), \
+                    mock.patch.object(agents, "listing", LISTING), mock.patch.object(agents, "HOME", root if home else root / "missing"), \
+                    mock.patch.object(agents.time, "time", return_value=now), \
                     mock.patch.object(agents.subprocess, "run", return_value=done) as run:
                 available = bool(found and home)
                 assert agents.detail("s1") is None
