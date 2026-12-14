@@ -147,7 +147,7 @@ On a spare screen, the lamps come on at 19:00 and the rooms dim further at 21:00
 | Wall color, posters, curtains and shelf | A room's look comes from the project name. |
 | Clock and window | The clock uses the time on your viewing screen. The window follows its day and evening light. |
 | Lamps and string lights | The room lights change with the time of day. |
-| Desk nameplate | The session name, model, effort, status and time on the task. Time and the effort word can disappear on narrow desks, and large text can hide the step count. Tap to see the full details. |
+| Desk nameplate | The session name, model, effort, status and time on the task. On narrow desks, status stays visible while time on the task gives way before the step count, and either can disappear when the text does not fit. Tap to see the full details. |
 | Numbered squares | Progress through the session's task list when reported by Claude Code. |
 | Hat or robot topper | The model family. See [the cast](#whos-who). |
 | Bars beside the model | Effort for this agent or helper, when recorded. |
