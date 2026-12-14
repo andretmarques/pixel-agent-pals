@@ -15,6 +15,9 @@ import test_codex
 from test_refresh_availability import Gate, claude_log, first_state, keyed, log, refreshing, rooms, studio
 
 
+_REAL_METADATA = object()
+
+
 def join_worker(worker):
     if worker.ident is not None:
         worker.join(3)
@@ -28,11 +31,11 @@ def reader_clock(held, deadline, waits, missed_gates):
     owned = []
 
     def monotonic():
-        return time.monotonic() if getattr(role, "value", None) is None else 0.0
+        return time.monotonic() if getattr(role, "value", None) in (None, _REAL_METADATA) else 0.0
 
     def completion():
         tag = getattr(role, "value", None)
-        if tag is None or tag is worker_role:
+        if tag in (None, _REAL_METADATA, worker_role):
             return threading.Event()
         caller = threading.current_thread()
         gate = held.get(tag)
@@ -61,7 +64,7 @@ def reader_clock(held, deadline, waits, missed_gates):
             finally:
                 role.value = previous
 
-        thread = threading.Thread(target=run, daemon=daemon)
+        thread = threading.Thread(target=target if tag is _REAL_METADATA else run, daemon=daemon)
         owned.append(thread)
         cleanup.callback(join_worker, thread)
         return thread
@@ -235,7 +238,7 @@ def test_combined_budget():
                 exhausted.append((fn.__name__, args, seconds, elapsed, scope.end))
             config = Path(args[0]) / ".git/config" if fn is places._repository else None
             if config not in configs:
-                return metadata(key, read, seconds)
+                return tracked(_REAL_METADATA, metadata, key, read, seconds)
             group = "seat" if configs.index(config) < 6 else "usage"
             observations.append((group, scope, scope.seconds, seconds))
             elapsed += seconds
