@@ -526,13 +526,30 @@ def _discovery(home, projects):
     return command
 
 
+class _Listing(list):
+    def __init__(self):
+        super().__init__()
+        self.logs = {}
+
+
 def listing():
     home, projects = HOME, PROJECTS
     command = _discovery_reads.observe("claude", lambda: _discovery(home, projects), 1)
     if command is None:
         return None
     done = subprocess.run([command, "agents", "--json"], capture_output=True, text=True, timeout=20, check=True)
-    return [a for a in json.loads(done.stdout) if transcript(a["sessionId"])]
+    rows = _Listing()
+    for agent in json.loads(done.stdout):
+        sid = agent["sessionId"]
+        if sid not in rows.logs:
+            rows.logs[sid] = transcript(sid)
+        if rows.logs[sid] is not None:
+            rows.append(agent)
+    return rows
+
+
+def _listed_log(rows, sid):
+    return rows.logs[sid] if isinstance(rows, _Listing) else transcript(sid)
 
 
 def session_info():
@@ -547,10 +564,9 @@ def session_info():
     return info
 
 
-def last_sign(sid, since):
+def last_sign(sid, since, log):
     """When the session last showed life: its status time, else its transcript's change time, or a helper's if later.
     Change times only, no reads. A helper counts finished or not, since many never record that they finished."""
-    log = transcript(sid)
     times = [since or (log and modified(log))] + [modified(h) for h in PROJECTS.glob(f"*/{sid}/subagents/**/agent-*.jsonl")]
     return max(filter(None, times), default=None)
 
@@ -709,7 +725,7 @@ def build_snapshot():
     leads = recent_leads(now) if here else {}  # an empty listing still calls it: it prunes _places
     if not here:
         rows = []
-    listed = [(agent, transcript(agent["sessionId"])) for agent in rows]  # one search of the projects folder serves both
+    listed = [(agent, _listed_log(rows, agent["sessionId"])) for agent in rows]
     gone = replaced([log for _, log in listed])
     accepted, seats, claude_roots = [], [], {}
     retry = set()
@@ -720,6 +736,13 @@ def build_snapshot():
         if log and not seen["whole"]:
             retry.add(log)
         a = describe(agent, now, sessions, log, seen)
+        if log is not None:
+            try:
+                log.stat()
+            except (FileNotFoundError, NotADirectoryError):
+                continue
+            except OSError:
+                pass  # The stat failed without establishing that the transcript is gone.
         accepted.append((agent.copy(), a["subagents"]))
         key = "claude:" + a["id"]
         claude_roots[key] = (a, agent, seen) if log and key not in claude_roots else None
@@ -732,7 +755,7 @@ def build_snapshot():
             except Pending:
                 pass
         word = agent.get("status") or agent.get("state")
-        sign = last_sign(a["id"], a["since"]) if a["state"] == "Idle" and not a["subagents"] and (word == "idle" or not agent.get("pid")) else None
+        sign = last_sign(sid, a["since"], log) if a["state"] == "Idle" and not a["subagents"] and (word == "idle" or not agent.get("pid")) else None
         # An unknown word with a live process may be work, so it stays.
         seats.append((key, a, where, sign if sign and now - sign > HOME_SECONDS else None))
     shown = {agent["sessionId"] for agent, _ in accepted}
@@ -813,7 +836,8 @@ def detail(session_id):
     lookup = _lookup
     if lookup is None:
         try:
-            rows = ((agent, None) for agent in (listing() or []))
+            listed = listing()
+            rows = ((agent, None) for agent in listed or [])
         except (_ClaudeNotFound, _ProjectsBlocked, Pending):
             return None
         found = {}
@@ -823,7 +847,7 @@ def detail(session_id):
     if entry is None:
         return codex.detail(session_id, found)
     agent, published_helpers = entry
-    log = transcript(session_id)
+    log = _listed_log(listed, session_id) if lookup is None else transcript(session_id)
     seen = _cached(log, panel=True)  # once: each read of a long log moves on in it
     steps, message = [], None
     for turn in reversed(seen["turns"]):

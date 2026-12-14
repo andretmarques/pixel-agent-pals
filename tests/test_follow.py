@@ -176,8 +176,13 @@ def test_aged_follow_retry():
                 state = agents.snapshot()
                 return next(row for row in state["home"] + [a for room in state["rooms"] for a in room["agents"]] if row["id"] == "aged")
 
-            first = shown()
-            assert (first["state"], first["trouble"], first["name"]) == ("Idle", False, "Fixture title")
+            if next_step == "delete":
+                state = agents.snapshot()
+                assert [a for room in state["rooms"] for a in room["agents"]] == [], "expected no desks in rooms after deletion"
+                assert state["home"] == [], "expected no desks in home after deletion"
+            else:
+                first = shown()
+                assert (first["state"], first["trouble"], first["name"]) == ("Idle", False, "Fixture title")
             assert reader.seeks == [0, p] and reader.errors == 1
             assert log not in agents._digests
             if next_step == "delete":

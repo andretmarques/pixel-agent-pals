@@ -282,6 +282,223 @@ def test_listing_drops_dead_background_agents():
             assert s["home"] == []
             assert agents.detail("open")["message"] == "ready"
             assert [a["sessionId"] for a in LISTING()] == ["open", "kept"]
+            log = root / "projects/-x-app/open.jsonl"
+            log.write_bytes(b"")
+            assert log.stat().st_size == 0
+            assert [a["sessionId"] for a in LISTING()] == ["open", "kept"]
+
+
+@contextlib.contextmanager
+def listed_command(root, rows):
+    done = type("Done", (), {"stdout": json.dumps(rows)})
+    with mock.patch.object(agents, "listing", LISTING), mock.patch.object(agents, "PLAN", root / "plan.json"), \
+            mock.patch.object(agents.subprocess, "run", return_value=done), \
+            mock.patch.object(agents, "transcript", wraps=agents.transcript) as lookup:
+        yield lookup
+
+
+def transcript_pair(root):
+    transcript(root, "-x-app", "gone", [text("Selected reply")])
+    transcript(root, "-x-app", "empty", [])
+    log = root / "projects/-x-app/gone.jsonl"
+    rows = [{"sessionId": sid, "cwd": "/x/app", "status": "busy", "pid": 7} for sid in ("gone", "empty")]
+    return log, rows
+
+
+def check_transcript_pair(state, candidate, resolve, lookup, keep_gone):
+    expected = ["gone", "empty"] if keep_gone else ["empty"]
+    accepted = [a["sessionId"] for a, _ in candidate[0]]
+    assert accepted == expected, accepted
+    seated = sorted(a["id"] for r in state["rooms"] for a in r["agents"])
+    assert seated == sorted(expected), seated
+    assert state["home"] == []
+    assert set(resolve.call_args.args[1]) == {"claude:" + sid for sid in expected}
+    assert lookup.call_args_list == [mock.call("gone"), mock.call("empty")], lookup.call_args_list
+    agents.publish(candidate)
+    assert agents.detail("empty")["id"] == "empty"
+    lookup.reset_mock()
+    gone = agents.detail("gone")
+    if keep_gone:
+        assert gone["id"] == "gone"
+        lookup.assert_called_once_with("gone")
+    else:
+        assert gone is None
+        lookup.assert_not_called()
+
+
+def test_selected_transcript_disappears():
+    for unlink_at in ("selection", "description", "peer"):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = use_root(tmp)
+            log, rows = transcript_pair(root)
+            if unlink_at == "description":
+                transcript(root, "-x-older", "gone", [text("Older reply")])
+                os.utime(root / "projects/-x-older/gone.jsonl", (1, 1))
+            real_lookup, real_describe = agents.transcript, agents.describe
+
+            def select(sid):
+                selected = real_lookup(sid)
+                if selected == log and unlink_at == "selection" and not removed:
+                    log.unlink()
+                    removed.append(sid)
+                return selected
+
+            def describe(agent, *args):
+                desk = real_describe(agent, *args)
+                if (desk["id"], unlink_at) in (("gone", "description"), ("empty", "peer")):
+                    log.unlink()
+                    removed.append("gone")
+                return desk
+
+            removed = []
+            with listed_command(root, rows) as lookup:
+                with mock.patch.object(lookup, "side_effect", select), mock.patch.object(agents, "describe", describe), \
+                        mock.patch.object(agents.helpers, "resolve", wraps=agents.helpers.resolve) as resolve:
+                    state, candidate = agents.build_snapshot()
+                assert removed == ["gone"], removed
+                check_transcript_pair(state, candidate, resolve, lookup, keep_gone=unlink_at == "peer")
+                if unlink_at == "peer":
+                    lookup.reset_mock()
+                    with mock.patch.object(agents.helpers, "resolve", wraps=agents.helpers.resolve) as resolve:
+                        state, candidate = agents.build_snapshot()
+                    check_transcript_pair(state, candidate, resolve, lookup, keep_gone=False)
+
+
+def test_selected_transcript_stat_errors():
+    for error in (FileNotFoundError(), NotADirectoryError(), PermissionError(), OSError("unknown")):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = use_root(tmp)
+            log, rows = transcript_pair(root)
+            real_describe, real_stat = agents.describe, Path.stat
+            armed, hits = False, []
+
+            def describe(agent, *args):
+                nonlocal armed
+                if agent["sessionId"] == "empty":
+                    armed = False
+                    assert hits, f"no stat after describe before the peer for {type(error).__name__}"
+                desk = real_describe(agent, *args)
+                if desk["id"] == "gone":
+                    armed = True
+                return desk
+
+            def stat(path, *args, **kwargs):
+                if armed and path == log:
+                    hits.append(path)
+                    raise error
+                return real_stat(path, *args, **kwargs)
+
+            with listed_command(root, rows) as lookup:
+                with mock.patch.object(agents, "describe", describe), mock.patch.object(Path, "stat", stat), \
+                        mock.patch.object(agents.helpers, "resolve", wraps=agents.helpers.resolve) as resolve:
+                    state, candidate = agents.build_snapshot()
+                assert hits == [log], hits
+                check_transcript_pair(state, candidate, resolve, lookup, keep_gone=type(error) in (PermissionError, OSError))
+
+
+def test_transcript_once_per_read():
+    with tempfile.TemporaryDirectory() as tmp:
+        root = use_root(tmp)
+        now = int(time.time())
+        transcript(root, "-x-app", "busy", [text("Busy reply")])
+        transcript(root, "-x-app", "idle", [text("Older idle reply")])
+        transcript(root, "-x-new", "idle", [text("Newer idle reply", model="claude-sonnet-5-5")])
+        older, newer = (root / "projects" / folder / "idle.jsonl" for folder in ("-x-app", "-x-new"))
+        os.utime(older, (now - 3600,) * 2)
+        os.utime(newer, (now - 1800,) * 2)
+        helper = root / "projects/-x-app/busy/subagents/agent-example.jsonl"
+        helper.parent.mkdir(parents=True)
+        helper.write_text(compact(text("Helper reply")) + "\n")
+        os.utime(helper, (now, now))
+        rows = [{"sessionId": sid, "cwd": "/x/app", "name": name, "status": status, "pid": 7}
+                for sid, name, status in (("busy", "Zebra", "busy"), ("idle", "Idle", "idle"),
+                                          ("busy", "Alpha", "busy"), ("missing", "First", "busy"),
+                                          ("missing", "Second", "idle"))]
+        calls = [mock.call(sid) for sid in ("busy", "idle", "missing")]
+        with listed_command(root, rows) as lookup, mock.patch.object(agents.time, "time", return_value=now) as clock:
+            assert LISTING() == rows[:3]
+            assert lookup.call_args_list == calls, lookup.call_args_list
+            lookup.reset_mock()
+            idle = agents.detail("idle")
+            assert idle["message"] == "Newer idle reply"
+            assert lookup.call_args_list == calls, lookup.call_args_list
+            lookup.reset_mock()
+            busy = agents.detail("busy")
+            assert busy["name"] == "Zebra" and [h["id"] for h in busy["subagents"]] == ["agent-example"]
+            assert lookup.call_args_list == calls, lookup.call_args_list
+            assert agents._lookup is None
+
+            for second in (now, now + 1):
+                clock.return_value = second
+                lookup.reset_mock()
+                with mock.patch.object(agents.helpers, "resolve", wraps=agents.helpers.resolve) as resolve:
+                    state, candidate = agents.build_snapshot()
+                assert lookup.call_args_list == calls, lookup.call_args_list
+                assert [a for a, _ in candidate[0]] == rows[:3]
+                assert set(resolve.call_args.args[1]) == {"claude:idle"}
+                desks = [a for room in state["rooms"] for a in room["agents"]]
+                assert sorted((a["name"], [h["id"] for h in a["subagents"]])
+                              for a in desks if a["id"] == "busy") == [("Alpha", ["agent-example"]), ("Zebra", ["agent-example"])]
+                seated_idle = [(a["id"], a["model"]) for a in desks if a["id"] == "idle"]
+                home = [(a["id"], a["since"]) for a in state["home"]]
+                if second == now:
+                    assert seated_idle == [("idle", "Sonnet 5.5")] and home == [], (seated_idle, home)
+                else:
+                    assert seated_idle == [] and home == [("idle", now - 1800)], (seated_idle, home)
+                agents.publish(candidate)
+            assert agents.detail("idle")["message"] == "Newer idle reply"
+
+        os.utime(older, (now - 1800,) * 2)
+        for first, second in ((older, newer), (newer, older)):
+            with mock.patch.object(Path, "glob", return_value=iter((first, second))):
+                assert agents.transcript("idle") == first
+
+
+def test_published_transcript_moves():
+    with tempfile.TemporaryDirectory() as tmp:
+        root = use_root(tmp)
+        now = int(time.time())
+        transcript(root, "recipes", "recipe", [text("First reply")])
+        first = root / "projects/recipes/recipe.jsonl"
+        helper = first.with_suffix("") / "subagents/agent-example.jsonl"
+        helper.parent.mkdir(parents=True)
+        helper.write_text(compact(text("Native helper reply")) + "\n")
+        os.utime(first, (now, now))
+        rows = [{"sessionId": sid, "cwd": "/x/recipes", "status": "busy", "pid": 7} for sid in ("recipe", "new")]
+        with listed_command(root, rows) as lookup:
+            state = agents.snapshot()
+            desk, = [a for room in state["rooms"] for a in room["agents"]]
+            published_helpers = [h.copy() for h in desk["subagents"]]
+            assert [h["id"] for h in published_helpers] == ["agent-example"]
+            published_lookup = agents._lookup
+            helper.unlink()
+
+            def current(message):
+                lookup.reset_mock()
+                panel = agents.detail("recipe")
+                assert panel["message"] == message, panel["message"]
+                assert panel["subagents"] == published_helpers and agents._lookup is published_lookup
+                lookup.assert_called_once_with("recipe")
+
+            with mock.patch.object(agents, "listing", side_effect=AssertionError("published detail listed again")):
+                with first.open("a") as log:
+                    log.write(compact(text("Updated reply")) + "\n")
+                os.utime(first, (now + 1,) * 2)
+                current("Updated reply")
+                transcript(root, "new-project", "recipe", [text("Relocated reply")])
+                os.utime(root / "projects/new-project/recipe.jsonl", (now + 2,) * 2)
+                current("Relocated reply")
+
+            transcript(root, "new-project", "new", [text("New desk reply")])
+            _, candidate = agents.build_snapshot()
+            with mock.patch.object(agents, "listing", side_effect=AssertionError("published detail listed again")):
+                lookup.reset_mock()
+                assert agents.detail("new") is None
+                lookup.assert_not_called()
+                current("Relocated reply")
+                agents.publish(candidate)
+                assert agents.detail("new")["message"] == "New desk reply"
+                assert agents.detail("recipe")["subagents"] == []
 
 
 def test_uncached_detail_propagates_command_launch_errors():
