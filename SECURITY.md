@@ -12,7 +12,7 @@ A trusted local launcher can report that it started a session in the other tool 
 
 The connection is plain HTTP. On a network you don't trust, someone could read the traffic, including the key. Run `pixel-agent-pals start --local` there, and only your own computer can open the studio.
 
-To get a new key, run `pixel-agent-pals uninstall` and install again. Old links stop working.
+Each running studio can still accept its old key. To reset the key, first press Ctrl+C in every terminal running `pixel-agent-pals serve`. Run `pixel-agent-pals uninstall`. If `app.new` remains in the data folder, inspect it and move anything you need out of it. The installer deletes `app.new` and everything inside it. Move any reported directory that uses a filename Pals needs, such as `key` or `settings.json`, out of the data folder. Then install again to get a new key.
 
 ## Report a problem
 

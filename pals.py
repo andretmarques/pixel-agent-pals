@@ -289,25 +289,41 @@ def statusline(rest):
 
 
 def uninstall():
-    """Removes the service, the command and everything this app saved. Nothing else is touched."""
+    """Removes the installed app and reports entries left in its data folder."""
     if not (DATA / "app/pals.py").exists():  # never delete from a folder the installer didn't fill
         sys.exit(f"pixel-agent-pals isn't installed in {DATA}")
     stop()
     if COMMAND.is_symlink() and COMMAND.resolve() == LAUNCHER.resolve():
         COMMAND.unlink()
     for name in ("run", "key", "history.jsonl", "settings.json", "log.txt", "plan.json"):
-        (DATA / name).unlink(missing_ok=True)
+        path = DATA / name
+        if path.is_symlink() or not path.is_dir():
+            path.unlink(missing_ok=True)
     for leftover in (*DATA.glob("plan*.new"), DATA / "key.new"):  # temporary files a status line run or the server leaves when stopped before their replace
         if leftover.is_file():
             leftover.unlink(missing_ok=True)
+    report = ["Removed the installed pixel-agent-pals app."]
     with helpers.lock(DATA):
         helpers.cleanup(DATA)
         shutil.rmtree(DATA / "app")
         try:
             DATA.rmdir()
         except OSError:
-            pass
-    print("pixel-agent-pals is gone. Claude Code was never changed.")
+            try:
+                remaining = sorted(path.name for path in DATA.iterdir())
+            except OSError:
+                report.extend([f"Could not remove {str(DATA)!a}.", "Could not list its contents."])
+            else:
+                if remaining:
+                    report.append(f"Left in {str(DATA)!a}")
+                    report.extend(f"  {name!a}" for name in remaining)
+                else:
+                    report.append(f"Could not remove {str(DATA)!a}.")
+    report.extend([
+        "If you started pixel-agent-pals serve in a terminal, press Ctrl+C in that terminal to stop it.",
+        "If you added Pals to Claude Code's statusLine, remove the Pals command or restore your previous command.",
+    ])
+    print("\n".join(report))
 
 
 def attach(args):
@@ -340,12 +356,12 @@ def main():
     if "attach" in sys.argv[2:]:
         return attach([])
     given = parser.parse_args()
+    if given.command == "uninstall":
+        return uninstall()
     chosen = settings()
     if given.command == "stop":
         stop()
         print("Stopped. Start it again with: pixel-agent-pals start")
-    elif given.command == "uninstall":
-        uninstall()
     elif given.command == "serve":
         if not chosen["wifi"] or not answers(chosen["port"]):
             try:

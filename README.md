@@ -211,7 +211,7 @@ When Pals sees both sessions and the child is working without helpers of its own
 | `pixel-agent-pals statusline` | Displays Claude Code plan limits when used as a status line. |
 | `pixel-agent-pals attach PARENT CHILD` | Reports a direct launch between Claude Code and Codex. |
 | `pixel-agent-pals stop` | Stops the studio and takes it out of login. |
-| `pixel-agent-pals uninstall` | Removes the app and its saved studio data. |
+| `pixel-agent-pals uninstall` | Removes the installed app and its saved files. Lists entries left in the data folder if it can read them. If you started `pixel-agent-pals serve` in a terminal, press Ctrl+C there. If you added Pals to Claude Code’s `statusLine`, remove the Pals command or restore your previous command. |
 
 Run the install command again to update. It keeps your key, network mode and port choice unless you pass new options or the port becomes unavailable. When the studio is running, `pixel-agent-pals` shows its link without checking for tools again. Run `pixel-agent-pals start` to apply a new session folder and check which tools it finds.
 
@@ -248,7 +248,7 @@ Export the same `PIXEL_AGENT_PALS_HOME` in every fresh shell that reopens, updat
 
 Pals reads the tools' files on your computer and serves a local read-only page. Use Claude Code or Codex to reply to questions, approve commands or change files. Today can show Claude Code token totals and plan figures, and the limit percentages and reset times reported by Codex logs. Pals uses Codex logs updated in the last 24 hours.
 
-The link contains a random key. Anyone who can reach your studio and has the link can see project names, agent activity and the last message shown in a panel. The studio rejects requests with the wrong key. It uses plain HTTP, so someone on an untrusted network could read the traffic and the key. Use `pixel-agent-pals start --local` on those networks. Uninstalling and reinstalling replaces the key and clears saved studio data. [Exactly what the studio reads and shares](SECURITY.md)
+The link contains a random key. Anyone who can reach your studio and has the link can see project names, agent activity and the last message shown in a panel. The studio rejects requests with the wrong key. It uses plain HTTP, so someone on an untrusted network could read the traffic and the key. Use `pixel-agent-pals start --local` on those networks. Each running studio can still accept its old key. To reset the key, first press Ctrl+C in every terminal running `pixel-agent-pals serve`. Run `pixel-agent-pals uninstall`. If `app.new` remains in the data folder, inspect it and move anything you need out of it. The installer deletes `app.new` and everything inside it. Move any reported directory that uses a filename Pals needs, such as `key` or `settings.json`, out of the data folder. Then install again to get a new key. [Exactly what the studio reads and shares](SECURITY.md)
 
 ## Troubleshooting
 
