@@ -63,7 +63,9 @@ def slowdown():
         start = time.process_time()
         re.sub(r"\s+", " ", text).split("\n")
         best = min(best, time.process_time() - start)
-    return best * 250  # 250 runs took 1 s of processor time on an Apple M6 with Python 3.9.6 and 3.15.2, at commit 7b45377
+    # shortcut: The reference rate is 250 text benchmark runs per second of processor time.
+    # Remeasure it if the benchmark, reference machine or reference Python changes.
+    return best * 250
 
 
 @contextlib.contextmanager
@@ -71,16 +73,38 @@ def within(seconds):
     """Fails once the block has used this much of the process's own processor time, so other programs cannot fail it and runaway
     work is stopped. A machine slower than the one the limits were set on gets that much longer, and no machine gets less.
     Blocks do not nest."""
-    seconds *= max(1, slowdown())
+    factor = max(1, slowdown())
     def stop(*_):
-        raise SystemExit(f"still busy after {seconds} s of processor time")  # no `except Exception` in the code under test can hide it
+        # No `except Exception` in the code under test can hide it.
+        raise SystemExit(f"processor time limit exceeded (within({seconds}), {seconds} s × {factor})")
     before = signal.signal(signal.SIGPROF, stop)
-    signal.setitimer(signal.ITIMER_PROF, seconds)
+    signal.setitimer(signal.ITIMER_PROF, seconds * factor)
     try:
         yield
     finally:
         signal.setitimer(signal.ITIMER_PROF, 0)
         signal.signal(signal.SIGPROF, before)
+
+
+def test_within_scales_processor_time():
+    for slowdown_factor, expected in ((3, 3), (0.5, 1)):
+        previous = mock.Mock()
+        with mock.patch.object(sys.modules[__name__], "slowdown", return_value=slowdown_factor), \
+                mock.patch.object(signal, "signal", return_value=previous) as register, \
+                mock.patch.object(signal, "setitimer") as arm:
+            try:
+                with within(1):
+                    arm.assert_called_once_with(signal.ITIMER_PROF, expected)
+                    register.assert_called_once()
+                    signum, callback = register.call_args.args
+                    assert signum == signal.SIGPROF, signum
+                    callback(signal.SIGPROF, None)
+            except SystemExit as error:
+                assert str(error) == f"processor time limit exceeded (within(1), 1 s × {expected})", str(error)
+            else:
+                raise AssertionError("the timer handler did not exit")
+            assert arm.call_args_list == [mock.call(signal.ITIMER_PROF, expected), mock.call(signal.ITIMER_PROF, 0)]
+            assert register.call_args_list == [mock.call(signal.SIGPROF, callback), mock.call(signal.SIGPROF, previous)]
 
 
 def use_root(tmp):

@@ -41,5 +41,6 @@ def test_a_huge_command_is_read_quickly():
     for piece in pieces:
         for start in ("", "'", '"'):
             with within(1):
-                agents._runs_check("make x " + start + piece * (2_000_000 // len(piece)) + "\nA")
+                runs = agents._runs_check("make x " + start + piece * (2_000_000 // len(piece)) + "\nA")
                 agents._runs_check("# make\n" + start + piece * (2_000_000 // len(piece)))
+            assert runs is True, (piece, start)
