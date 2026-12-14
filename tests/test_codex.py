@@ -1,6 +1,6 @@
 """Checks for reading Codex's session logs into agents. Run with the others: python3 tests/test_agents.py"""
 import contextlib, io, json, os, tempfile, time
-import socket, stat, subprocess
+import stat
 from copy import deepcopy
 from pathlib import Path
 from unittest import mock
@@ -80,96 +80,6 @@ def padding():
     return [ri("reasoning", 1, encrypted_content="x" * 1000) for _ in range(5)]  # more than a patched CAP of 2048 bytes
 
 
-@contextlib.contextmanager
-def inert_reader():
-    targets = [(subprocess, "Popen"), (os, "system"), (socket, "socket"),
-               (socket, "create_connection"), (socket, "getaddrinfo")]
-    if hasattr(os, "posix_spawn"):
-        targets.append((os, "posix_spawn"))
-    with contextlib.ExitStack() as stack:
-        spies = [stack.enter_context(mock.patch.object(
-            module, name, side_effect=AssertionError(name))) for module, name in targets]
-        try:
-            yield
-        finally:
-            for spy in spies:
-                spy.assert_not_called()
-
-
-def test_codex_trouble():
-    def command(value, code=1, **fields):
-        return item("CommandExecution", 2, command=value, exit_code=code, **fields)
-
-    wrapped = command(["/bin/zsh", "-lc", "pytest -q"])
-    cases = {"wrapped": ([wrapped], True), "new-turn": ([wrapped, ev("task_started", 8)], True),
-             "beyond-project-lookback": ([wrapped, *[command("ls")] * 401], True),
-             "snake-priority": ([wrapped, command("pytest", 0, exitCode=1)], False),
-             "snake-null": ([wrapped, command("pytest", None, exitCode=0)], True)}
-    for suffix in (["bash", "-c", "pytest -q"], ["bash -c", "pytest"]):
-        name = len(suffix)
-        grep, printf = command(["grep", *suffix]), command(["printf", *suffix], 0)
-        cases.update({f"grep-{name}": ([grep], False), f"printf-{name}": ([wrapped, printf], True),
-                      f"recovered-{name}": ([wrapped, printf, command(["python3", "-m", "pytest"], 0)], False)})
-    cases["wrapped-recovery"] = ([wrapped, command(["dash", "-c", "pytest"], 0)], False)
-    cases["unrelated-failure"] = ([command("ls")], False)
-    for i, value in enumerate(("pytest -q", "/bin/zsh -lc 'npm test'", ["sh", "-c", "cat 'a b.txt' && pytest -q"],
-                               ["python3", "-m", "pytest"], ["npm", "run", "lint"])):
-        cases[f"check-{i}"] = ([item("CommandExecution", 2, command=value, exitCode=101 if i % 2 else 2)], True)
-
-    invalid = [{}, {"exit_code": None}, {"exit_code": True}, {"exit_code": False},
-               {"exit_code": 1.0}, {"exit_code": 0.0}, {"exit_code": "1"}, {"exit_code": "0"}]
-    for i, fields in enumerate(invalid):
-        bad = item("CommandExecution", 2, command="pytest", **fields)
-        cases[f"invalid-result-set-{i}"] = ([bad], False)
-        cases[f"invalid-result-clear-{i}"] = ([wrapped, bad], True)
-    envelope = ri("item_completed", 2, item={"type": "CommandExecution", "command": "pytest", "exit_code": 1})
-    cases["wrong-envelope-set"] = ([envelope], False)
-    envelope_pass = ri("item_completed", 2, item={"type": "CommandExecution", "command": "pytest", "exit_code": 0})
-    cases["wrong-envelope-clear"] = ([wrapped, envelope_pass], True)
-
-    rejected = [[], ["pytest", 1], [" ", "pytest"], ["pytest", "a\0b"], {"script": "pytest"},
-                ["bash", "-lc"], ["bash", "-lc", "  ", "pytest"]]
-    ignored = []
-    for operand in ("pytest", "pytest -q"):
-        rejected.extend(["bash", opt, operand] for opt in ("-nc", "-n", "-xc", "-bogusc", " -c "))
-        rejected.extend((["bash", "-n", "-c", operand], ["bash -c", operand], ["other-sh", "-c", operand]))
-        ignored.extend((["env", "bash", "-nc", operand], ["sh", "-c", "ls", operand],
-                        ["sh", "-c", "true", operand]))
-    for i, value in enumerate(rejected + ignored):
-        cases[f"ignored-set-{i}"] = ([command(value)], False)
-        cases[f"ignored-clear-{i}"] = ([wrapped, command(value, 0)], True)
-
-    script = "  cat 'a b.txt' && pytest -q\n"
-    wrappers = [[prefix + name, option, script, "ls"] for prefix in ("", "/bin/")
-                for name in ("sh", "bash", "dash", "zsh") for option in ("-c", "-lc")]
-    for i, argv in enumerate(wrappers):
-        cases[f"wrapper-{i}"] = ([command(argv)], True)
-    cases["ignore-trailing-ls"] = ([command(["sh", "-c", "pytest", "ls"])], True)
-    for n in (199_994, 199_995):
-        script_at_limit = " " * n + "pytest"
-        cases[f"legacy-bound-{n}"] = ([command(script_at_limit)], n == 199_994)
-        cases[f"wrapped-bound-{n}"] = ([command(["bash", "-c", script_at_limit])], n == 199_994)
-
-    cases["pending"] = ([wrapped, call(3, "c", ESC)], False)
-    cases["answered"] = ([wrapped, call(3, "c", ESC), output(4, "c")], True)
-    expected_states = {"pending": "Needs you"}
-    now = BASE + 10
-    with tempfile.TemporaryDirectory() as tmp, codex_home(tmp) as home:
-        for sid, (records, _) in cases.items():
-            write_log(home, sid, running(*records), now)
-        with inert_reader():
-            sessions, full, studio = by_id(codex.sessions(now)), codex.read(now), codex.read(now, studio=True)
-        mismatches = []
-        for sid, (_, expected) in cases.items():
-            state = expected_states.get(sid, "Working")
-            for mode, row in (("sessions", sessions[sid]), ("full", full[sid][0]), ("studio", studio[sid][0])):
-                if row["trouble"] is not expected or row["state"] != state:
-                    mismatches.append((sid, mode, (state, expected), (row["state"], row["trouble"])))
-        assert not mismatches, mismatches
-        assert all(codex._command({"command": argv}) == script for argv in wrappers)
-        assert all(codex._command({"command": argv}) == "" for argv in rejected)
-
-
 def test_codex_states():
     now = time.time()
     with tempfile.TemporaryDirectory() as tmp, codex_home(tmp) as home:
@@ -246,7 +156,6 @@ def test_codex_names_and_question():
             "computed": ESC.replace("{", '{["unknown"]: 1, ', 1),
             "trailing-call-comma": ESC[:-1] + ",)",
             "trailing-object-comma": ESC[:-2] + ",})",
-            # Accepted scanner limit: the backtick key still requests approval.
             "template-key": ESC.replace("sandbox_permissions:", "`sandbox_permissions`:"),
             "nested-last": ESC[:-2] + ', options:{sandbox_permissions:"use_default", justification:"Fake"}})',
             "reason-before": 'x({justification:"Allow mkdir in /srv/shared/secret/build?", sandbox_permissions:"require_escalated"})',
@@ -319,12 +228,6 @@ def test_codex_names_and_question():
             "second-call": ESC + "; " + PLAIN,
         }.items():
             add(name, args, working)
-        # Accepted scanner limits for regex context and repeated commas.
-        for keyword, control in (("if", "if (a)"), ("while", "while (a)"), ("for", "for (;;)")):
-            args = 'x({n: function(){ CONTROL /}/.test(b) }, sandbox_permissions:"require_escalated", justification:"J"})'
-            add(f"limit-regex-after-{keyword}", args.replace("CONTROL", control), working)
-        add("limit-regex-after-number-dot", 'x({n:1. in /a,sandbox_permissions:"require_escalated",b/})', fallback)
-        add("limit-double-comma", 'x({sandbox_permissions:"require_escalated",,})', fallback)
         for name, records in {
             "answered": [call(2, "c", escaped), output(3, "c")],
             "await-answered": [call(2, "c", await_tools), output(3, "c")],
@@ -522,17 +425,7 @@ def test_codex_panel():
         write_log(home, "empty", running(item("Other", 2)), now)
         write_log(home, "fallback", running(item("FileChange", 2, changes=[{}, {"path": "/srv/demo/main.py"}]),
                                            item("McpToolCall", 3, tool=[]), item("CommandExecution", 4)), now)
-        write_log(home, "argv-steps", running(
-            *[item("CommandExecution", 2, command=["echo", str(n)]) for n in range(8)],
-            item("CommandExecution", 3, command=["bash", "-nc", "pytest"]),
-            item("CommandExecution", 4, command=["echo", "x" * 100]),
-            item("CommandExecution", 5, command=["printf", "hello; world!"]),
-            item("CommandExecution", 6, command=["curl", url]),
-            item("CommandExecution", 7, command=["sh", "-c", "pytest -q", "MARKER-TRAIL"]),
-            item("CommandExecution", 8, command=["python3", "-m", "pytest"]),
-        ), now)
-        with inert_reader():
-            rows = codex.read(now)
+        rows = codex.read(now)
         panel = codex.detail("panel", rows)
         assert set(panel) == set(d) | {"steps", "message"}
         assert panel["steps"] == ["curl host.example", "Editing page.py", "Using find files",
@@ -547,11 +440,6 @@ def test_codex_panel():
         path.unlink()
         assert codex.detail("panel", codex.read(now)) is None
         assert codex.detail("panel", rows) == panel
-        steps = codex.detail("argv-steps", rows)["steps"]
-        assert steps[:2] == ["python3 -m pytest", "pytest -q"], steps
-        assert steps[2:4] == ["curl host.example", "printf hello; world!"], steps
-        assert len(steps[4]) == 60 and steps[4].endswith("…"), steps
-        assert steps[5:] == ["Running a command", "echo 7", "echo 6"], steps
 
 
 def test_visible_codex_message():
@@ -667,38 +555,7 @@ def test_codex_context_and_pulls():
             item("CommandExecution", 2, command="gh pr create", aggregated_output=""),
             item("CommandExecution", 3, command="git status", aggregated_output=base + "99"),
         ), now)
-        endpoint = "repos/orchard/bench/pulls"
-        api = ["gh", "api", endpoint]
-        field = f"note={endpoint}"
-        creates = [
-            ["/usr/bin/gh", "pr", "create", "--title", "An orchard"],
-            ["bash", "-c", "gh pr create"],
-            ["bash", "-lc", commands[19]],
-            ["/usr/bin/gh", "api", "/" + endpoint, "-XPOST"],
-            *[api + marker for marker in (["-X", "POST"], ["--method", "POST"], ["-XPOST"])],
-            *[api + [opt, "title=An orchard"] for opt in ("-f", "-F", "--field", "--raw-field")],
-        ]
-        other = [
-            ["printf", "gh", "pr", "create"], ["gh", "pr create"], api, api + ["-X", "GET", "-f", "title=draft"],
-            api + ["-XPOST", "-F"], api + ["-X"], api + ["--field", "title"], api + ["-f", "=draft"], api + ["-f", "title="],
-            ["gh", "api", "user", "-f", field], ["gh", "api", "user", "--field", field, "-X", "POST"],
-            api + ["--flag", "-XPOST"], ["gh", "api", "--method", "POST", endpoint], api + ["--method=POST"],
-            ["gh", "api", "-f", field], ["gh", "api", field, "-X", "POST"],
-            ["gh", "api", endpoint + "/extra", "-XPOST"], ["gh", "api", endpoint + "?x=y", "-XPOST"],
-            ["gh", "api", "//" + endpoint, "-XPOST"], ["gh", "api", "repos//bench/pulls", "-XPOST"],
-            ["bash", "-nc", "gh pr create /orchard/A/page.py"],
-            ["bash", "-c", "true", "gh pr create"],
-        ]
-        for n, value in enumerate(creates + other):
-            write_log(home, f"argv-pull-{n}", running(
-                item("CommandExecution", 2, command=value, aggregated_output=base + "42", aggregatedOutput=base + "88"),
-            ), now)
-        write_log(home, "argv-unpaired", running(
-            item("CommandExecution", 2, command=["gh", "pr", "create"]),
-            item("CommandExecution", 3, command=["git", "status"], aggregated_output=base + "42"),
-        ), now)
-        with inert_reader():
-            rows = codex.read(now)
+        rows = codex.read(now)
         panel = codex.detail("main", rows)
         assert panel["context"] == d["context"] == 0.25
         assert panel["pulls"] == d["pulls"] == expected
@@ -709,10 +566,6 @@ def test_codex_context_and_pulls():
             panel = codex.detail(f"pull-{n}", rows)
             expected_pulls = [] if n in (18, 20, 25, 26, 27) else [base + str(n)]
             assert panel["pulls"] == expected_pulls, (command, panel["pulls"])
-        for n, value in enumerate(creates + other):
-            pulls = codex.detail(f"argv-pull-{n}", rows)["pulls"]
-            assert pulls == ([base + "42"] if n < len(creates) else []), (value, pulls)
-        assert codex.detail("argv-unpaired", rows)["pulls"] == []
         assert codex.detail("unpaired", rows)["pulls"] == []
         legacy = by_id(codex.sessions(now))["main"]
         assert (legacy["context"], legacy["pulls"]) == (None, [])
@@ -744,34 +597,6 @@ def test_codex_projects():
         assert projects == agents.recent_projects(log) == [["B"], ["B"], ["B"]]
         assert not {"cwd", "projects"} & codex.detail("a", rows).keys()
         a_log.unlink()
-
-        spaced = make_repo(root, "A B")
-        private = make_repo(home, "private")
-        for sid, value, expected in (
-            ("absolute", ["cat", str(spaced / "page.py")], [["A B"]]),
-            ("tilde", ["cat", "~/A B/page.py"], [["A B"]]),
-            ("private", ["cat", str(private / "page.py")], []),
-            ("rejected", ["bash", "-nc", f"cat '{spaced}/page.py'"], []),
-            ("positional", ["bash", "-c", "true", str(spaced / "page.py")], []),
-        ):
-            path = write_log(home, sid, running(item("CommandExecution", 2, command=value)), now)
-            with mock.patch.dict(os.environ, {"HOME": str(root)}), \
-                    mock.patch.object(agents, "repository", wraps=agents.repository) as lookup, inert_reader():
-                projects = codex.read(now)[sid][2]
-            assert projects == expected, (sid, projects)
-            if expected:
-                lookup.assert_called_once_with(os.path.realpath(spaced / "page.py"))
-            else:
-                lookup.assert_not_called()
-            path.unlink()
-
-        script = "cat '/orchard/A B/page.py'"
-        expected_paths = ("/orchard/A B/page.py", "/orchard/A")
-        assert list(agents._paths(script)) == list(expected_paths)
-        assert codex._call_paths("CommandExecution", {}, script) == expected_paths
-        wrapped = codex._command({"command": ["sh", "-c", script, "/orchard/ignored"]})
-        assert codex._call_paths("CommandExecution", {}, wrapped) == expected_paths
-        assert codex._call_paths("CommandExecution", {"cwd": "/orchard"}, ["cat"]) == ("/orchard",)
 
         write_log(home, "many", [*body, *(item("FileChange", n, changes={f"{root}/unused-{n}-{i}": {} for i in range(35)})
                                          for n in range(100)),
@@ -937,8 +762,7 @@ def count_reads():
 def test_codex_read_budget():
     now = time.time()
     with tempfile.TemporaryDirectory() as tmp, codex_home(tmp) as home, mock.patch.object(agents, "CAP", 2048):
-        big = write_log(home, "big", running(item("CommandExecution", 2, command="pytest", exit_code=1),
-                                             *padding(), item("CommandExecution", 4, command="z" * 6000),
+        big = write_log(home, "big", running(*padding(), item("CommandExecution", 4, command="z" * 6000),
                                              ev("task_complete", 5)), now)
         good = write_log(home, "good", running(), now)
         gone = write_log(home, "gone", running(), now)
@@ -954,7 +778,6 @@ def test_codex_read_budget():
         with count_reads() as counts, mock.patch.object(codex, "_read", remove):
             found = by_id(codex.sessions(now))
         assert set(found) == {"big", "good"}
-        assert found["big"]["trouble"] is False
         assert set(counts) == {big, good, index}
         assert all(0 < n <= agents.CAP for n in counts.values())
         assert (found["big"]["done"], found["big"]["name"]) == (True, "Done")

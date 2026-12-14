@@ -273,10 +273,6 @@ def _command(item):
         if len(command) >= 3 and command[1] in ("-c", "-lc") and command[2].strip():
             return command[2]
         return ""
-    if re.match(r"(?:ba|da|z)?sh\s", name) or (
-        len(command) > 1 and name not in shell.LOOKERS and re.fullmatch(r"-[A-Za-z]*c", command[1].strip())
-    ):
-        return ""
     return command
 
 
@@ -355,27 +351,24 @@ def _pull_made(command):
     if command[0].rsplit("/", 1)[-1] != "gh":
         return False
     if command[1:3] == ["pr", "create"]:
-        return bool(agents.PULL_MADE.match("gh pr create"))
-    if len(command) < 3 or command[1] != "api":
+        return True
+    if len(command) < 4 or command[1] != "api":
         return False
     endpoint = command[2]
     if not re.fullmatch(r"/?repos/[A-Za-z0-9._-]+/[A-Za-z0-9._-]+/pulls", endpoint):
         return False
     words = islice(command, 3, None)
-    marker = ""
     for option in words:
         if option == "-XPOST":
-            marker = option
-        elif option in ("-X", "--method") and next(words, None) == "POST":
-            marker = "-X POST"
-        elif option in ("-f", "-F", "--field", "--raw-field"):
+            continue
+        if option in ("-X", "--method") and next(words, None) == "POST":
+            continue
+        if option in ("-f", "-F", "--field", "--raw-field"):
             field = next(words, "")
-            if not 0 < field.find("=") < len(field) - 1:
-                return False
-            marker = "-f"
-        else:
-            return False
-    return bool(marker and agents.PULL_MADE.match(f"gh api {endpoint} {marker}"))
+            if 0 < field.find("=") < len(field) - 1:
+                continue
+        return False
+    return True
 
 
 def _safe_path(path, home):

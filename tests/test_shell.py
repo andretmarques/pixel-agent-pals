@@ -51,10 +51,14 @@ def test_direct_checks():
     import shell
 
     runs = [["python3", "-m", "pytest"], ["npm", "run", "build"], ["make", "install"],
-            ["/a b/pytest", "-q"], ["runner", "x" * 199_986, "pytest"]]
+            ["/a b/pytest", "-q"], ["runner", "x" * 199_986, "pytest"],
+            ["pytest", "-c", "/orchard/demo/pytest.ini"], ["pytest", "-c", "settings.ini"],
+            ["runner", "-c", "settings.ini", "build"]]
     mentions = [["python", "-m", "pip", "install", "pytest"], ["npm", "install", "jest"],
                 ["grep", "-c", "pytest"], ["printf", "data\npytest", "data;pytest"],
                 ["pytest -q"], ["runner", " pytest "], ["runner", "data;pytest"],
+                ["bash -c", "pytest"], ["./bash -c", "pytest"], ["other-sh", "-c", "pytest"],
+                ["runner", "-c", "npm test"], ["runner", "-lc", "pytest"],
                 ["env", "bash", "-nc", "pytest"], ["runner", "x" * 199_987, "pytest"],
                 ["runner", *[""] * 200_000, "pytest"]]
     assert all(agents._runs_check(c) for c in ("bash -nc 'pytest'", "bash -o pipefail -c 'npm test'",

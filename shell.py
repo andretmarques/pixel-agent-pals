@@ -79,7 +79,9 @@ def _checks_words(words, *, direct=False):
     if name in LOOKERS or name not in BUILDERS and INSTALLS.intersection(words[1:2]):
         return False
     if direct:
-        return name not in SHELLS and any(
-            not OPAQUE_WORD.search(word) and CHECKS.search(word) for word in itertools.chain((name,), words[1:])
-        )
+        if re.split(r"\s", name, maxsplit=1)[0] in SHELLS:
+            return False
+        operands = words[3:] if words[1:2] in (["-c"], ["-lc"]) else words[1:]
+        return any(not OPAQUE_WORD.search(word) and CHECKS.search(word)
+                   for word in itertools.chain((name,), operands))
     return bool(CHECKS.search(" ".join(words)))
