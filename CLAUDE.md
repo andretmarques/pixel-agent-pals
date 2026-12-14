@@ -13,7 +13,7 @@ Shows Claude Code and Codex sessions in a pixel studio on any screen on the loca
 - [clean.py](clean.py): the one cleaning step for log text that reaches the page.
 - [shell.py](shell.py): whether a shell command runs a test, build or linter.
 - [turns.py](turns.py): what the newest records say: activity, progress, question, finished and context.
-- [places.py](places.py): which project a folder is, its room name kept across restarts, and which room an agent sits in. A refresh spends up to two seconds on seating metadata and half a second on token attribution, with at most 0.4 seconds per read. An unresolved desk can use No project. If the history names are unavailable, provisional room names stay out of the caches and folder mappings.
+- [places.py](places.py): which project a folder is, its room name kept across restarts, and which room an agent sits in. A refresh spends up to two seconds on seating metadata and half a second on token attribution, with at most 0.4 seconds per read. An unresolved desk can use No project. A desk waiting to inherit its coordinator’s room retries on the next poll before saving its seat. If the history names are unavailable, provisional room names stay out of the caches and folder mappings.
 - [history.py](history.py): the history file. `record` writes stretches of work with the folder registered for the room name in the previous snapshot. An unregistered name omits the folder. A fallback seat can share a registered folder when the names match. `recap` reads the day back.
 - [leads.py](leads.py): Claude project coordinators and the threads that sit beside them.
 - [demo.py](demo.py): the made-up studio. It returns the same shape as `agents.py`; a test checks that.

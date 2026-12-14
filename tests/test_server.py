@@ -411,3 +411,41 @@ def test_one_decision_per_refresh():
             assert state["rooms"] == [] and state["home"] == []
             assert state["plan"] == expected_plan and state["tokens"]["total"] == 42 and "error" not in state
             probe.assert_called_once_with()
+
+
+def test_discovery_permission_sources():
+    from pathlib import Path
+
+    with tempfile.TemporaryDirectory() as tmp, mock.patch.object(agents, "listing", LISTING):
+        use_root(tmp)
+        denied = PermissionError("invented launch denial")
+        for probe_error in (PermissionError("invented discovery denial"), None):
+            with mock.patch.object(agents, "present", side_effect=probe_error, return_value="/invented/claude"), \
+                    mock.patch.object(agents.subprocess, "run", side_effect=denied) as launch:
+                for index, read in enumerate((agents.listing, lambda: agents.detail("desk")), 1):
+                    try:
+                        read()
+                    except PermissionError as error:
+                        assert error is (probe_error or denied), error
+                    else:
+                        raise AssertionError("standalone reader swallowed the permission error")
+                    assert launch.call_count == (0 if probe_error else index)
+
+        exists = Path.exists
+
+        def check(path):
+            if path == agents.PROJECTS:
+                raise PermissionError
+            return exists(path)
+
+        for patch in (mock.patch.object(Path, "exists", check),
+                      mock.patch.object(os, "listdir", side_effect=PermissionError)):
+            with patch, mock.patch.object(agents.subprocess, "run") as launch:
+                try:
+                    agents.listing()
+                except agents._ProjectsBlocked as error:
+                    assert str(error) == "Claude projects are blocked"
+                else:
+                    raise AssertionError("listing accepted an unreadable projects folder")
+                assert agents.detail("desk") is None
+                launch.assert_not_called()

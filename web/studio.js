@@ -947,8 +947,9 @@ async function refresh() {
     const next = await reply.json();
     if (next.now) {
       clockSkew = next.now - Date.now() / 1000;
-      if (next.claudePending === true) claudeReturning = true;
-      const returned = new Set(claudeReturning && !next.claudePending
+      const pending = next.claudePending === true;
+      if (pending) claudeReturning = true;
+      const returned = new Set(claudeReturning && !pending
         ? next.rooms.flatMap((r) => r.agents.filter((a) => !a.team && !art.isRobot(a.family)).map((a) => a.id))
         : []);
       if (returned.size) claudeReturning = false;

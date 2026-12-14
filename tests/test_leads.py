@@ -1,5 +1,5 @@
 """Checks for Claude project coordinators. Run with the others: python3 tests/test_agents.py"""
-import os, tempfile, time
+import json, os, tempfile, time
 from pathlib import Path
 from unittest import mock
 
@@ -189,3 +189,74 @@ def test_a_login_in_a_project_name_never_shows():
                 assert not any(secret in shown for secret in SECRETS), (name, shown)
         transcript(root, "-x-app", "enc", [spawned("session_01New"), named("Board USRNM:SECRETPW&#64;host.example now", "chan_01Enc")])
         assert agents.coordinator(agents.transcript("enc")) == "chan_01Enc" and agents.lead_names["chan_01Enc"] == "Board host.example now"
+
+
+def test_pending_lead_history():
+    from test_refresh_availability import Gate, board, gates, keyed, rooms, studio
+
+    with studio() as (root, _, run, get):
+        start = 1700000000
+        alpha, beta, own = (make_repo(root, name) for name in ("alpha", "beta", "own"))
+        scratch = root / "scratch-workspaces" / "desk"
+        rows = []
+        for offset, (sid, lead, edited, cwd) in enumerate((
+                ("older", "session_01A", alpha, None), ("sibling", "session_01A", None, own),
+                ("latest", "session_01A", beta, None), ("desk", "session_01A", None, scratch),
+                ("other-source", "session_01B", own, None), ("other", "session_01B", None, scratch))):
+            records = [spawned(lead)]
+            if edited:
+                records.append(call("Edit", "e", file_path=str(edited / "board.py")))
+            transcript(root, "-disk", sid, records)
+            os.utime(agents.transcript(sid), (start - 10 + offset,) * 2)
+            if cwd:
+                rows.append({"sessionId": sid, "cwd": str(cwd), "name": sid, "status": "busy",
+                             "statusUpdatedAt": start * 1000})
+        run.return_value.stdout = json.dumps(rows)
+        gate = Gate()
+        with mock.patch.object(time, "time", return_value=start) as clock:
+            with gates(files={beta / ".git/config": gate}):
+                board.refresh()
+                assert gate.entered.is_set()
+                deadline = time.monotonic() + 5
+                state = keyed(get, "state.json", deadline)
+                panel = keyed(get, "agent/desk.json", deadline)
+                held = rooms(state)
+                trusted = "desk" in agents._rooms
+                assert agents.transcript("latest") not in agents._places
+                assert held["sibling"] == held["other"] == "own"
+                assert str(root) not in json.dumps([state, panel])
+            clock.return_value += 10
+            board.refresh()
+            recovered = rooms(keyed(get, "state.json", time.monotonic() + 5))
+            run.return_value.stdout = json.dumps([row for row in rows if row["sessionId"] != "desk"])
+            clock.return_value += 10
+            board.refresh()
+        history = [row for row in lines_of(agents.HISTORY) if row["id"] == "desk"]
+        spans = [(row["project"], row["seconds"], row.get("folder")) for row in history]
+        observed = held["desk"], trusted, recovered["desk"], spans
+        assert observed == (
+            "No project", False, "beta", [("No project", 10, None), ("beta", 10, str(beta))]), observed
+        assert "folder" not in history[0]
+
+
+def test_lead_room_order():
+    with tempfile.TemporaryDirectory() as tmp:
+        root = use_root(tmp)
+        now = time.time()
+        lead = "session_01Order"
+        for i, sid in enumerate(("older", "unknown", "latest")):
+            transcript(root, "-disk", sid, [spawned(lead)])
+            os.utime(agents.transcript(sid), (now - 3 + i,) * 2)
+        for candidates, expected in (
+                (("alpha", None, "Home folder"), "alpha"), (("alpha", agents.Pending, None), agents.Pending),
+                ((agents.Pending, "No project", "beta"), "beta"), ((None, "No project", "Home folder"), None)):
+            answers = [value() if value is agents.Pending else value for value in candidates]
+            with mock.patch.object(agents, "thread_room", side_effect=answers):
+                decision = agents.recent_leads(now)[lead]["room"]
+            assert decision == expected, (candidates, decision)
+        scratch = "/scratch-workspaces/order"
+        with mock.patch.dict(agents._rooms, clear=True):
+            assert agents.room("plain", scratch, [], lead, lead_room=decision) == "No project"
+            assert agents.room("named", str(root / "own"), [], lead, lead_room=agents.Pending) == "own"
+            assert agents.room("tools", scratch, [["tools"]], lead, lead_room=agents.Pending) == "tools"
+            assert agents.room("named", scratch, [], lead, lead_room=agents.Pending) == "own"

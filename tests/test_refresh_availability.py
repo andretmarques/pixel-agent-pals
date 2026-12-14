@@ -525,22 +525,30 @@ const send = async (codex = {}, claude = [], extra = {}) => {
 """ + refresh + """
 (async () => {
   for (const empty of [false, true]) for (const kind of [null, 'waiting', 'done']) {
-    waitingBefore = doneBefore = null;
-    alerts.length = spotlights.length = 0;
-    await send({}, [], {claudePending: true});
-    await send({}, [], {claudePending: true});
-    if (empty) await send();
-    const codex = kind === 'waiting' ? {state: 'Needs you'} : {done: kind === 'done'};
-    const returning = [{id: 'finished', family: 'opus', done: true},
-                       {id: 'waiting', family: 'sonnet', state: 'Needs you'}];
-    await send(codex, returning);
-    await send(codex, returning);
-    assert.deepEqual(alerts, kind ? [kind] : []);
-    assert.deepEqual(spotlights, kind ? ['desk'] : []);
-    await send(codex, [{id: 'finished', family: 'opus'}]);
-    await send(codex, [{id: 'finished', family: 'opus', done: true}]);
-    assert.deepEqual(alerts.slice(-1), ['done']);
-    assert.deepEqual(spotlights.slice(-1), ['finished']);
+    for (const flag of [{}, {claudePending: false}, {claudePending: 'false'}, {claudePending: 1}]) {
+      waitingBefore = doneBefore = null;
+      alerts.length = spotlights.length = 0;
+      await send({}, [], {claudePending: true});
+      await send({}, [], {claudePending: true});
+      if (empty) await send();
+      const codex = kind === 'waiting' ? {state: 'Needs you'} : {done: kind === 'done'};
+      const returning = [{id: 'finished', family: 'opus', done: true},
+                         {id: 'waiting', family: 'sonnet', state: 'Needs you'}];
+      await send(codex, returning, flag);
+      assert.equal(claudeReturning, false, JSON.stringify(flag));
+      await send(codex, returning);
+      assert.deepEqual(alerts, kind ? [kind] : []);
+      assert.deepEqual(spotlights, kind ? ['desk'] : []);
+      await send(codex, [{id: 'finished', family: 'opus'}]);
+      await send(codex, [{id: 'finished', family: 'opus', done: true}]);
+      assert.deepEqual(alerts.slice(-1), ['done']);
+      assert.deepEqual(spotlights.slice(-1), ['finished']);
+      await send({}, [], flag);
+      assert.equal(claudeReturning, false);
+      await send({}, [{id: 'waiting', family: 'sonnet', state: 'Needs you'}], flag);
+      assert.deepEqual(alerts, [...(kind ? [kind] : []), 'done', 'waiting']);
+      assert.deepEqual(spotlights.slice(-1), ['waiting']);
+    }
   }
 })().catch((error) => { console.error(error); process.exitCode = 1; });
 """

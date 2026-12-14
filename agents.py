@@ -399,10 +399,7 @@ def thread_room(path):
     changed = modified(path)
     if path in _places and _places[path][0] == changed:
         return _places[path][1]
-    try:
-        count = collections.Counter(p for names in recent_projects(path) for p in names)
-    except Pending:
-        return None
+    count = collections.Counter(p for names in recent_projects(path) for p in names)
     where = count.most_common(1)[0][0] if count else None
     if not provisional():
         _places[path] = (changed, where)
@@ -425,7 +422,10 @@ def recent_leads(now):
         if not lead:
             continue
         seen = found.setdefault(lead, {"room": None})
-        where = thread_room(path)
+        try:
+            where = thread_room(path)
+        except Pending:
+            where = Pending  # A newer unresolved thread can still change its lead's room.
         if where and where not in UNPLACED:
             seen["room"] = where  # newest last
     for path in [p for p in _places if p not in recent]:
@@ -514,17 +514,17 @@ def _discovery(home, projects):
         _discovery_home.reset(token)
     if command is None:
         return None
-    if projects.exists():
-        os.listdir(projects)  # raises when the system blocks this folder; a search would only find nothing
+    try:
+        if projects.exists():
+            os.listdir(projects)  # a search would only find nothing in a blocked folder
+    except PermissionError:
+        raise _ProjectsBlocked("Claude projects are blocked") from None
     return command
 
 
 def listing():
     home, projects = HOME, PROJECTS
-    try:
-        command = _discovery_reads.observe("claude", lambda: _discovery(home, projects), 1)
-    except PermissionError:
-        raise _ProjectsBlocked("Claude projects are blocked") from None
+    command = _discovery_reads.observe("claude", lambda: _discovery(home, projects), 1)
     if command is None:
         return None
     done = subprocess.run([command, "agents", "--json"], capture_output=True, text=True, timeout=20, check=True)

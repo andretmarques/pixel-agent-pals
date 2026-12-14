@@ -227,6 +227,8 @@ def room(sid, cwd, projects, lead=None, *, lead_room=None):
     if best * 2 > len(projects) and (best >= MOVE or lead and project(cwd) in UNPLACED):
         here = here if here in tied else tied[0]
     if here in UNPLACED and lead_room:
+        if lead_room is Pending:
+            raise Pending
         here = lead_room
     if provisional():
         if sid in _rooms:
