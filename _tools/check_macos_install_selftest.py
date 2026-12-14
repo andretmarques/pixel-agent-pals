@@ -436,7 +436,7 @@ class Checks(unittest.TestCase):
             ("spawn failed", install, 90, missing, ""),
             ("nested", install, 90, RuntimeError, ""),
             ("completed int", install, 90, KeyboardInterrupt, "read ps pause ps"),
-            ("close int", install, 90, KeyboardInterrupt, "read ps pause ps"),
+            ("close int", install, 90, KeyboardInterrupt, "read stdout_close stderr_close ps pause ps"),
             ("bad snapshot", install, 90, RuntimeError, "read read group wait ps"),
             ("incomplete snapshot", install, 90, RuntimeError, "read read group wait ps"),
             ("observer failed", install, 90, RuntimeError, "read read group wait ps"),
@@ -598,7 +598,15 @@ class Checks(unittest.TestCase):
                 child.wait.side_effect = wait
                 child.kill.side_effect = kill_child
                 if case == "close int":
-                    child.stdout.close.side_effect = repeat_signal
+                    def close_stdout():
+                        calls.append("stdout_close")
+                        repeat_signal()
+
+                    def close_stderr():
+                        calls.append("stderr_close")
+
+                    child.stdout.close.side_effect = close_stdout
+                    child.stderr.close.side_effect = close_stderr
                 action = runtime.probe if case == "probe" else runtime.invoke
                 kwargs = {"env": env, "cwd": self.root}
                 if case != "probe":
