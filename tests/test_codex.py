@@ -900,8 +900,8 @@ def test_codex_compact_completion():
     with tempfile.TemporaryDirectory() as tmp, codex_home(tmp) as home:
         msg = "Review complete. " + "x" * 50_000 + " invented-tail-sentinel"
         life = write_log(home, "life", running(ev("task_complete", 5, last_agent_message=msg)), mtime)
-        edge = write_log(home, "edge", running(ev("task_complete", 5, last_agent_message=" " * 3999 + "xy")), mtime)
-        cases = [(life, "life", msg[:600]), (edge, "edge", "x")]
+        edge = write_log(home, "edge", running(ev("task_complete", 5, last_agent_message="\u200b" * 3999 + "雪x")), mtime)
+        cases = [(life, "life", msg[:600]), (edge, "edge", "雪")]
         invisible = "&#8203;" * 500 + "\u200b" * 500
         assert len(invisible) == 4000
         for sid, prefix in (("fallback", " " * 4000), ("invisible", invisible)):
