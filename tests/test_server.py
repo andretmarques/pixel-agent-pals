@@ -446,6 +446,47 @@ def test_one_decision_per_refresh():
             probe.assert_called_once_with()
 
 
+def test_token_count_scheduling_uses_private_fresh_status():
+    events = []
+    observed = {"status": "fresh", "rooms": []}
+    accepted = type("Accepted", (), {"observed": observed, "seats": []})()
+    incoming = {"now": 17, "rooms": [], "home": [], "today": None, "tokens": {"total": 8}, "plan": None}
+    with mock.patch.object(board, "shared", {"state": {"now": None}, "previous": None}), \
+            mock.patch.object(agents, "_lookup", None), \
+            mock.patch.object(agents, "build_snapshot", return_value=(incoming, (accepted, {}))), \
+            mock.patch.object(agents, "record"), \
+            mock.patch.object(agents, "recap", side_effect=lambda *a: events.append("recap") or 1), \
+            mock.patch.object(agents, "tokens", side_effect=lambda *a, **k: events.append("tokens") or {"total": 42}) as count:
+        board.refresh()
+        count.assert_called_once_with(17, here=True)
+        assert events == ["recap", "tokens"], events
+        assert board.shared["state"]["tokens"] == {"total": 42}
+
+        incoming["tokens"] = {"total": 8}
+        events.clear()
+        count.reset_mock()
+        count.side_effect = OSError("token read")
+        board.refresh()
+        count.assert_called_once_with(17, here=True)
+        assert events == ["recap"], events
+        assert board.shared["state"]["tokens"] is None
+
+
+def test_token_count_scheduling_skips_nonfresh_despite_null_public_value():
+    for status in ("absent", "pending", "blocked"):
+        accepted = type("Accepted", (), {"observed": {"status": status, "rooms": []}, "seats": []})()
+        incoming = {"now": 19, "rooms": [], "home": [], "today": None, "tokens": None, "plan": None}
+        with mock.patch.object(board, "shared", {"state": {"now": None}, "previous": None}), \
+                mock.patch.object(agents, "_lookup", None), \
+                mock.patch.object(agents, "build_snapshot", return_value=(incoming, (accepted, {}))), \
+                mock.patch.object(agents, "record"), mock.patch.object(agents, "recap", return_value=1), \
+                mock.patch.object(agents, "tokens") as count:
+            board.refresh()
+            count.assert_not_called()
+            assert board.shared["state"] is incoming, status
+            assert "error" not in board.shared["state"], status
+
+
 def test_discovery_permission_sources():
     from pathlib import Path
 
