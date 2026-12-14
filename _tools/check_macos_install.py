@@ -470,7 +470,7 @@ class Run:
         if info(marker) is None:
             return 0
         body = pin(marker, stat.S_ISREG)[4]
-        require(re.fullmatch(rb"(called\\n)*", body))
+        require(re.fullmatch(rb"(called\n)*", body))
         return len(body.splitlines())
 
     def inputs(self):

@@ -143,6 +143,20 @@ class Checks(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 runtime.discovery(bad, [runtime.CASE.banner])
 
+    def test_listing_markers(self):
+        runner = self.runtime.Run(self.root, "a" * 40)
+        marker = runner.root / "listing-called"
+        self.assertEqual(runner.listings(), 0)
+        for body, count in ((b"called\n", 1), (b"called\ncalled\n", 2)):
+            with self.subTest(body=body):
+                marker.write_bytes(body)
+                self.assertEqual(runner.listings(), count)
+        for body in (b"called\\n", b"called", b"called\r\n", b"called\nother\n"):
+            with self.subTest(body=body):
+                marker.write_bytes(body)
+                with self.assertRaises(RuntimeError):
+                    runner.listings()
+
     def test_frames(self):
         runtime = self.runtime
         runner = runtime.Run(self.root, "a" * 40)
