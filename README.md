@@ -125,7 +125,7 @@ An agent that has been idle for 30 minutes goes home when its helpers have finis
 
 ### Use a phone, tablet or spare screen
 
-Use the same link on a phone or a tablet. Calls come first on a phone, with the rooms below. Scroll to the rooms, or tap a call to open the full text. On larger screens the studio narrows desks and lowers walls to keep the rooms in view when they fit. For a shortcut, choose **Add to Home Screen** in the iPhone or iPad Share menu or in the Android browser menu. In the iPhone or iPad Home Screen app, a thin band gives room titles space below the system overlay when there is room for it or the page scrolls.
+Use the same link on a phone or a tablet. Calls come first on a phone, with the rooms below. Scroll to the rooms, or tap a call to open the full text. On larger screens the studio narrows desks and lowers walls to keep the rooms in view when they fit. For a shortcut, choose **Add to Home Screen** in the iPhone or iPad Share menu or in the Android browser menu. In the iPhone or iPad Home Screen app, a thin band leaves space below the system overlay when the studio fits with it, and sits above the front desk whenever the page scrolls.
 
 ![Three phone views show a front-desk call, project rooms and a question opened in its own panel](docs/phones.png)
 
