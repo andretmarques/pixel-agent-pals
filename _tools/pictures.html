@@ -60,7 +60,9 @@
       art.stringLights(c, w, t, true);
       art.plant(c, 12, h - 8, t);
       f.clearRect(0, 0, w, h);
-      [['haiku', 22], ['opus', 110], ['fable', 238], ['sonnet', 297]].forEach(([family, x], i) => art.drawMascot(f, x, h - 1, family, 'wave', flip(3, i * 0.6), (t + i * 1.3) % 4 < 0.15));
+      [['fable', 20], ['codex-astra', 62], ['opus', 108], ['codex-sol', 155],
+        ['haiku', 193], ['codex-terra', 234], ['sonnet', 268], ['codex-luna', 303]]
+        .forEach(([family, x], i) => art.drawMascot(f, x, h - 1, family, 'wave', flip(3, i * 0.6), (t + i * 1.3) % 4 < 0.15));
       for (let x = 16; x < w; x += 32) lights.push([x, 12, 30, '#8a6a38', 1]);
       lights.push([120, 118, 170, '#6d6758', 0.9], [270, 122, 80, '#6d6758', 0.9], [160, 30, 90, '#6a5230', 0.9]);
       art.dusk(c, w, h, lights, '#4b4678');

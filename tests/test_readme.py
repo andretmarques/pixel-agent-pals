@@ -66,10 +66,13 @@ def check_pictures(readme, root):
         elif made[name] != have[name]:
             problems.append(f"docs/{name} differs from the one the script made. Run: {stamp.COMMAND}, or restore it with git checkout.")
     used = {src for src, _ in shown}
+    # shortcut: one quoted path per source, parse srcset if the README adds multiple candidates.
+    used.update(re.findall(r'<source\b[^>]*\ssrcset="([^"\s]+)"[^>]*>', readme))
     for src, alt in shown:
         if not alt.strip():
             problems.append(f"README.md: the picture {src} has no alt text. Write what it shows between the brackets.")
-        if not (Path(root) / src).exists():
+    for src in sorted(used):
+        if not (Path(root) / src).is_file():
             problems.append(f"README.md shows {src}, which is not there. Make it in _tools/pictures.py or fix the path.")
     problems += [f"docs/{name} is not used in README.md. Show it, or delete it (only social.png may stay unused)." for name in sorted(have)
                  if name != "social.png" and f"docs/{name}" not in used]
@@ -257,6 +260,24 @@ def test_every_picture_is_made_by_the_script_shown_and_described():
         (root / "docs/new.png").unlink()
         (root / "docs/social.png").unlink()
         fails(check_pictures(page, root), "social.png is missing")
+
+
+def test_picture_sources():
+    with tempfile.TemporaryDirectory() as tmp:
+        root = fake_root(tmp)
+        (root / "docs/b.png").write_bytes(b"static picture")
+        stamp.write(root, root / "docs")
+        alt = "A made-up studio"
+        page = f'''<picture>
+  <source media="(prefers-reduced-motion: reduce)" srcset="docs/b.png">
+  <img src="docs/a.png" alt="{alt}">
+</picture>'''
+        problems = check_pictures(page, root)
+        assert not problems, problems
+        fails(check_pictures(page.replace("b.png", "missing.png"), root), "docs/missing.png", "not there", "b.png is not used")
+        fails(check_pictures(page.replace("docs/b.png", ""), root), "b.png is not used")
+        fails(check_pictures(page.replace(alt, " "), root), "no alt text")
+        fails(check_pictures(page.replace(f'<img src="docs/a.png" alt="{alt}">', ""), root), "shows no pictures")
 
 
 def test_a_section_without_a_picture_fails():

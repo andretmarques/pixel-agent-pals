@@ -1,4 +1,7 @@
-![A tablet and a phone showing a pixel-art studio. Each project is a room and each agent sits at a desk. One agent walks to the front desk, asks a question, and goes back to work.](docs/hero.gif)
+<picture>
+  <source media="(prefers-reduced-motion: reduce)" srcset="docs/hero.png">
+  <img src="docs/hero.gif" alt="Four Claude Code mascots and four Codex robots wave in front of a tablet and phone showing project rooms. An agent walks to the front desk to ask a question, then returns to work.">
+</picture>
 
 # pixel-agent-pals
 
