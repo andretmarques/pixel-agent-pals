@@ -178,8 +178,8 @@ def test_aged_follow_retry():
 
             if next_step == "delete":
                 state = agents.snapshot()
-                assert all(a["id"] != "aged" for room in state["rooms"] for a in room["agents"]), "deleted desk is still in a room"
-                assert all(a["id"] != "aged" for a in state["home"]), "deleted desk is still in home"
+                assert [a for room in state["rooms"] for a in room["agents"]] == [], "expected no desks in rooms after deletion"
+                assert state["home"] == [], "expected no desks in home after deletion"
             else:
                 first = shown()
                 assert (first["state"], first["trouble"], first["name"]) == ("Idle", False, "Fixture title")
