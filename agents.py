@@ -785,6 +785,8 @@ def build_snapshot():
     # The live poll thread collects Codex rows. HTTP details use the published rows.
     codex_rows = codex.read(studio=True, snapshot_time=now)
     codex_limits = codex_rows.limits
+    if interrupted and not codex_rows:
+        raise interrupted
     for sid, row in codex_rows.items():
         base, cwd, *detail = row
         if sid in shown:
@@ -800,8 +802,6 @@ def build_snapshot():
         sign = a["since"] if a["state"] == "Idle" and not a["subagents"] and now - a["since"] > HOME_SECONDS else None
         seats.append(("codex:" + sid, a, where, sign))
         found[sid] = (a, cwd, *detail)
-    if interrupted and not found:
-        raise interrupted
     roots = {"codex:" + sid: row[0] for sid, row in found.items()}
     for key, entry in claude_roots.items():
         if entry is not None and entry[0]["id"] not in codex_rows:

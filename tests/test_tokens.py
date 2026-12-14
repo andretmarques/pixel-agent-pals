@@ -766,3 +766,44 @@ def test_usage_publication():
         assert '"limits"' not in history and '"usage"' not in history
         for panel in (value for value in samples if "id" in value):
             assert {"usage", "limits", "plan", "tokens"}.isdisjoint(panel)
+
+
+def test_usage_collision_during_outage():
+    with mock.patch.object(time, "time", return_value=NOON) as clock, f.studio() as (root, home, run, get):
+        cwd = f.test_agents.make_repo(root, "garden")
+        sid = "shared-desk"
+        f.claude_log(root, run, cwd, [text("Saved reply")], sid=sid)
+        agents.PLAN.write_text(json.dumps({"five_hour": {"used_percentage": 5, "resets_at": x.BASE + 20}}))
+        rollout = x.write_log(home, sid, [_limit_reading(1, _limit_window(300, 30, resets_at=x.BASE + 11))])
+
+        def read(path="state.json"):
+            return f.keyed(get, path, time.monotonic() + 2)
+
+        f.board.refresh()
+        prior = read()
+        assert prior["usage"] == [
+            {"provider": "claude", "limits": {"hours": {"used": 5, "resets": x.BASE + 20}}},
+            {"provider": "codex", "limits": {"hours": {"used": 30, "resets": x.BASE + 11}}},
+        ]
+        with mock.patch.object(agents, "listing", side_effect=agents.Pending):
+            rollout.unlink()
+            clock.return_value = x.BASE + 11
+            with contextlib.redirect_stderr(io.StringIO()):
+                f.board.refresh()
+            assert read() == {**prior, "error": f.board.UNREADABLE}
+            x.write_log(home, sid, [_limit_reading(11, _limit_window(10080, 0), account="MARKER-ACCOUNT")])
+            zero = {"provider": "codex", "limits": {"week": {"used": 0, "resets": x.BASE + 20}}}
+            for offset, usage in ((12, [zero]), (20, [])):
+                clock.return_value = x.BASE + offset
+                f.board.refresh()
+                state = read()
+                assert state["usage"] == usage, state["usage"]
+                assert state["now"] == clock.return_value and state["plan"] is None
+                assert state["claudePending"] and state["error"] == f.board.SLOW_PROJECTS
+                desks = [a for room in state["rooms"] for a in room["agents"]]
+                assert [(a["id"], a["action"]) for a in desks] == [(sid, "claude")] and not state["home"]
+                panel = read(f"agent/{sid}.json")
+                assert panel["message"] == "Saved reply" and panel["action"] == "claude"
+                assert "MARKER-" not in json.dumps([state, panel])
+                observed = f.board.shared["previous"]
+                assert observed["status"] == "pending" and not observed["observed"] and not observed["rooms"]
