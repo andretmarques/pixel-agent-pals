@@ -783,8 +783,8 @@ def build_snapshot():
     found = {}
     codex_home = codex_folder()
     # The live poll thread collects Codex rows. HTTP details use the published rows.
-    codex_rows = codex.read(now, studio=True)
-    codex_limits = getattr(codex_rows, "limits", None)
+    codex_rows = codex.read(studio=True, snapshot_time=now)
+    codex_limits = codex_rows.limits
     for sid, row in codex_rows.items():
         base, cwd, *detail = row
         if sid in shown:

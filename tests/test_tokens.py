@@ -194,6 +194,85 @@ def test_codex_usage_latest():
         assert codex.read(now + 2, studio=True).limits == {"hours": {"used": 99, "resets": x.BASE + 20}}
 
 
+def test_codex_usage_fractional_timestamps():
+    with tempfile.TemporaryDirectory() as tmp, x.codex_home(tmp) as home:
+        now = x.BASE + 10
+        stamp = x.iso(5).removesuffix(".000Z")
+        offset_stamp = time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(x.BASE + 5 + 5400))
+        for n, (timestamps, used) in enumerate((
+            ([stamp + ".1234Z", stamp + ".123Z"], 27),
+            ([offset_stamp + ".123456789+01:30", stamp + ".123456788Z"], 27),
+            ([offset_stamp + ".123400+01:30", stamp + ".1234Z"], 5),
+            ([stamp + ".1234Z", stamp + ".Z"], 27),
+            ([stamp + ".1234Z", stamp + ".1234"], 27),
+        )):
+            records = [{**_limit_reading(5, _limit_window(300, percent)), "timestamp": timestamp}
+                       for timestamp, percent in zip(timestamps, (27, 5))]
+            x.write_log(home, "fractional", records, now - n)
+            expected = {"hours": {"used": used, "resets": x.BASE + 20}}
+            actual = codex.read(now, studio=True).limits
+            assert actual == expected, (timestamps, actual)
+
+
+def test_codex_usage_read_time():
+    start = int(NOON)
+    with f.studio() as (_root, home, _run, get), mock.patch.object(x, "BASE", start), \
+            mock.patch.object(time, "time", return_value=start) as clock:
+        zero = _limit_window(10080, 0)
+        expired = _limit_window(300, 80, resets_at=start + 2)
+        future = _limit_reading(4, _limit_window(10080, 99))
+
+        def discover():
+            clock.return_value = start + 1
+            x.write_log(home, "tail", [_limit_reading(2, zero, expired), future], start + 1)
+            return []
+
+        def observed(*args):
+            data = parts(*args)
+            clock.return_value = start + 2
+            return data
+
+        parts = codex._parts
+        with mock.patch.object(agents, "listing", side_effect=discover), \
+                mock.patch.object(codex, "_parts", side_effect=observed) as cold:
+            f.board.refresh()
+        assert cold.call_count == 1
+
+        clock.return_value = start + 4
+        deadline = time.monotonic() + 2
+        first = f.keyed(get, "state.json", deadline)
+        with mock.patch.object(codex, "_parts", wraps=parts) as warm:
+            f.board.refresh()
+        second = f.keyed(get, "state.json", deadline)
+        warm.assert_not_called()
+        assert (first["now"], second["now"]) == (start, start + 4)
+        expected = [{"provider": "claude", "limits": None},
+                    {"provider": "codex", "limits": {"week": {"used": 0, "resets": start + 20}}}]
+        assert [first["usage"], second["usage"]] == [expected, expected], (first["usage"], second["usage"])
+
+
+def test_codex_usage_shared_live_cache():
+    start = x.BASE + 10
+    for read in (codex.read, codex.sessions):
+        with tempfile.TemporaryDirectory() as tmp, x.codex_home(tmp) as home, \
+                mock.patch.object(time, "time", return_value=start) as clock:
+            log = x.write_log(home, "desk", [_limit_reading(11, _limit_window(10080, 0))], start)
+            parts = codex._parts
+
+            def observed(*args):
+                data = parts(*args)
+                clock.return_value = start + 1
+                return data
+
+            with mock.patch.object(codex, "_parts", side_effect=observed), x.count_reads() as cold:
+                assert read()
+            assert cold == {log: log.stat().st_size}
+            with x.count_reads() as warm:
+                limits = codex.read(studio=True).limits
+            assert not warm
+            assert limits == {"week": {"used": 0, "resets": x.BASE + 20}}, (read.__name__, limits)
+
+
 def test_codex_usage_windows():
     with tempfile.TemporaryDirectory() as tmp, x.codex_home(tmp) as home:
         now = x.BASE + 6
@@ -317,6 +396,16 @@ def test_first_usage_publication():
         recovered = f.keyed(get, "state.json", time.monotonic() + 2)
         assert "claudePending" not in recovered
         assert recovered["usage"] == [{"provider": "claude", "limits": None}, *state["usage"]]
+
+
+def test_studio_usage_requires_limits():
+    with mock.patch.object(agents, "listing", return_value=None), mock.patch.object(codex, "read", return_value={}):
+        try:
+            agents.build_snapshot()
+        except AttributeError as error:
+            assert "'limits'" in str(error), error
+        else:
+            raise AssertionError("A studio read must supply limits explicitly")
 
 
 def test_usage_publication():
