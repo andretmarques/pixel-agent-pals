@@ -68,11 +68,15 @@ const matchMedia = () => ({ matches: false });
 const Date = class extends globalThis.Date { getHours() { return 12; } };
 """
     assertions = """
-const ivy = { id: 'ivy', name: 'Ivy', state: 'Idle', model: 'Codex Astra 6.3', family: 'codex-astra', seconds: 60 };
+const ivy = { id: 'ivy', name: 'Ivy', state: 'Idle', model: 'Codex Astra 6.3', family: 'codex-astra', effort: 'max', seconds: 60 };
 const oak = { id: 'oak', name: 'Oak', state: 'Idle', model: 'Opus 5.5', family: 'opus', seconds: 60 };
-for (const [model, expected, suffix, agent = { id: model, model, state: 'Idle' }] of [
+for (const [model, expected, suffix, agent = { id: model, model, state: 'Idle' }, full = model] of [
   ['Unknown model', 'Unknown'], [oak.model, 'Opus', ' 5.5', oak],
-  ['Codex Astra', 'Codex Astra'], [ivy.model, 'Codex Astra', ' 6.3', ivy],
+  ['Codex Astra', 'Codex Astra'], [ivy.model, 'Astra', ' 6.3', ivy, 'Astra 6.3'],
+  ['Codex Luna 6', 'Luna', ' 6', { ...ivy, id: 'luna', family: 'codex-luna', model: 'Codex Luna 6' }, 'Luna 6'],
+  ['Codex Sol', 'Sol', ' ', { ...ivy, id: 'sol', family: 'codex-sol', model: 'Codex Sol' }, 'Sol'],
+  ['Codex Terra', 'Terra', ' ', { ...ivy, id: 'terra', family: 'codex-terra', model: 'Codex Terra' }, 'Terra'],
+  ['Codex', 'Codex', ' ', { ...ivy, id: 'codex', family: 'codex', model: 'Codex' }],
   ['5.5 Opus', '5.5 Opus'], ['Opus', 'Opus'], ['', ''],
 ]) {
   const plate = plateFor(agent);
@@ -85,10 +89,19 @@ for (const [model, expected, suffix, agent = { id: model, model, state: 'Idle' }
   assert.strictEqual(version.className, 'version', model);
   const head = children.slice(0, -1).join(''), tail = version.children.join('');
   assert.strictEqual(head, expected, model);
-  assert.strictEqual((head + tail).trim(), model);
+  assert.strictEqual((head + tail).trim(), full);
   if (suffix !== undefined) assert.strictEqual(tail, suffix, model);
+  if (agent === ivy) {
+    const effort = line.children[1];
+    assert.strictEqual(effort.children[0], 'Max');
+    assert.strictEqual(effort.children[1].className, 'hidden');
+    assert.deepStrictEqual(effort.children[1].children, [' effort']);
+  }
 }
-for (const [family, expected] of [['codex-astra', 'Codex Astra'], ['codex', 'Codex'], ['opus', 'Opus']]) {
+for (const [family, expected] of [
+  ['codex-astra', 'Astra'], ['codex-sol', 'Sol'], ['codex-terra', 'Terra'], ['codex-luna', 'Luna'],
+  ['codex', 'Codex'], ['opus', 'Opus'],
+]) {
   assert.strictEqual(familyLabel(family), expected, family);
 }
 data.now = 7200;
@@ -100,13 +113,15 @@ const todayLabels = LISTS['#today']().filter((part) => part.tag === 'section')
     const line = row.children.find((child) => child.tag === 'span' && child.className === 'line');
     return line.children.find((child) => child.tag === 'span' && child.className === 'to').children.join('');
   });
-assert.deepStrictEqual(todayLabels, ['Ivy · Codex Astra', 'Oak · Opus']);
+assert.deepStrictEqual(todayLabels, ['Ivy · Astra', 'Oak · Opus']);
+data.home = [{ ...ivy, project: 'Garden' }];
+assert.strictEqual(LISTS['#home']()[1].children[0].children[0].children[2].children.join(''), 'Garden · Astra 6.3');
 
 const desks = Array.from({ length: 14 }, (_, i) => ({
   id: `w${i}`, name: `Worker ${i}`, state: 'Working', activity: 'Reading',
   family: 'unknown', model: 'Unknown model', subagents: [],
 }));
-const boss = { ...desks[0], id: 'boss', name: 'Coordinator', team: ['w0'] };
+const boss = { ...desks[0], id: 'boss', name: 'Coordinator', model: 'Codex Garden', team: ['w0'] };
 desks[0].lead = boss.id;
 const families = [look(boss), look(desks[0])];
 assert.deepStrictEqual(families, ['lead', 'unknown'], 'coordinator mascot selection');
@@ -155,6 +170,9 @@ for (const [width, height] of [[1180, 840], [1194, 834]]) {
   assert.ok(plan.wall < FITS[0][1], `${size} wall should be lowered`);
   const { button, paragraphs } = roomLabel(boss.id, size);
   assert.strictEqual(button.className, 'tag', `${size} boss coordinator tag`);
+  assert.deepStrictEqual(button.children[1].children, ['Codex Garden']);
+  assert.strictEqual(button.children[0].className, 'hidden');
+  assert.strictEqual(button.children[2].className, 'hidden');
   assert.strictEqual(paragraphs.length, 0, `${size} boss has extra coordinator activity`);
   for (const desk of desks) {
     const { paragraphs } = roomLabel(desk.id, size);

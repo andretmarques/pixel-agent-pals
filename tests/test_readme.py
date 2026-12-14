@@ -388,6 +388,10 @@ def test_a_new_key_of_the_page_fails_until_it_is_listed():
 
 
 def test_codex_cast():
+    alts = dict(images(README))
+    for name, tier in (("mixed-room.gif", "Sol"), ("details.png", "Astra"), ("mixed.png", "Luna")):
+        assert tier in alts["docs/" + name] and "Codex " + tier not in alts["docs/" + name]
+
     families = ["codex", "codex-astra", "codex-luna", "codex-sol", "codex-terra"]
 
     def robots(rows):

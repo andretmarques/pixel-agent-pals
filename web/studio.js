@@ -54,13 +54,17 @@ function effortMark(effort) {
   mark.append(EFFORTS[effort], el('span', 'hidden', ' effort'));
   return mark;
 }
-function modelMark({ model }) {
-  const words = model.split(' '), at = words.findIndex((w) => /^\d/.test(w));
-  const keep = at > 0 ? at : at === 0 || model.startsWith('Codex') ? words.length : 1;   // a leading number and a Codex tier stay visible on narrow desks
+function displayModel(family, model) {
+  return art.isRobot(family) && family !== 'codex' ? model.replace(/^Codex /, '') : model;
+}
+function modelMark({ family, model }) {
+  const label = displayModel(family, model);
+  const words = label.split(' '), at = words.findIndex((w) => /^\d/.test(w));
+  const keep = at > 0 ? at : at === 0 || label.startsWith('Codex') ? words.length : 1;   // a leading number and a Codex tier stay visible on narrow desks
   return el('span', '', words.slice(0, keep).join(' '), el('span', 'version', ` ${words.slice(keep).join(' ')}`));
 }
 function familyLabel(family) {
-  return family.replace(/(^|-)(.)/g, (_, dash, c) => (dash && ' ') + c.toUpperCase());
+  return displayModel(family, family.replace(/(^|-)(.)/g, (_, dash, c) => (dash && ' ') + c.toUpperCase()));
 }
 const JUST_NOW = 'just\u00a0now';   // the space never breaks, so a narrow plate shows a time whole or not at all
 const minutes = (m) => m < 60 ? `${m}\u00a0min` : m < 1440 ? `${Math.floor(m / 60)}h ${m % 60}m` : `${Math.floor(m / 1440)}d ${Math.floor((m % 1440) / 60)}h`;
@@ -783,7 +787,7 @@ function fillPanel(a, note) {
   if (note) parts.push(el('p', 'asking', note));
   if (a.state) {
     const said = a.message?.replace(/\*\*|`|^#+ /gm, '').trim();
-    parts.push(el('div', `facts ${stateClass(a)}`, stateLine(a), el('span', '', a.model), effortMark(a.effort), stepsMark(a.progress),
+    parts.push(el('div', `facts ${stateClass(a)}`, stateLine(a), el('span', '', displayModel(a.family, a.model)), effortMark(a.effort), stepsMark(a.progress),
       a.context != null ? el('span', '', `Context ${percent(a.context)} full`) : ''));
     if (a.state === 'Needs you') parts.push(el('p', 'asking', a.activity));
     if (a.done) parts.push(el('p', 'note', said ? 'It finished its turn. Its last message is below.' : 'It finished its turn.'));
@@ -800,7 +804,7 @@ function fillPanel(a, note) {
       to.href = link; to.target = '_blank'; to.rel = 'noopener noreferrer';
       return el('li', '', to);
     }))));
-    if (a.subagents?.length) parts.push(el('section', '', el('h3', '', 'Helpers'), el('ul', '', ...a.subagents.map((h) => el('li', '', el('div', '', h.name), el('span', 'line', h.model, effortMark(h.effort)))))));
+    if (a.subagents?.length) parts.push(el('section', '', el('h3', '', 'Helpers'), el('ul', '', ...a.subagents.map((h) => el('li', '', el('div', '', h.name), el('span', 'line', displayModel(h.family, h.model), effortMark(h.effort)))))));
     if (said) {
       parts.push(el('section', '', el('h3', '', 'Last message'), el('p', 'said', a.message.length >= 600 ? `${said}…` : said)));
     }
@@ -876,7 +880,7 @@ const LISTS = {
   },
   '#home': () => [heading('Gone home'), data.home.length
     ? el('ul', '', ...data.home.map((a) => {
-      const row = el('button', 'pick', el('b', 'to', a.name), el('span', 'time', `idle ${ago(a.since)}`), el('span', 'sub', `${a.project} · ${a.model}`));
+      const row = el('button', 'pick', el('b', 'to', a.name), el('span', 'time', `idle ${ago(a.since)}`), el('span', 'sub', `${a.project} · ${displayModel(a.family, a.model)}`));
       row.type = 'button'; row.dataset.open = a.id;
       return el('li', '', row);
     }))
