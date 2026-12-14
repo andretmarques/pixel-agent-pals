@@ -1,7 +1,7 @@
 import * as art from './art.js';
 
 const REFRESH = 10000, FPS = 12, WALK = 46, WAVE = 1.6, DARK = 0.8, VISIT = 6, STROLL = 4;   // seconds: the goodbye wave, the lights going out, a coordinator's stop at a desk, and its pause between steps in its spot
-const LOBBY = 52, HIGH_WALL = 100;      // art pixels
+const LOBBY = 52, HIGH_WALL = 100, BOARD_INSET = 4;      // art pixels
 const PLATE = 6.5, BOARD = 19.5, SOUND = 5.5, CALL = 8, ASK = 5.6;   // rem: name plate height, whiteboard with its button, button alone, narrowest question, a call's name and three lines of its question with its padding
 // Roomy first. When a screen such as a tablet can't hold every room, desks narrow and walls drop until it does,
 // so the rooms never scroll away from the front desk: [narrowest desk in rem, lowest wall in art pixels, pixel sizes, air under each row, name plate height in rem (PLATE when left out)].
@@ -13,7 +13,7 @@ const EFFORTS = { low: 'Low', medium: 'Medium', high: 'High', xhigh: 'Extra high
 const $ = (selector) => document.querySelector(selector);
 const still = matchMedia('(prefers-reduced-motion: reduce)');
 const standalone = navigator.standalone === true;   // a home-screen app on an iPad or iPhone, where the system's gradient covers the top of the page
-const stage = $('.studio'), canvas = $('.studio > canvas'), ctx = canvas.getContext('2d'), panel = $('.panel');
+const stage = $('.studio'), canvas = $('.studio > canvas'), ctx = canvas.getContext('2d'), panel = $('.panel'), lost = $('.lost');
 
 let data = { rooms: [], home: [], today: null }, clockSkew = 0, seen = '';
 let plan = null, last = 0;
@@ -147,15 +147,16 @@ function pack(scale, [desk, wall, , , plate = PLATE] = FITS[0], counted) {
   let board = Math.ceil((BOARD * rem) / scale);
   const beside = BESIDE * Math.min(waiting, everyone().filter((a) => a.team).length);   // a coordinator may stand with a thread in the line, so the room is kept whether or not one does now
   const from = waiting > 1 || w * scale < 900 ? 44 : 84, call = 40 + Math.ceil((CALL * rem) / scale), free = () => w - board - 8 - from - beside;
-  const hideBoard = !phone && waiting > 0 && free() / waiting < call;
-  if (hideBoard) board = Math.ceil((SOUND * rem) / scale);
+  const compactDesk = !phone && waiting > 0 && free() / waiting < call;
+  if (compactDesk) board = Math.ceil((SOUND * rem) / scale);
   const calls = phone ? waiting : Math.min(waiting, Math.max(1, Math.floor(free() / call)));
   const note = phone && data.home.length ? Math.ceil((3 * rem) / scale) : 0;   // the "gone home" sign takes a line of its own on a phone
   const callH = phone ? 32 : Math.max(34, Math.ceil((ASK * rem) / scale));   // the front desk grows with the call, waiting or not, so the rooms don't jump
   const lobbyH = phone ? 20 + note + 36 * Math.max(1, waiting) + Math.ceil((7 * rem) / scale) : LOBBY + callH - 34;
-  return { scale, w, wall, phone, callH, front, lineH, rows, board, hideBoard, from, calls, note, lobbyH, band, min: (counted ? band : 0) + lobbyH + rows.reduce((sum, r) => sum + r.min, 0) };
+  return { scale, w, wall, phone, callH, front, lineH, rows, board, compact: compactDesk, from, calls, note, lobbyH, band, min: (counted ? band : 0) + lobbyH + rows.reduce((sum, r) => sum + r.min, 0) };
 }
 
+const phoneBoardOverflows = () => stage.offsetTop + (plan.band + plan.lobbyH - BOARD_INSET) * plan.scale > innerHeight;
 function layout() {
   // The roomiest fit, with the largest pixels that leave each row some air, or else its smallest pixels if they fit at all.
   // Nothing fits: the tightest, and the page scrolls. A phone always scrolls, at the smallest roomy pixels.
@@ -179,6 +180,8 @@ function layout() {
   if (!counted && plan.min <= full()) plan.band = 0;
   const { scale, w, front, lineH, rows, lobbyH, phone, band } = plan;
   const scrolls = phone || plan.min > full();
+  stage.classList.toggle('scrolls', scrolls);
+  if (phone) plan.compact = phoneBoardOverflows();
   const spare = scrolls ? (phone ? 44 : 20) : Math.floor((full() - plan.min) / Math.max(1, rows.length));
   let y = band + (scrolls ? lobbyH : 0);
   const zones = [];
@@ -457,7 +460,7 @@ function labels() {
     }
   });
 
-  const line = queue().slice(0, plan.calls), more = queue().length - line.length, spots = callSpots(), { lobby, phone, board, from } = plan;
+  const line = queue().slice(0, plan.calls), more = queue().length - line.length, spots = callSpots(), { lobby, phone, board, from, compact } = plan;
   if (line.length) $('.queue').replaceChildren(...line.map((a, k) => {
     const { left, width } = spots[k], h = plan.callH;
     const call = put(el('button', 'call', el('b', '', a.name), el('span', 'clip', a.activity)), lobby, left, phone ? spots[k].y - 31 : lobby.h - 7 - h, width, h);
@@ -480,10 +483,13 @@ function labels() {
   note.textContent = `${data.home.length} gone home`;
   put(note, lobby, 4, 4);
   note.style.maxWidth = `${(phone ? lobby.w - 8 : from - 8) * s}px`;
+  if (phone && compact) note.style.maxWidth = `calc(${note.style.maxWidth} - var(--sound-width) - var(--s3))`;
   const corner = $('.corner');
-  if (phone) put(corner, lobby, 4, lobby.h - 34, lobby.w - 8, 30);
+  corner.classList.toggle('compact', compact);
+  if (compact) put(corner, lobby, phone ? BOARD_INSET : lobby.w - board, BOARD_INSET,
+    phone ? lobby.w - 2 * BOARD_INSET : board - BOARD_INSET, lobby.h - 2 * BOARD_INSET);
+  else if (phone) put(corner, lobby, 4, lobby.h - BOARD_INSET - 30, lobby.w - 8, 30);
   else put(corner, lobby, lobby.w - board, lobby.h - 42, board - 4, 36);
-  $('.board').hidden = plan.hideBoard;
   if (focused && document.activeElement?.dataset?.open !== focused) stage.querySelector(`[data-open="${CSS.escape(focused)}"]`)?.focus({ preventScroll: true });
 }
 
@@ -498,6 +504,10 @@ function whiteboard() {
   const said = [t?.seconds ? `${worked(t.seconds)} worked` : 'no work yet', tokens ? `${count(tokens)} tokens` : '',
     ...Object.entries(limits).map(([k, v]) => `${v.used}% of the ${PLAN[k].toLowerCase()} used`)].filter(Boolean).join(', ');
   board.setAttribute('aria-label', `Today, ${said}. Opens the list for the day.`);
+  if (plan.compact) {
+    board.replaceChildren(el('b', '', 'Today'));
+    return;
+  }
   board.replaceChildren(el('span', 'row head', el('b', '', 'Today'), t?.seconds ? el('b', 'time', worked(t.seconds)) : ''),
     tokens ? el('span', 'row', el('span', 'to', 'Tokens'), el('span', 'time', count(tokens))) : '',
     ...Object.entries(limits).map(([k, v]) => meter(k === 'hours' ? 'Plan, 5 hours' : 'Plan, week', v.used)),
@@ -949,6 +959,7 @@ async function refresh() {
     const reply = await get('state.json');
     if (!reply.ok) throw new Error(reply.status);
     const next = await reply.json();
+    lost.textContent = next.error ?? '';
     if (next.now) {
       clockSkew = next.now - Date.now() / 1000;
       const pending = next.claudePending === true;
@@ -969,10 +980,10 @@ async function refresh() {
       seen = 'yes';
       labels();
       if (openId) showPanel(openId);
-    }
-    $('.lost').textContent = next.error ?? '';
+    } else if (plan.phone && plan.compact !== phoneBoardOverflows()) render();
   } catch {
-    $('.lost').textContent = "Can't reach your computer. This may be out of date, and will update when it's back.";
+    lost.textContent = "Can't reach your computer. This may be out of date, and will update when it's back.";
+    if (plan.phone && plan.compact !== phoneBoardOverflows()) render();
   } finally {
     busy = false;
   }

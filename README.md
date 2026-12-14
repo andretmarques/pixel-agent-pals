@@ -95,7 +95,7 @@ If Claude Code’s projects folder is slow to open at login, you can still open 
 
 If Claude Code’s projects folder becomes slow or inaccessible after both tools have loaded, the studio shows a warning and keeps updating Codex desks. Claude Code desks stay visible, and their panels keep the last sampled reply and steps. Cross-tool helpers can still detach if a report expires, another launch conflicts or a session becomes ineligible. When discovery works again, Claude Code desks refresh and panels resume reading live replies. Claude Code chimes and TV close-ups resume after the first fresh desk update. Codex alerts continue throughout.
 
-![Six project rooms with twelve agent desks, with two pals waiting at the front desk](docs/crowd.png)
+![Six project rooms with twelve agent desks and a compact Today button beside the front-desk calls](docs/crowd.png)
 
 *The demo shows six projects with twelve agents on an iPad-sized screen.*
 
@@ -109,7 +109,7 @@ A Claude project coordinator stands in the room with the most of its threads on 
 
 ### Review the day and find an idle agent
 
-Tap **Today** to see how long your agents worked today and on which projects. The panel shows a timeline by agent, how many tokens Claude Code sent and received without cached rereads, and when each limit resets if you added the [Claude Code status line](#claude-code-plan-figures).
+Tap **Today** to see how long your agents worked today and on which projects. On larger screens, when calls crowd the front desk, look for the small **Today** button above sound. The panel shows a timeline by agent, how many tokens Claude Code sent and received without cached rereads, and when each limit resets if you added the [Claude Code status line](#claude-code-plan-figures).
 
 ![The Today panel shows Claude Code plan limits and tokens above project totals and the timeline for each agent](docs/today.png)
 
@@ -125,7 +125,7 @@ An agent that has been idle for 30 minutes goes home when its helpers have finis
 
 ### Use a phone, tablet or spare screen
 
-Use the same link on a phone or a tablet. Calls come first on a phone, with the rooms below. Scroll to the rooms, or tap a call to open the full text. On larger screens the studio narrows desks and lowers walls to keep the rooms in view when they fit. For a shortcut, choose **Add to Home Screen** in the iPhone or iPad Share menu or in the Android browser menu. In the iPhone or iPad Home Screen app, a thin band leaves space below the system overlay when the studio fits with it, and sits above the front desk whenever the page scrolls.
+Use the same link on a phone or a tablet. Calls come first on a phone, with the rooms below. If the full whiteboard extends below the first screen, **Today** moves to the top right. Connection warnings get a row above the front desk. Scroll to the rooms, or tap a call to open the full text. On larger screens the studio narrows desks and lowers walls to keep the rooms in view when they fit. For a shortcut, choose **Add to Home Screen** in the iPhone or iPad Share menu or in the Android browser menu. In the iPhone or iPad Home Screen app, a thin band leaves space below the system overlay when the studio fits with it, and sits above the front desk whenever the page scrolls.
 
 ![Three phone views show a front-desk call, project rooms and a question opened in its own panel](docs/phones.png)
 
@@ -160,7 +160,7 @@ On a spare screen, the lamps come on at 19:00 and the rooms dim further at 21:00
 | Gone home sign | The number of idle agents away from their desks. Tap it for the list. |
 | Front desk and bell | Agents go here when the studio can see they need you. The bell moves while an agent waits. |
 | Call card | The waiting agent's question or approval text. Tap it to read the full text. |
-| Today whiteboard | Time worked by project, with token and plan rows where available. Tap it for the timeline. |
+| Today whiteboard | Time worked by project, with token and plan rows where available. Tap it for the timeline. When space is tight, tap the small **Today** button. |
 | Sound button | Turn question and completion chimes on or off on this screen. |
 | Violet headset and project tag | A Claude project coordinator. Tap the tag for its threads. |
 | Coordinator clipboard | The coordinator is standing by or checking a thread that changed status. |
