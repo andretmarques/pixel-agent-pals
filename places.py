@@ -88,12 +88,12 @@ def _identity(folder):
 _labels = {}  # room name -> folder path. A name is never given to another folder while the server runs.
 _known = {}  # folder path, or (device, inode), -> room name
 _loaded = [False]
-_lock = threading.RLock()  # request threads and the refresh thread both look names up
+_lock = threading.RLock()  # guards publication and name assignments across requests and refreshes
 
 
 def _latest(history):
     latest = {}
-    for line in _history_lines(history):
+    for line in _history_lines(history, True):
         try:
             e = parse(line)
             where, name = e.get("folder"), e.get("project")
@@ -116,13 +116,25 @@ def _history_names(latest):
 
 
 def _load():
+    # Disk reads run between lock holds. Cold callers may read twice so a slow load cannot hold up its peers.
+    scope = _scope.get()
     latest = ()
     try:
-        latest = observe(_latest, HISTORY)
+        try:
+            latest = observe(_latest, HISTORY)
+        except OSError:
+            with _lock:
+                if _loaded[0]:
+                    return
+                if scope is None:
+                    return {}, {}
+                # Defer names for this bounded scope so it cannot save a guessed seat.
+                scope.names = Pending
+                return scope.names
         found = observe(_history_names, latest)
     except Pending:
-        _scope.get().names = ({name: None for _, name in latest}, {})
-        return
+        scope.names = ({name: None for _, name in latest}, {})
+        return scope.names
     with _lock:
         if _loaded[0]:  # another lookup loaded first, and rooms may already be named from it
             return
@@ -140,9 +152,13 @@ def label(folder, remote=None):
     by device and inode, so a link, a worktree or different capitals make no second room, and clones of one repository (`remote`, its
     normalized origin) share one. A missing folder keeps the name stored for its path; one never seen gets the first free name, which is not kept."""
     path = str(Path(folder))
-    if not _loaded[0] and not provisional():
-        _load()
-    labels, known = _scope.get().names if provisional() else (_labels, _known)
+    scope = _scope.get()
+    names = scope.names if scope is not None else None
+    if names is None and not _loaded[0]:
+        names = _load()
+    if names is Pending:
+        raise Pending
+    labels, known = names if names is not None else (_labels, _known)
     with _lock:
         name = known.get(path)
         if name:

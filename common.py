@@ -107,14 +107,20 @@ def _number(x):  # a float can hold it: NaN, infinities and ints too large for a
     return isinstance(x, (int, float)) and not isinstance(x, bool) and abs(x) <= sys.float_info.max
 
 
-def _history_lines(history):
+def _history_lines(history, raise_errors=False):
     try:
-        with history.open("rb") as f:
+        try:
+            stream = history.open("rb")
+        except FileNotFoundError:
+            return []
+        with stream as f:
             size = f.seek(0, 2)
             start = max(0, size - HISTORY_BYTES - 1)
             f.seek(start)  # one byte more: a cut on a line start then begins with an empty piece, not a whole line
             text = f.read().decode(errors="replace").replace("\r\n", "\n")
     except OSError:
+        if raise_errors:
+            raise
         return []
     lines = text.removesuffix("\n").split("\n") if text else []
     return lines[1:] if start else lines  # the first piece of a cut read is an empty one or a broken line
