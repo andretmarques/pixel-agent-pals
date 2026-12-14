@@ -134,6 +134,7 @@ def test_a_cut_login_leaves_other_names_as_before():
         ("Use USRNM:SECRETPW@[::1]:x/x@SECRET.KEY now", "Use [::1] now"),
         ("Use USRNM:SEC/RETPW@host.md/x@SECRET.KEY now", "Use host.md now"),
         ("Use USRNM:SEC@RETPW.example;x@host.example now", "Use host.example now"),
+        ("Use Pip:Moss@localhostx?k=@fern.example now", "Use fern.example now"),
         ("Use USRNM:SEC@a.b:x?k=@host.example now", "Use host.example now"),  # ?k= belongs to the password. The final @ selects host.example.
         ("Use USRNM:SEC/RE@TPW.example@host.example now", "Use host.example now"),
         ("Use USRNM\ufe55SECRETPW@host.example now", "Use host.example now"),
