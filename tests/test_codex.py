@@ -1,5 +1,6 @@
 """Checks for reading Codex's session logs into agents. Run with the others: python3 tests/test_agents.py"""
 import contextlib, io, json, os, tempfile, time
+import stat
 from copy import deepcopy
 from pathlib import Path
 from unittest import mock
@@ -613,6 +614,34 @@ def test_codex_reads_only_its_files():
         with mock.patch("builtins.open", spy), mock.patch("io.open", spy):
             found = codex.sessions(now)
         assert os.path.realpath(elsewhere) not in opened and "MARKER" not in json.dumps(found), "a linked index is not followed"
+
+
+def test_codex_home_unchanged():
+    def inventory(home):
+        entries = {}
+        for path in (home, *home.rglob("*")):
+            s = path.lstat()
+            content = path.read_bytes() if stat.S_ISREG(s.st_mode) else None
+            entries[path.relative_to(home)] = (s.st_mode, s.st_size, s.st_mtime_ns, content)
+        return entries
+
+    now = time.time()
+    with tempfile.TemporaryDirectory() as tmp, codex_home(tmp) as home:
+        write_log(home, "alpha", running(), now - 60)
+        write_log(home, "beta", running(), now - 90)
+        (home / "session_index.jsonl").write_text(json.dumps({"id": "alpha", "thread_name": "Alpha desk"}) + "\n")
+        (home / "unused").mkdir()
+        (home / "unused" / "note.txt").write_text("Invented data\n")
+        before = inventory(home)
+        rows = codex.sessions(now)
+        assert [a["id"] for a, _ in rows] == ["alpha", "beta"]
+        assert rows[0][0]["name"] == "Alpha desk"
+        after = inventory(home)
+        changed = sorted(
+            str(path) for path in before.keys() | after.keys()
+            if before.get(path) != after.get(path)
+        )
+        assert not changed, f"Codex home changed: {changed}"
 
 
 def test_codex_folders():
