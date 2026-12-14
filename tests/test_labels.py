@@ -202,14 +202,23 @@ function checkTeamPicture(path) {
   assert.deepStrictEqual([...png.subarray(24, 29)], [8, 2, 0, 0, 0], 'team PNG must be non-interlaced RGB8');
 
   const chunks = [];
-  let offset = 33, ended = false;
+  let offset = 8, ended = false;
   while (offset < png.length) {
     assert.ok(offset + 12 <= png.length, 'team PNG truncated chunk header or CRC');
     const size = png.readUInt32BE(offset), type = png.toString('ascii', offset + 4, offset + 8);
     const start = offset + 8, end = start + size;
     assert.ok(end + 4 <= png.length, `team PNG truncated ${type} chunk`);
+    // Node 16.0.0 lacks zlib.crc32. PNG covers the chunk type and payload.
+    let crc = 0xffffffff;
+    for (let i = offset + 4; i < end; i++) {
+      crc ^= png[i];
+      for (let bit = 0; bit < 8; bit++) {
+        crc = (crc >>> 1) ^ ((crc & 1) ? 0xedb88320 : 0);
+      }
+    }
+    assert.strictEqual((~crc) >>> 0, png.readUInt32BE(end), `team PNG ${type} CRC mismatch`);
+    if (type === 'IHDR') assert.strictEqual(offset, 8, 'team PNG duplicate IHDR');
     offset = end + 4;
-    assert.notStrictEqual(type, 'IHDR', 'team PNG duplicate IHDR');
     if (type === 'IDAT') chunks.push(png.subarray(start, end));
     if (type === 'IEND') {
       assert.strictEqual(size, 0, 'team PNG IEND must be empty');
