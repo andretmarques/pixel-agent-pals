@@ -45,7 +45,7 @@ Both tools show desks, a Today timeline, the last message and helpers when their
 | Sessions | `claude agents --json` and local transcripts | Recent session logs and the local session index |
 | Front desk | Questions and permission prompts reported as waiting | Supported command approval requests |
 | Panel details | Recent steps, context usage and pull request links when available | Latest usable assistant update or completed reply, plus context usage when reported |
-| Work and plan usage | Work timeline, tokens and optional plan limits | Work timeline |
+| Work and plan usage | Work timeline, Claude tokens and optional plan limits | Work timeline and recent rate-limit reports |
 | Project coordinator and links | Local project threads. **Open in Claude** when Remote Control supplies a link | **Open in Codex** for eligible local threads |
 
 Codex’s question form stays in the Codex session. See [optional setup](#optional-setup) for custom folders, Claude Code plan figures and Remote Control links.
@@ -111,9 +111,9 @@ A Claude project coordinator stands in the room with the most of its threads on 
 
 ### Review the day and find an idle agent
 
-Tap **Today** to see how long your agents worked today and on which projects. On larger screens, when calls crowd the front desk, look for the small **Today** button above sound. The panel shows a timeline by agent, how many tokens Claude Code sent and received without cached rereads, and when each limit resets if you added the [Claude Code status line](#claude-code-plan-figures).
+Tap **Today** to see how long your agents worked today and on which projects. On larger screens, when calls crowd the front desk, look for the small **Today** button above sound. The panel keeps one timeline for both tools and labels each provider and limit window. Claude Code reports its token counts and, with the [Claude Code status line](#claude-code-plan-figures), its five-hour and weekly plan limits. Today shows when each limit resets. Codex can report five-hour and weekly percentages from recent local logs; these are log readings, not a live account balance. Each report expires after its log has gone 24 hours without an update. A copied Codex home can make an old report look recent, so treat copied readings with care. Pals reads no Codex token counts and needs no Codex status-line setup.
 
-![The Today panel shows Claude Code plan limits and tokens above project totals and the timeline for each agent](docs/today.png)
+![The Today panel shows Claude Code plan limits and token totals above project totals and the timeline for each agent](docs/today.png)
 
 *Use the timeline to see where time went earlier in the day.*
 
@@ -221,7 +221,7 @@ If another app takes the port while the demo starts, rerun the same command with
 
 ### Claude Code plan figures
 
-Add the Pals status line to `~/.claude/settings.json` to see how much of your Claude plan's 5-hour and weekly limits you have used.
+Add the Pals status line to `~/.claude/settings.json` to see how much of your Claude plan's 5-hour and weekly limits you have used. Codex limit reports come from recent local logs and need no status-line setup.
 
 ```json
 "statusLine": { "type": "command", "command": "pixel-agent-pals statusline" }
@@ -246,7 +246,7 @@ Export the same `PIXEL_AGENT_PALS_HOME` in every fresh shell that reopens, updat
 
 ## Privacy
 
-Pals reads the tools' files on your computer and serves a local read-only page. Use Claude Code or Codex to reply to questions, approve commands or change files. Add the Claude Code status line only if you want to share your plan figures with the studio.
+Pals reads the tools' files on your computer and serves a local read-only page. Use Claude Code or Codex to reply to questions, approve commands or change files. Claude Code token totals and plan figures can appear in Today. Codex percentages come from recent log reports, expire after 24 hours without a log update, and may look recent when a copied Codex home re-stamps an older report. They do not show a live account balance. Pals reads no Codex token counts and does not need a Codex status line.
 
 The link contains a random key. Anyone who can reach your studio and has the link can see project names, agent activity and the last message shown in a panel. The studio rejects requests with the wrong key. It uses plain HTTP, so someone on an untrusted network could read the traffic and the key. Use `pixel-agent-pals start --local` on those networks. Uninstalling and reinstalling replaces the key and clears saved studio data. [Exactly what the studio reads and shares](SECURITY.md)
 
