@@ -4,7 +4,7 @@ from pathlib import Path
 from unittest import mock
 
 import agents, leads
-from test_agents import call, compact, lines_of, make_repo, named, spawned, text, transcript, use_root, user
+from test_agents import LOGINS, SECRETS, call, compact, lines_of, make_repo, named, spawned, text, transcript, use_root, user
 
 
 def test_a_coordinator_is_read_from_the_note_that_started_a_thread():
@@ -177,7 +177,6 @@ def test_a_project_replaced_by_one_of_its_name_leaves_with_its_threads():
 
 
 def test_a_login_in_a_project_name_never_shows():
-    from test_names import LOGINS, SECRETS
     with tempfile.TemporaryDirectory() as tmp:
         root = use_root(tmp)
         for i, login in enumerate(LOGINS):

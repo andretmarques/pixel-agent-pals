@@ -20,6 +20,20 @@ LISTING = agents.listing  # other tests replace it
 os.environ["CODEX_HOME"] = os.path.join(tempfile.gettempdir(), f"pixel-agent-pals-no-codex-{os.getpid()}")  # the real ~/.codex is never read
 
 
+LOGINS = [  # a login the names cut in more address forms: its parts, as a person might write them before a site
+    "USRNM:SEC/RETPW@host.example",
+    "USRNM:SECRETPW@host.example:x", "USRNM:SECRETPW@host.example:80:90", "USRNM:SECRETPW@host.example.:x", "USRNM:SECRETPW@host.example.:80",
+    "USRNM:SECRETPW@host.example...x", "USRNM:SECRETPW@host.example@", "USRNM:SECRETPW@host.example@x.co",
+    "USRNM\uff1aSECRETPW@host.example", "https://USRNM\uff1aSECRETPW@host.example/x",
+    "USRNM:SECRETPW@[::1]", "USRNM:SECRETPW@[::1]:80", "USRNM:SECRETPW@[::1]/x",
+    "Key/USRNM:SECRETPW@host.example.com", "Key/USRNM:SECRETPW@host.example.com/x", "https://USRNM:SECRETPW@/x",
+    "USRNM:SEC@RETPW.example@host.example/x", "USRNM:SEC@[::1]@host.example/x", "USRNM:SEC@RETPW.x@host.example/x", "USRNM:SEC@RETPW.example@host.example",
+    "USRNM/x:SECRETPW@host.example", "USRNM/x\uff1aSECRETPW@host.example",
+    "[::1]?USRNM\ufe55SECRETPW@host.example", "[::1]/x?USRNM\ufe55SECRETPW@host.example", "USRNM\ufe55SECRETPW@host.example",
+]
+SECRETS = ("USRNM", "SEC", "RETPW")
+
+
 def call(name, id, **inp):
     return {"type": "assistant", "message": {"model": "claude-opus-5-5", "content": [{"type": "tool_use", "id": id, "name": name, "input": inp}]}}
 
