@@ -1360,8 +1360,10 @@ with socket.socket() as other, ExitStack() as stack:
     except SystemExit:
         key.assert_called_once_with()
         assert not server.KEY_FILE.exists()
+        assert len(listeners) == (0 if race in ("bound", "listening") else 1)
+        assert all(listener.fileno() == -1 for listener in listeners), "demo listener still open"
         if race == "route":
-            assert accepts == listeners and len(listeners) == 1
+            assert accepts == listeners
             other.settimeout(1)
             peer, _ = accept(other)
             with peer:
@@ -1376,8 +1378,6 @@ with socket.socket() as other, ExitStack() as stack:
                 assert child.stderr == f"Port {port} {reason}. Rerun the same command with a different --port number.\n", child.stderr
                 saved = json.dumps({"wifi": access == "--local", "port": port}).encode()
                 assert (Path(tmp) / "settings.json").read_bytes() == saved
-                with server.Server((host, port), None):
-                    pass
 
 
 def test_demo_other_error():
@@ -1386,24 +1386,36 @@ def test_demo_other_error():
         with tempfile.TemporaryDirectory() as tmp:
             child = run_demo_failure(tmp, "127.0.0.1", "--local", f"""
 import errno
+stage = {stage!r}
+listeners = []
 with ExitStack() as stack:
-    if {stage!r} == "key":
+    if stage == "key":
         stack.enter_context(mock.patch.object(server, "key", side_effect=PermissionError(errno.EACCES, "fixture key")))
-    elif {stage!r} == "endpoint":
+    elif stage == "endpoint":
         stack.enter_context(mock.patch.object(server, "make_server", side_effect=PermissionError(errno.EACCES, "fixture endpoint")))
     else:
-        stack.enter_context(mock.patch.object(socket.socket, {stage!r}, side_effect=OSError(errno.EIO, "fixture " + {stage!r})))
+        stack.enter_context(mock.patch.object(socket.socket, stage, side_effect=OSError(errno.EIO, "fixture " + stage)))
+    make_server = server.make_server
+
+    def bind_demo(host, port):
+        httpd = make_server(host, port)
+        listeners.append(httpd.socket)
+        return httpd
+
+    stack.enter_context(mock.patch.object(server, "make_server", bind_demo))
     reserve.close()
-    pals.main()
+    try:
+        pals.main()
+    except OSError:
+        assert len(listeners) == (1 if stage in ("connect", "accept") else 0)
+        assert all(listener.fileno() == -1 for listener in listeners), "demo listener still open"
+        raise
 """)
             assert (child.returncode, child.stdout) == (1, ""), child
             expected_errno = errno.EACCES if cause == "PermissionError" else errno.EIO
             assert child.stderr.splitlines()[-1] == f"{cause}: [Errno {expected_errno}] fixture {stage}", child.stderr
             assert "Rerun the same command" not in child.stderr
             assert not (Path(tmp) / "settings.json").exists()
-            port = int((Path(tmp) / "demo-port").read_text())
-            with server.Server(("127.0.0.1", port), None):
-                pass
 
 
 def check_demo_ready(wifi, busy, queued=False):
