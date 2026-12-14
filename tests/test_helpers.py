@@ -14,8 +14,9 @@ CC = "claude:00000000-0000-0000-0000-000000000004"
 
 
 def attach(home, *args):
+    user = home.parent / "user"
     env = {**os.environ, "PIXEL_AGENT_PALS_HOME": str(home), "CLAUDE_CONFIG_DIR": str(home / "claude"),
-           "CODEX_HOME": str(home / "codex"), "HOME": str(home.parent / "user")}
+           "CODEX_HOME": str(home / "codex"), "HOME": str(user), "PIXEL_AGENT_PALS_BIN": str(user / ".local/bin")}
     return subprocess.run([sys.executable, pals.__file__, *args], env=env, capture_output=True, timeout=10)
 
 
@@ -24,6 +25,8 @@ def test_attach_command():
         home = Path(tmp) / "pals"
         user = Path(tmp) / "user"
         user.mkdir()
+        owned = (user / "Library/LaunchAgents/pixel-agent-pals.plist",
+                 user / ".config/systemd/user/pixel-agent-pals.service", user / ".local/bin/pixel-agent-pals")
         for args in (("attach",), ("attach", CP), ("attach", CP, XC, "secret-marker"),
                      ("attach", CP, CC), ("attach", CP, "codex:" + CP[7:]),
                      ("attach", CP, XC + "\n"), ("attach", CP, XC.upper()), ("attach", CP, "codex:../secret-marker"),
@@ -32,6 +35,7 @@ def test_attach_command():
             result = attach(home, *args)
             assert result.returncode == 2 and result.stdout == b"" and result.stderr == b"Usage: pixel-agent-pals attach PARENT CHILD\n", result
             assert list(Path(tmp).iterdir()) == [user], list(Path(tmp).iterdir())
+            assert not any(os.path.lexists(path) for path in owned), owned
         for parent, child in ((CP, XC), (XP, CC)):
             result = attach(home, "attach", parent, child)
             assert result.returncode == 0 and result.stdout == result.stderr == b"", result
