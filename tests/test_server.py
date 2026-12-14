@@ -251,7 +251,7 @@ def test_http_content_types_and_missing_files():
 
         try:
             board.refresh()
-            assert get("/icon.png")[1] == "image/png"
+            assert get("/icon.png") == (200, "image/png", b"png")
             assert get(f"/{key}/")[1].startswith("text/html")
             assert get(f"/{key}/state.json")[1] == "application/json"
             assert get(f"/{key}/studio.css")[0] == 404, "a missing static file is a 404, not a crash"

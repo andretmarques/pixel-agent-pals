@@ -1,5 +1,6 @@
 """Checks for the command, the status line and the login service. Run with the others: python3 tests/test_agents.py"""
 import contextlib, errno, io, json, os, plistlib, select, socket, socketserver, struct, subprocess, sys, tempfile, threading, time
+from http.client import HTTPConnection
 from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 from unittest import mock
@@ -388,6 +389,93 @@ ICON_LENGTH = f"Content-Length: {len(ICON)}\r\n".encode()
 ICON_HEADERS = ICON_STATUS + ICON_LENGTH + b"\r\n"
 
 
+def test_studio_answers_shared_icon():
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        (root / "icon.png").write_bytes(b"png")
+        with mock.patch.object(server, "WEB", root), mock.patch.object(server, "KEY_FILE", root / "key"), \
+                running(server.make_server("127.0.0.1", 0)) as port:
+            def get(path):
+                with contextlib.closing(HTTPConnection("127.0.0.1", port, timeout=1)) as client:
+                    client.request("GET", path)
+                    response = client.getresponse()
+                    return response.status, response.read()
+
+            assert get("/icon.png") == (200, b"png")
+            assert pals.studio_answers(port)
+            alternate = root / "alternate.png"
+            alternate.write_bytes(b"other png")
+            with mock.patch.object(server, "ICON_ROUTE", "/alternate.png"):
+                assert get("/icon.png")[0] == 404
+                assert get("/alternate.png") == (200, b"other png")
+                assert pals.studio_answers(port)
+                alternate.unlink()
+                assert get("/alternate.png")[0] == 404
+                with mock.patch.object(socket.socket, "connect") as connect:
+                    assert not pals.studio_answers(port)
+                connect.assert_not_called()
+
+
+def test_studio_answers_layouts():
+    def padded_header(size):
+        prefix = ICON_HEADERS[:-2] + b"X: "
+        return prefix + b"a" * (size - len(prefix) - 4) + b"\r\n\r\n"
+
+    full_reply = ICON_HEADERS + ICON
+    almost_full = [full_reply[:-1], ICON[-1:]]
+    cases = (
+        ("whole", [full_reply], None, True),
+        ("split", [ICON_HEADERS[:-1], ICON_HEADERS[-1:] + ICON[:1], ICON[1:]], None, True),
+        ("inline surplus", [full_reply + b"x"], None, False),
+        ("later surplus", [ICON_HEADERS, ICON, b"x"], None, False),
+        ("header at limit", [padded_header(65536) + ICON], None, True),
+        ("header past limit", [padded_header(65537) + ICON], None, False),
+        ("EOF before deadline", almost_full, 0.95, True),
+        ("EOF at deadline", almost_full, 1.00, False),
+        ("reset after icon", almost_full, ConnectionResetError, False),
+    )
+    for name, chunks, final, expected in cases:
+        pending = list(chunks)
+        reads, eof_timeouts = [], []
+        clock = mock.Mock()
+        clock.monotonic.return_value = 0
+        peer = mock.MagicMock()
+        peer.__enter__.return_value = peer
+
+        def recv(size):
+            if pending:
+                chunk = pending[0][:size]
+                pending[0] = pending[0][size:]
+                if not pending[0]:
+                    pending.pop(0)
+                reads.append(chunk)
+                if final is not None and not pending:
+                    clock.monotonic.return_value = 0.65
+                return chunk
+            if final is not None:
+                assert b"".join(reads) == full_reply
+                assert size == 1
+                eof_timeouts.append(peer.settimeout.call_args)
+                if final is ConnectionResetError:
+                    clock.monotonic.return_value = 0.95
+                    raise ConnectionResetError
+                clock.monotonic.return_value = final
+            return b""
+
+        peer.recv.side_effect = recv
+        with mock.patch.object(server, "WEB", PACKAGED_WEB), mock.patch.object(pals, "time", clock), \
+                mock.patch.object(socket, "socket", return_value=peer):
+            assert pals.studio_answers(7257) is expected, name
+
+        if name == "inline surplus":
+            assert reads == [full_reply + b"x"], reads
+        if name == "later surplus":
+            assert peer.recv.call_args == mock.call(1)
+            assert reads[-1] == b"x"
+        if final is not None:
+            assert eof_timeouts == [mock.call(0.35)], (name, eof_timeouts)
+
+
 def test_studio_answers_sends_only_a_keyless_loopback_get():
     proxies = dict.fromkeys(("http_proxy", "HTTP_PROXY", "ALL_PROXY", "all_proxy"), "http://127.0.0.1:1")
     for version in (b"HTTP/1.0", b"HTTP/1.1"):
@@ -404,14 +492,35 @@ def test_studio_answers_sends_only_a_keyless_loopback_get():
         assert closed == [True], closed
 
 
-def test_studio_answers_rejects_malformed_status():
-    accepted = []
-    for status in (b"HTTP/1.0 +200 OK", b"HTTP/1.0 0200 OK", b"HTTP/1.xyz 200 OK"):
-        reply = status + b"\r\n" + ICON_LENGTH + b"\r\n" + ICON
-        with icon_peer(lambda peer: peer.sendall(reply)) as (port, _):
-            if pals.studio_answers(port):
-                accepted.append(status)
-    assert not accepted, accepted
+def test_icon_headers():
+    status = b"HTTP/1.0 200 OK\r\n"
+    length = b"Content-Length: 3"
+    accepted = (
+        status + length,
+        b"HTTP/1.1 200 \r\ncOnTeNt-LeNgTh:\t 003 \t",
+        b"HTTP/1.1 200 \tOK\x80\xff\r\n!#$%&'*+.^_\x60|~-: \t~\x80\xff\r\n" + length,
+    )
+    bad_statuses = (
+        b"HTTP/1.0 +200 OK", b"HTTP/1.0 0200 OK", b"HTTP/1.xyz 200 OK",
+        b"HTTP/1.0 302 Found", b"HTTP/2.0 200 OK", b"HTTP/1.0 200",
+        b"HTTP/1.0 200 OK\n", b"HTTP/1.0 200 \x00", b"HTTP/1.0 200 \x7f",
+    )
+    bad_fields = (
+        b": value", b"Bad/Name: value", b"Field : value", b" value", b"Field",
+        b"Field: bad\nvalue", b"Field: \x1f", b"Field: \x7f", b"tRaNsFeR-eNcOdInG:",
+        length, b"Content-Length: 4",
+    )
+    bad_lengths = (b"", b"+3", b"-3", b"3,3", b"0 3", b"x", b"\xb3", b"0", b"4", b"9" * 5000)
+
+    rejected = (
+        b"", status + b"Field: value",
+        *(line + b"\r\n" + length for line in bad_statuses),
+        *(status + length + b"\r\n" + field for field in bad_fields),
+        *(status + b"Content-Length: " + value for value in bad_lengths),
+    )
+    for expected, cases in ((True, accepted), (False, rejected)):
+        for headers in cases:
+            assert pals._icon_headers(headers, 3) is expected, headers
 
 
 def test_studio_answers_rejects_bad_replies():
@@ -420,6 +529,7 @@ def test_studio_answers_rejects_bad_replies():
         ICON_STATUS + b"Content-Length: 1\r\n\r\n" + ICON,
         ICON_HEADERS + ICON + b"extra",
         ICON_HEADERS,
+        ICON_HEADERS + ICON[:-1],
         b"",
         b"nonsense\r\n",
         ICON_STATUS + ICON_LENGTH + b"Malformed header\r\n\r\n" + ICON,
@@ -450,6 +560,66 @@ def test_studio_answers_rejects_a_reset():
         assert not pals.studio_answers(port)
 
 
+def test_studio_answers_late_eof():
+    expected = ICON_HEADERS + ICON
+    received = bytearray()
+    eof_attempts = []
+    recv = socket.socket.recv
+
+    def respond(peer):
+        peer.sendall(ICON_HEADERS)
+        time.sleep(0.65)
+        peer.sendall(ICON)
+        time.sleep(0.80)
+
+    def track_recv(peer, size):
+        if peer.getpeername()[1] != port:
+            return recv(peer, size)
+        if received == expected:
+            eof_attempts.append((size, time.monotonic() - started))
+        chunk = recv(peer, size)
+        received.extend(chunk)
+        return chunk
+
+    with icon_peer(respond) as (port, _), mock.patch.object(socket.socket, "recv", track_recv):
+        started = time.monotonic()
+        result = pals.studio_answers(port)
+        elapsed = time.monotonic() - started
+
+    assert received == expected, len(received)
+    assert len(eof_attempts) == 1, eof_attempts
+    size, entered = eof_attempts[0]
+    assert size == 1 and entered < 1.0, eof_attempts
+    assert result is False
+    assert 0.9 <= elapsed < 1.2, elapsed
+
+
+def peer_closed(peer) -> bool:
+    try:
+        return peer.recv(1) == b""
+    except ConnectionResetError:
+        return True
+
+
+def test_deadline_peer_closed():
+    peer = mock.Mock()
+    peer.recv.side_effect = ConnectionResetError
+    assert peer_closed(peer) is True
+    peer.recv.assert_called_once_with(1)
+    peer.recv.side_effect = None
+    peer.recv.return_value = b""
+    assert peer_closed(peer) is True
+    peer.recv.return_value = b"x"
+    assert peer_closed(peer) is False
+    peer.recv.side_effect = socket.timeout
+    try:
+        peer_closed(peer)
+    except socket.timeout:
+        pass
+    else:
+        raise AssertionError("a timeout must propagate")
+
+
 def test_studio_answers_deadline():
     for chunks in (
         [ICON_HEADERS + ICON],
@@ -465,7 +635,7 @@ def test_studio_answers_deadline():
                 peer.sendall(chunk)
                 readable, _, _ = select.select([peer], [], [], interval)
                 if readable:
-                    closed.append(peer.recv(1) == b"")
+                    closed.append(peer_closed(peer))
                     return
 
         with icon_peer(trickle) as (port, _):

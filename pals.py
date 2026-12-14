@@ -38,12 +38,33 @@ def answers(port):
         return s.connect_ex(("127.0.0.1", port)) == 0
 
 
+def _icon_headers(headers: bytes, icon_size: int) -> bool:
+    status, *fields = headers.split(b"\r\n")
+    if not re.fullmatch(rb"HTTP/1\.[01] 200 [\t\x20-\x7e\x80-\xff]*", status):
+        return False
+    lengths = []
+    for field in fields:
+        header = re.fullmatch(rb"([!#$%&'*+.^_`|~0-9A-Za-z-]+):([\t\x20-\x7e\x80-\xff]*)", field)
+        if header is None:
+            return False
+        name, value = header.groups()
+        name = name.lower()
+        if name == b"transfer-encoding":
+            return False
+        if name == b"content-length":
+            lengths.append(value.strip())
+    length = lengths[0] if len(lengths) == 1 else b""
+    return length.isdigit() and length.lstrip(b"0") == str(icon_size).encode()
+
+
 def studio_answers(port: int) -> bool:
     """Checks the public icon before showing a saved link."""
     import server
 
     try:
-        icon = (server.WEB / "icon.png").read_bytes()
+        status, _, icon = server.icon_response()
+        if status != 200:
+            return False
         deadline = time.monotonic() + 1
         with socket.socket() as peer:
             def set_remaining_timeout():
@@ -55,7 +76,7 @@ def studio_answers(port: int) -> bool:
             set_remaining_timeout()
             peer.connect(("127.0.0.1", port))
             set_remaining_timeout()
-            peer.sendall(b"GET /icon.png HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n")
+            peer.sendall(f"GET {server.ICON_ROUTE} HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n".encode("ascii"))
 
             response = bytearray()
             header_limit = 64 * 1024
@@ -69,22 +90,7 @@ def studio_answers(port: int) -> bool:
                 response.extend(chunk)
 
             headers, _, body = response.partition(b"\r\n\r\n")
-            status, *fields = headers.split(b"\r\n")
-            if not re.fullmatch(rb"HTTP/1\.[01] 200 [\t\x20-\x7e\x80-\xff]*", status):
-                return False
-            lengths = []
-            for field in fields:
-                header = re.fullmatch(rb"([!#$%&'*+.^_`|~0-9A-Za-z-]+):([\t\x20-\x7e\x80-\xff]*)", field)
-                if header is None:
-                    return False
-                name, value = header.groups()
-                name = name.lower()
-                if name == b"transfer-encoding":
-                    return False
-                if name == b"content-length":
-                    lengths.append(value.strip())
-            length = lengths[0] if len(lengths) == 1 else b""
-            if not length.isdigit() or length.lstrip(b"0") != str(len(icon)).encode():
+            if not _icon_headers(headers, len(icon)):
                 return False
 
             while len(body) < len(icon):

@@ -8,6 +8,7 @@ import agents
 import qr
 
 WEB = Path(__file__).parent / "web"
+ICON_ROUTE = "/icon.png"
 KEY_FILE = agents.DATA / "key"
 STATIC = {"studio.css": "text/css; charset=utf-8", "studio.js": "text/javascript; charset=utf-8", "art.js": "text/javascript; charset=utf-8"}
 POLL_SECONDS = 10
@@ -104,8 +105,8 @@ def make_server(host, port):
 
     def reply(path):
         """(status, headers, body) for one request path."""
-        if path == "/icon.png":  # no key: it shows nothing private
-            return static("icon.png", "image/png")
+        if path == ICON_ROUTE:  # no key: it shows nothing private
+            return icon_response()
         name, slash, rest = path[1:].partition("/")
         if not secrets.compare_digest(name.encode(), secret.encode()):
             return not_found()
@@ -159,6 +160,10 @@ def static(name, kind):
     if not path.is_file():
         return not_found()
     return 200, {"Content-Type": kind}, path.read_bytes()
+
+
+def icon_response():
+    return static(ICON_ROUTE[1:], "image/png")
 
 
 def as_json(data):
