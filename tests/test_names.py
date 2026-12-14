@@ -98,7 +98,7 @@ HEADLINES = [
     ("Use user:p(ss@example.com/KEY or u:p,s'\"[<{@example.com/KEY", "Use example.com or example.com"),
     ("See (me@example.com/KEY) or [example.com/KEY] or 'example.com/KEY'", "See (example.com) or [example.com] or 'example.com'"),
     ("Open _example.com/KEY_ or my_site.h.example/KEY", "Open _example.com or my_site.h.example"),
-    ("Open //example.com/KEY, h.example:12345/KEY or example.com./KEY", "Open //example.com, h.example or example.com."),
+    ("Open //example.com/KEY, h.example:12345/KEY or example.com./KEY", "Open //example.com, h.example or example.com"),
     ("Open a.b.c.d.e.f.g.h.i.j.k.example/KEY now", "Open a.b.c.d.e.f.g.h.i.j.k.example now"),
     ("Open LOCALHOST/?k=KEY, 10.0.0.1/?k=KEY or 10.0.0.1/KEY", "Open LOCALHOST, 10.0.0.1 or 10.0.0.1"),
     ("Open h.example:123456/KEY, localhost:123456/KEY or 1.2.3.4:123456/KEY", "Open h.example, localhost or 1.2.3.4"),
@@ -159,6 +159,53 @@ def test_a_request_becomes_a_short_headline():
     for said, want in HEADLINES:
         got = agents._headline(said)
         assert got == want and len(got) <= 60, (said, got)
+
+
+def test_bare_host_display():
+    for i, (said, want) in enumerate([
+        ("Open a.co./abc now", "Open a.co now"),
+        ("Open example.com.:8443/abc now", "Open example.com now"),
+        ("Open a.co.:8443?rose now", "Open a.co now"),
+        ("Open a.co.:8443#rose now", "Open a.co now"),
+        ("Open a.co./abc again today.", "Open a.co again today."),
+    ], 1):
+        assert agents._shorten(said) == want, (i, "_shorten")
+        assert agents._title(said) == want, (i, "_title")
+        assert agents._title(said, True) == want, (i, "_title derived")
+        assert agents._headline(said) == want, (i, "_headline")
+
+    for i, (said, want, headline) in enumerate([
+        ("Open a.co. now", "Open a.co. now", "Open a.co."),
+        ("Open a.co/abc. Then rest.", "Open a.co. Then rest.", "Open a.co."),
+        ("Open a.co./abc. Then rest.", "Open a.co. Then rest.", "Open a.co."),
+        ("Open a.co.?rose now", "Open a.co. now", "Open a.co."),
+        ("Open a.co.#rose now", "Open a.co. now", "Open a.co."),
+        ("Open u:p@a.co./abc now", "Open a.co. now", "Open a.co."),
+        ("Open me@a.co./abc now", "Open a.co. now", "Open a.co."),
+        ("Open https://a.co./abc now", "Open a.co. now", "Open a.co."),
+        ("Open a.co./abc [::1]/x", "Open a.co. [::1]/x", "Open a.co."),
+        ("Open a.co./abc notes.md/x", "Open a.co. notes.md/x", "Open a.co."),
+        ("Open a.co./abc /dir/x", "Open a.co. x", "Open a.co."),
+    ], 1):
+        assert agents._shorten(said) == want, (i, "_shorten")
+        assert agents._title(said) == want, (i, "_title")
+        assert agents._headline(said) == headline, (i, "_headline")
+
+    p = "words " * 12
+    assert agents._shorten(p + "a.co./rose now") == p + "a.co now", "long _shorten"
+
+
+def test_bare_host_boundaries():
+    short_host = "x." + "a" * 24
+    long_host = "x." + "a" * 25
+    for said, want in [
+        (f"Open {short_host}/page now", f"Open {short_host} now"),
+        (f"Open {long_host}/page now", f"Open {long_host}/page now"),
+        ("Edit dir/_example.com/path", "Edit dir/_example.com/path"),
+    ]:
+        for reader in (agents._title, agents._headline):
+            got = reader(said)
+            assert got == want, (reader.__name__, got)
 
 
 def test_a_title_in_the_log_names_a_derived_agent():

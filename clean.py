@@ -84,16 +84,17 @@ BARE = re.compile(r"(?:" + _START + r"(?:" + _NAMED + r"[" + AT + r"](?=" + _HOS
                   + "|" + _LOGIN + r"(?:[^\s" + AT + r"]|[" + AT + r"](?!(?:" + _SITE + "|" + _V6 + r"))){0,200}[" + AT + r"](?=(?:" + _SITE + "|" + _V6 + r"))" + _TAIL
                   + r")(?P<address>[^" + ENDS + "]+)")
 SENTENCE = re.compile(r"(?<!\.[^\W\d_])[.!?]+(?=\s|$)|[。！？।॥۔؟]+")  # not the dot of "e.g." or "U.S."
+PLAIN_CONTINUATION = re.compile(r"(?: [A-Za-z ]*\.?)?")
 PREFIX, SENTENCE_MIN = 4000, 8  # characters of a request read; shortest sentence
 OPENS = {")": "(", "]": "[", "}": "{", ">": "<"}  # a closing bracket and the one that opens it
 
 
 def _shorten(said):
     """Web addresses cut to their site and folder paths to their last part: those with a scheme, www. or a slash first, then bare ones."""
-    return BARE.sub(_location, LOCATIONS.sub(_location, said))
+    return BARE.sub(lambda m: _location(m, said), LOCATIONS.sub(_location, said))
 
 
-def _location(m):
+def _location(m, original=None):
     if m["address"]:  # only the site: the rest can hold a key
         body = m["address"]
         address = body.rstrip(")]}>\"'`.,;:!?*_")
@@ -102,6 +103,12 @@ def _location(m):
         parts = re.split(r"[/?#\\]", address, maxsplit=1)
         site = re.split("[%s]" % AT, parts[0])[-1 if m.re is LOCATIONS else 0]  # BARE starts at the site; a web address ends its login at the last at-sign
         site = re.sub(r"(?i)^www\.", "", re.match(r"\[[\da-fA-F:.]*\]" + (r"(?::\d+)?" if m.re is BARE else "") + r"|[\w.-]*", site)[0])
+        # A folder reduced to its last part in the first pass can look like prose.
+        if (m.re is BARE and m[0] == body
+                and site.endswith(".") and body.startswith((site + "/", site + ":"))
+                and PLAIN_CONTINUATION.fullmatch(m.string, m.end())
+                and original is not None and original.endswith(m.string[m.start():])):
+            site = site[:-1]
         tail = body[len(address):]
         if len(parts) > 1:  # after a path the key can end in _ or *, or close a bracket it opened
             tail = "".join(c for c in tail if c not in "_*" and OPENS.get(c, "\n") not in address)
