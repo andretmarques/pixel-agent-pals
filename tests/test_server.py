@@ -387,7 +387,8 @@ def test_a_studio_without_claude_code_is_empty_not_broken():
                 listdir.assert_not_called()
             assert "error" not in board.shared["state"]
             got = {k: v for k, v in board.shared["state"].items() if k != "now"}
-            assert got == {**empty, "tokens": {"total": 0, "projects": []}}, (got, empty)  # the studio of no agents, and the left transcript is not counted
+            assert empty["usage"] == [{"provider": "claude", "limits": None}]
+            assert got == {**empty, "tokens": {"total": 0, "projects": []}, "usage": []}, (got, empty)  # the studio of no agents, and the left transcript is not counted
 
 
 def test_one_decision_per_refresh():

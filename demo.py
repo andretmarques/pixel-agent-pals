@@ -89,8 +89,11 @@ def snapshot():
         else:
             rooms.setdefault(row[0], []).append(a)
     tokens = [{"project": p, "tokens": n} for p, n in sorted(TOKENS.items(), key=lambda r: -r[1])]
+    plan = {"hours": {"used": 34, "resets": now - now % 3600 + 2 * 3600},
+            "week": {"used": 58, "resets": now - now % 86400 + 3 * 86400}}
     return {"now": now, "today": today(now), "tokens": {"total": sum(TOKENS.values()), "projects": tokens},
-            "plan": {"hours": {"used": 34, "resets": now - now % 3600 + 2 * 3600}, "week": {"used": 58, "resets": now - now % 86400 + 3 * 86400}},
+            "plan": plan, "usage": [{"provider": "claude", "limits": plan},
+                                    {"provider": "codex", "limits": {"week": {"used": 0, "resets": now + 86400}}}],
             "home": sorted(home, key=lambda a: a["name"]),
             "rooms": [{"project": name, "agents": rows} for name, rows in with_leads(rooms).items()]}
 

@@ -159,7 +159,8 @@ class RecipeGallery:
         worked = [{**by_identity[(original["name"], original["family"])],
                    "name": row["name"], "family": row["family"]} for row, original in rows]
         seconds = sum(a["seconds"] for a in worked)
-        return {**state, "rooms": [{**recipe, "agents": [row for row, _ in rows]}], "home": [], "plan": None, "tokens": None,
+        return {**state, "rooms": [{**recipe, "agents": [row for row, _ in rows]}], "home": [],
+                "plan": None, "tokens": None, "usage": [],
                 "today": {"seconds": seconds, "projects": [{"project": "recipe-box", "seconds": seconds, "agents": worked}]}}
 
     def detail(self, agent_id):

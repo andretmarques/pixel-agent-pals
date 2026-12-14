@@ -406,7 +406,7 @@ def test_mixed_fallback():
 
         with mock.patch.object(agents, "listing", return_value=None):
             ordinary((CP, XC), (XP, CC), age=121)
-        with mock.patch.object(agents.codex, "read", return_value={}):
+        with mock.patch.object(agents.codex, "read", return_value=agents.codex._StudioRows(limits=None)):
             ordinary((CP, XC), (XP, CC), age=121)
 
 
