@@ -1,7 +1,7 @@
 """Checks for which project and room a folder is. Run with the others: python3 tests/test_agents.py"""
-import errno, json, os, tempfile, threading, time
+import contextvars, errno, json, os, tempfile, threading, time
 from concurrent.futures import Future
-from contextlib import ExitStack, contextmanager
+from contextlib import contextmanager
 from pathlib import Path
 from unittest import mock
 
@@ -431,7 +431,7 @@ def label_worker(folder, release, remote=None):
         except BaseException as error:
             result.set_exception(error)
 
-    thread = threading.Thread(target=lookup, daemon=True)
+    thread = threading.Thread(target=contextvars.Context().run, args=(lookup,), daemon=True)
     thread.start()
     try:
         yield result
@@ -537,21 +537,10 @@ def test_bounded_name_retry():
 
 
 def test_refresh_after_name_read_error():
+    from test_refresh_availability import studio
+
     for publish, fail_tokens in ((True, False), (False, False), (False, True)):
-        with tempfile.TemporaryDirectory() as tmp, ExitStack() as stack:
-            root = Path(tmp)
-            for name in ("_labels", "_known", "_rooms", "_digests", "_places", "_usage",
-                         "_followed", "_counted", "_leads", "lead_names", "_names"):
-                stack.enter_context(mock.patch.dict(getattr(agents, name), clear=True))
-            stack.callback(agents._loaded.__setitem__, 0, agents._loaded[0])
-            stack.enter_context(mock.patch.multiple(agents, **{
-                name: getattr(agents, name) for name in ("PROJECTS", "SESSIONS", "DATA", "HOME", "HISTORY", "claude", "_lookup")
-            }))
-            stack.enter_context(mock.patch.object(places, "HISTORY", places.HISTORY))
-            stack.enter_context(mock.patch.multiple(server, WEB=server.WEB, KEY_FILE=server.KEY_FILE,
-                                                    source=agents, shared={"state": {}, "previous": None}))
-            stack.enter_context(mock.patch.dict(os.environ, HOME=tmp, CODEX_HOME=str(root / "codex")))
-            use_root(root)
+        with studio() as (root, _, run, _), mock.patch.object(time, "time", return_value=NOON) as clock:
             a, b, _ = saved_workspaces(root)
             reply = {**text("Invented update"), "timestamp": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(NOON - 5)),
                      "sessionId": "desk", "cwd": str(a)}
@@ -560,8 +549,7 @@ def test_refresh_after_name_read_error():
             os.utime(agents.PROJECTS / "-test/desk.jsonl", (NOON - 5,) * 2)
             (agents.SESSIONS / "desk.json").write_text(json.dumps({"sessionId": "desk", "statusUpdatedAt": (NOON - 5) * 1000}))
             listing = [{"sessionId": "desk", "cwd": str(a), "name": "Desk", "status": "busy"}]
-            stack.enter_context(mock.patch.multiple(agents, PLAN=root / "plan.json", listing=lambda: listing))
-            clock = stack.enter_context(mock.patch.object(time, "time", return_value=NOON))
+            run.return_value.stdout = json.dumps(listing)
             snapshot, read_history = agents.build_snapshot, places._history_lines
             attempts, before_copy, stage = [], [], "seating"
 
