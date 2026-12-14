@@ -36,6 +36,9 @@ try {
 
     browser = """
 import assert from 'assert';
+import { readFileSync, statSync } from 'fs';
+import { inflateSync } from 'zlib';
+Array.prototype.at ??= function (i) { assert.strictEqual(i, -1); return this[this.length - 1]; };
 const noop = () => {};
 const context = {
   save: noop, restore: noop, translate: noop, beginPath: noop,
@@ -50,15 +53,17 @@ const createElement = (tag) => ({
   classList: { toggle: noop },
   getContext: () => context,
 });
+const roomLabels = createElement('div');
 globalThis.document = {
   createElement, hidden: true, documentElement: { clientWidth: 320 },
-  querySelector: () => createElement(), querySelectorAll: () => [],
+  querySelector: (selector) => selector === '.rooms' ? roomLabels : createElement(), querySelectorAll: () => [],
   addEventListener: noop,
 };
 const addEventListener = noop, setInterval = noop, requestAnimationFrame = noop;
 const localStorage = { getItem: () => null, setItem: noop };
 const location = { search: '' }, navigator = {};
-const innerHeight = 640, getComputedStyle = () => ({ fontSize: '16px' });
+let innerHeight = 640;
+const getComputedStyle = () => ({ fontSize: '16px' });
 const matchMedia = () => ({ matches: false });
 const Date = class extends globalThis.Date { getHours() { return 12; } };
 """
@@ -96,6 +101,167 @@ const todayLabels = LISTS['#today']().filter((part) => part.tag === 'section')
     return line.children.find((child) => child.tag === 'span' && child.className === 'to').children.join('');
   });
 assert.deepStrictEqual(todayLabels, ['Ivy · Codex Astra', 'Oak · Opus']);
+
+const desks = Array.from({ length: 14 }, (_, i) => ({
+  id: `w${i}`, name: `Worker ${i}`, state: 'Working', activity: 'Reading',
+  family: 'unknown', model: 'Unknown model', subagents: [],
+}));
+const boss = { ...desks[0], id: 'boss', name: 'Coordinator', team: ['w0'] };
+desks[0].lead = boss.id;
+const families = [look(boss), look(desks[0])];
+assert.deepStrictEqual(families, ['lead', 'unknown'], 'coordinator mascot selection');
+
+const coat = '#a58fd8', headset = '#5d5670';
+for (const [family, expected] of [
+  [families[0], [coat, headset, '#8470bb', '#8470bb']],
+  [families[1], ['#a3afaa', undefined, '#818e88', '#818e88']],
+]) {
+  const cells = new Map();
+  context.fillRect = function (x, y, w, h) {
+    if (w === 22 && h === 22) return;
+    for (let row = y; row < y + h; row++) {
+      for (let col = x; col < x + w; col++) cells.set(`${col},${row}`, this.fillStyle);
+    }
+  };
+  art.mascot(family, 'stand', 0, false, true);
+  context.fillRect = noop;
+  const painted = ['9,12', '3,11', '5,18', '7,18'].map((cell) => cells.get(cell));
+  assert.deepStrictEqual(painted, expected, `${family} standing sprite paint`);
+}
+
+data.rooms = [
+  { project: 'Library', agents: [boss, ...desks.slice(0, 4)] },
+  { project: 'Garden', agents: desks.slice(4, 9) },
+  { project: 'Press', agents: desks.slice(9) },
+];
+function roomLabel(id, where) {
+  const rows = roomLabels.children.filter((child) => child.tag === 'section')
+    .flatMap((section) => section.children.filter((child) => child.tag === 'ul'))
+    .flatMap((list) => list.children.filter((child) => child.tag === 'li'));
+  const buttons = rows.flatMap((row) => row.children
+    .filter((child) => child.tag === 'button' && child.dataset.open === id)
+    .map((button) => ({ row, button })));
+  assert.strictEqual(buttons.length, 1, `${where} ${id} label count`);
+  const { row, button } = buttons[0];
+  const paragraphs = row.children.filter((child) => child.tag === 'p');
+  return { button, paragraphs };
+}
+for (const [width, height] of [[1180, 840], [1194, 834]]) {
+  document.documentElement.clientWidth = width;
+  innerHeight = height;
+  const size = `${width}x${height}`;
+  layout();
+  labels();
+  assert.ok(plan.wall < FITS[0][1], `${size} wall should be lowered`);
+  const { button, paragraphs } = roomLabel(boss.id, size);
+  assert.strictEqual(button.className, 'tag', `${size} boss coordinator tag`);
+  assert.strictEqual(paragraphs.length, 0, `${size} boss has extra coordinator activity`);
+  for (const desk of desks) {
+    const { paragraphs } = roomLabel(desk.id, size);
+    const label = `${size} ${desk.id} activity bubble`;
+    assert.strictEqual(paragraphs.length, 1, label);
+    const [bubble] = paragraphs;
+    const classes = bubble.className.split(' ');
+    assert.ok(classes.includes('bubble') && !classes.includes('ask'), label);
+    assert.strictEqual(bubble.dataset.for, desk.id, label);
+    assert.strictEqual(bubble.children[0]?.children?.join(''), desk.activity, label);
+  }
+}
+
+desks[0].state = 'Needs you';
+direct();
+layout();
+cast();
+labels();
+const { button: visitTag, paragraphs: visitBubbles } = roomLabel(boss.id, '1194x834 visit');
+assert.strictEqual(visitTag.className, 'tag', '1194x834 visit boss coordinator tag');
+assert.strictEqual(visitBubbles.length, 1, '1194x834 visit boss question bubble count');
+const [ask] = visitBubbles;
+const askClasses = ask.className.split(' ');
+assert.ok(askClasses.includes('bubble') && askClasses.includes('ask'), '1194x834 visit boss question classes');
+assert.strictEqual(ask.dataset.for, boss.id, '1194x834 visit boss question target');
+assert.strictEqual(ask.children[0], '?', '1194x834 visit boss question text');
+
+function paeth(left, above, upperLeft) {
+  const prediction = left + above - upperLeft;
+  const dl = Math.abs(prediction - left), da = Math.abs(prediction - above);
+  const du = Math.abs(prediction - upperLeft);
+  if (dl <= da && dl <= du) return left;
+  return da <= du ? above : upperLeft;
+}
+
+function checkTeamPicture(path) {
+  const width = 2360, height = 1640, stride = width * 3 + 1;
+  assert.ok(statSync(path).size <= 16 * 1024 * 1024, 'team PNG exceeds 16 MiB');
+  const png = readFileSync(path);
+  assert.strictEqual(png.subarray(0, 8).toString('hex'), '89504e470d0a1a0a', 'team PNG signature');
+  assert.ok(png.length >= 33 && png.readUInt32BE(8) === 13 &&
+    png.toString('ascii', 12, 16) === 'IHDR', 'team PNG first chunk must be a complete IHDR');
+  assert.strictEqual(png.readUInt32BE(16), width, 'team PNG width');
+  assert.strictEqual(png.readUInt32BE(20), height, 'team PNG height');
+  assert.deepStrictEqual([...png.subarray(24, 29)], [8, 2, 0, 0, 0], 'team PNG must be non-interlaced RGB8');
+
+  const chunks = [];
+  let offset = 8, ended = false;
+  while (offset < png.length) {
+    assert.ok(offset + 12 <= png.length, 'team PNG truncated chunk header or CRC');
+    const size = png.readUInt32BE(offset), type = png.toString('ascii', offset + 4, offset + 8);
+    const start = offset + 8, end = start + size;
+    assert.ok(end + 4 <= png.length, `team PNG truncated ${type} chunk`);
+    // Node 16.0.0 lacks zlib.crc32. PNG covers the chunk type and payload.
+    let crc = 0xffffffff;
+    for (let i = offset + 4; i < end; i++) {
+      crc ^= png[i];
+      for (let bit = 0; bit < 8; bit++) {
+        crc = (crc >>> 1) ^ ((crc & 1) ? 0xedb88320 : 0);
+      }
+    }
+    assert.strictEqual((~crc) >>> 0, png.readUInt32BE(end), `team PNG ${type} CRC mismatch`);
+    if (type === 'IHDR') assert.strictEqual(offset, 8, 'team PNG duplicate IHDR');
+    offset = end + 4;
+    if (type === 'IDAT') chunks.push(png.subarray(start, end));
+    if (type === 'IEND') {
+      assert.strictEqual(size, 0, 'team PNG IEND must be empty');
+      ended = true;
+      break;
+    }
+  }
+  assert.ok(ended && offset === png.length, 'team PNG must end at IEND');
+  const compressed = Buffer.concat(chunks);
+  assert.ok(compressed.length > 0, 'team PNG missing image data');
+  const pixels = inflateSync(compressed, { maxOutputLength: height * stride });
+  assert.strictEqual(pixels.length, height * stride, 'team PNG inflated row length');
+
+  const coatRGB = parseInt(coat.slice(1), 16), headsetRGB = parseInt(headset.slice(1), 16);
+  let hasCoat = false, hasHeadset = false;
+  for (let y = 0; y < height; y++) {
+    const row = y * stride, filter = pixels[row];
+    assert.ok(filter <= 4, `team PNG invalid filter ${filter} on row ${y}`);
+    if (filter !== 0) {
+      for (let i = 1; i < stride; i++) {
+        const at = row + i, left = i > 3 ? pixels[at - 3] : 0;
+        const above = y > 0 ? pixels[at - stride] : 0;
+        const upperLeft = y > 0 && i > 3 ? pixels[at - stride - 3] : 0;
+        switch (filter) {
+          case 1: pixels[at] += left; break;
+          case 2: pixels[at] += above; break;
+          case 3: pixels[at] += Math.floor((left + above) / 2); break;
+          case 4: pixels[at] += paeth(left, above, upperLeft); break;
+        }
+      }
+    }
+    if (y < 206 || y > 301) continue;
+    for (let x = 1594; x <= 1773; x++) {
+      const color = pixels.readUIntBE(row + 1 + x * 3, 3);
+      if (color === headsetRGB) hasHeadset = true;
+      if (color === coatRGB) hasCoat = true;
+    }
+  }
+  assert.ok(hasHeadset, 'team portrait coordinator headset is missing');
+  assert.ok(hasCoat, 'team portrait coordinator violet coat is missing');
+}
+
+checkTeamPicture(process.argv[2]);
 console.log('ok');
 """
     web = Path(__file__).resolve().parents[1] / "web"
@@ -105,6 +271,9 @@ console.log('ok');
         shutil.copyfile(web / "art.js", root / "art.js")
         source = (web / "studio.js").read_text(encoding="utf-8")
         (root / "check.mjs").write_text("\n".join((browser, source, assertions)), encoding="utf-8")
-        result = subprocess.run([node, "check.mjs"], cwd=root, capture_output=True, text=True, timeout=10)
+        result = subprocess.run(
+            [node, "check.mjs", str(web.parent / "docs" / "team.png")],
+            cwd=root, capture_output=True, text=True, timeout=10,
+        )
         assert result.returncode == 0, f"Node exited {result.returncode}\n{result.stdout}{result.stderr}"
         assert result.stdout.strip() == "ok", result.stdout
