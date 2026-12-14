@@ -30,9 +30,17 @@ jobs:
           curl -fsS "$(grep -o 'http://localhost[^ ]*' out.txt | head -1)state.json" | grep -q moonbase-app
       - run: sh -n install.sh
   linux-install:
+    name: ${{ matrix.name }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: linux-install, mode: codex }
+          - { name: linux-install-claude, mode: claude }
     runs-on: ubuntu-latest
     timeout-minutes: 10
     env:
+      INSTALL_MODE: ${{ matrix.mode }}
       EXPECTED_SHA: ${{ github.sha }}
     steps:
       - uses: actions/checkout@v4
