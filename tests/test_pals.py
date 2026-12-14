@@ -3,6 +3,7 @@ import contextlib, errno, io, json, os, plistlib, select, socket, socketserver, 
 from http.client import HTTPConnection
 from http.server import BaseHTTPRequestHandler
 from pathlib import Path
+from textwrap import indent
 from unittest import mock
 
 import agents, pals, server
@@ -1281,6 +1282,17 @@ def test_final_port_failure():
                 effect.assert_not_called()
 
 
+def run_demo_failure(root, host, access, code):
+    return run_demo_child(root, f"""
+host = {host!r}
+with socket.socket() as reserve:
+    reserve.bind((host, 0))
+    port = reserve.getsockname()[1]
+    pals.SETTINGS.with_name("demo-port").write_text(str(port))
+    sys.argv.extend(("--port", str(port)))
+""" + indent(code, "    "), access)
+
+
 def test_demo_collision():
     for host, access in (("127.0.0.1", "--local"), ("0.0.0.0", "--wifi")):
         with server.Server((host, 0), None) as owner:
@@ -1294,20 +1306,16 @@ def test_demo_collision():
         if sys.platform == "darwin" and access == "--wifi":
             races.append("route")
         for race in races:
-            with tempfile.TemporaryDirectory() as tmp, socket.socket() as reserve:
-                reserve.bind((host, 0))
-                port = reserve.getsockname()[1]
-                reserve.close()
-                settings = Path(tmp) / "settings.json"
-                settings.write_text(json.dumps({"wifi": access == "--local", "port": port}))
-                saved = settings.read_bytes()
-                child = run_demo_child(tmp, f"""
-import errno, qr, socketserver
-race, host, port = {race!r}, {host!r}, {port}
+            with tempfile.TemporaryDirectory() as tmp:
+                child = run_demo_failure(tmp, host, access, f"""
+import errno, json, qr, socketserver
+race = {race!r}
+pals.SETTINGS.write_text(json.dumps({{"wifi": {access == "--local"}, "port": port}}))
 original = pals.free_port
 make_server, accept = server.make_server, socket.socket.accept
 with socket.socket() as other, ExitStack() as stack:
     def collide(*args):
+        reserve.close()
         chosen = original(*args)
         assert chosen == port
         if race == "route":
@@ -1360,12 +1368,14 @@ with socket.socket() as other, ExitStack() as stack:
                 peer.settimeout(1)
                 assert peer.recv(1) == b""
         raise
-""", access, "--port", str(port))
+""")
                 assert (child.returncode, child.stdout) == (1, ""), child
+                port = int((Path(tmp) / "demo-port").read_text())
                 reason = (f"is already in use ({os.strerror(errno.EADDRINUSE)})" if race in ("bound", "listening")
                           else "did not reach the demo locally")
                 assert child.stderr == f"Port {port} {reason}. Rerun the same command with a different --port number.\n", child.stderr
-                assert settings.read_bytes() == saved
+                saved = json.dumps({"wifi": access == "--local", "port": port}).encode()
+                assert (Path(tmp) / "settings.json").read_bytes() == saved
                 with server.Server((host, port), None):
                     pass
 
@@ -1373,11 +1383,8 @@ with socket.socket() as other, ExitStack() as stack:
 def test_demo_other_error():
     for stage, cause in (("key", "PermissionError"), ("endpoint", "PermissionError"),
                          ("connect", "OSError"), ("accept", "OSError")):
-        with tempfile.TemporaryDirectory() as tmp, socket.socket() as reserve:
-            reserve.bind(("127.0.0.1", 0))
-            port = reserve.getsockname()[1]
-            reserve.close()
-            child = run_demo_child(tmp, f"""
+        with tempfile.TemporaryDirectory() as tmp:
+            child = run_demo_failure(tmp, "127.0.0.1", "--local", f"""
 import errno
 with ExitStack() as stack:
     if {stage!r} == "key":
@@ -1386,13 +1393,17 @@ with ExitStack() as stack:
         stack.enter_context(mock.patch.object(server, "make_server", side_effect=PermissionError(errno.EACCES, "fixture endpoint")))
     else:
         stack.enter_context(mock.patch.object(socket.socket, {stage!r}, side_effect=OSError(errno.EIO, "fixture " + {stage!r})))
+    reserve.close()
     pals.main()
-""", "--local", "--port", str(port))
+""")
             assert (child.returncode, child.stdout) == (1, ""), child
             expected_errno = errno.EACCES if cause == "PermissionError" else errno.EIO
             assert child.stderr.splitlines()[-1] == f"{cause}: [Errno {expected_errno}] fixture {stage}", child.stderr
             assert "Rerun the same command" not in child.stderr
             assert not (Path(tmp) / "settings.json").exists()
+            port = int((Path(tmp) / "demo-port").read_text())
+            with server.Server(("127.0.0.1", port), None):
+                pass
 
 
 def check_demo_ready(wifi, busy, queued=False):
@@ -1499,11 +1510,8 @@ check_demo_ready({wifi}, {busy}, {queued})
 
 def test_demo_deadline():
     for late_match in (False, True):
-        with tempfile.TemporaryDirectory() as tmp, socket.socket() as reserve:
-            reserve.bind(("127.0.0.1", 0))
-            port = reserve.getsockname()[1]
-            reserve.close()
-            child = run_demo_child(tmp, f"""
+        with tempfile.TemporaryDirectory() as tmp:
+            child = run_demo_failure(tmp, "127.0.0.1", "--local", f"""
 now = 10
 timeouts, peers = [], []
 make_server, connect, accept = server.make_server, socket.socket.connect, socket.socket.accept
@@ -1544,14 +1552,16 @@ with ExitStack() as stack:
                              (server, "poll", mock.Mock(side_effect=AssertionError("poll called")))):
         stack.enter_context(mock.patch.object(obj, name, value))
     try:
+        reserve.close()
         pals.main()
     except SystemExit:
         assert timeouts == [0.75, 0.5, 0.25], "the accepts did not share the connect deadline"
         assert all(peer.fileno() == -1 for peer in peers)
         assert listener.fileno() == -1 and listener.gettimeout() is None
         raise
-""", "--local", "--port", str(port))
+""")
             assert (child.returncode, child.stdout) == (1, ""), child
+            port = int((Path(tmp) / "demo-port").read_text())
             assert child.stderr == (f"Port {port} did not reach the demo locally. "
                                     "Rerun the same command with a different --port number.\n"), child.stderr
             assert not (Path(tmp) / "settings.json").exists()
