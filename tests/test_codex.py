@@ -1,5 +1,6 @@
 """Checks for reading Codex's session logs into agents. Run with the others: python3 tests/test_agents.py"""
 import contextlib, io, json, os, tempfile, time
+from copy import deepcopy
 from pathlib import Path
 from unittest import mock
 
@@ -806,7 +807,7 @@ def test_codex_cached_parse_failure():
     mtime = now - 60
     with tempfile.TemporaryDirectory() as tmp, codex_home(tmp) as home:
         path = write_log(home, "content-error", running(), mtime)
-        write_log(home, "healthy", running(), mtime)
+        write_log(home, "healthy", [ev("task_started", 0), ctx(), asked("Healthy desk.")], mtime)
         write_log(home, "older", [ev("task_started", 0), ctx(), asked("Older desk.")],
                   mtime - 30, meta={"id": "content-error"})
         damaged = path.read_bytes()
@@ -817,21 +818,24 @@ def test_codex_cached_parse_failure():
                 raise ValueError("invented decoding failure")
             return real_head(head)
 
+        def healthy_with_duplicate(title):
+            found = codex.sessions(now)
+            assert len(found) == 2 and set(by_id(found)) == {"healthy", "content-error"}
+            assert by_id(found)["content-error"]["name"] == title
+            return next(row for row in found if row[0]["id"] == "healthy")
+
         with mock.patch.object(codex, "_head", side_effect=decode), \
                 mock.patch.object(codex, "open", create=True, wraps=open) as spy:
-            for _ in range(2):
-                found = codex.sessions(now)
-                assert len(found) == 2 and set(by_id(found)) == {"healthy", "content-error"}
-                assert by_id(found)["content-error"]["name"] == "Older desk."
+            healthy = deepcopy(healthy_with_duplicate("Older desk."))
+            assert (healthy[0]["name"], healthy[1]) == ("Healthy desk.", "/x/app")
+            assert healthy_with_duplicate("Older desk.") == healthy, "healthy row changed on unchanged read"
             opens = sum(call.args[0] == path for call in spy.call_args_list)
             assert opens == 1, opens
 
             write_log(home, "content-error", running(), mtime, meta={"repaired": True})
             repaired = path.stat()
             assert repaired.st_mtime == mtime and repaired.st_size != len(damaged)
-            found = codex.sessions(now)
-            assert len(found) == 2 and set(by_id(found)) == {"healthy", "content-error"}
-            assert by_id(found)["content-error"]["name"] == "Fix the login page."
+            assert healthy_with_duplicate("Fix the login page.") == healthy, "healthy row changed after repair"
             opens = sum(call.args[0] == path for call in spy.call_args_list)
             assert opens == 2, opens
 
@@ -896,15 +900,21 @@ def test_codex_compact_completion():
     with tempfile.TemporaryDirectory() as tmp, codex_home(tmp) as home:
         msg = "Review complete. " + "x" * 50_000 + " invented-tail-sentinel"
         life = write_log(home, "life", running(ev("task_complete", 5, last_agent_message=msg)), mtime)
-        fallback = write_log(home, "fallback", running(
-            ev("task_complete", 3, last_agent_message="Fallback."), ev("task_started", 4),
-            ev("task_complete", 5, last_agent_message=" " * 4000 + "x" * 600),
-        ), mtime)
+        edge = write_log(home, "edge", running(ev("task_complete", 5, last_agent_message=" " * 3999 + "xy")), mtime)
+        cases = [(life, "life", msg[:600]), (edge, "edge", "x")]
+        invisible = "&#8203;" * 500 + "\u200b" * 500
+        assert len(invisible) == 4000
+        for sid, prefix in (("fallback", " " * 4000), ("invisible", invisible)):
+            log = write_log(home, sid, running(
+                ev("task_complete", 3, last_agent_message="Fallback."), ev("task_started", 4),
+                ev("task_complete", 5, last_agent_message=prefix + "x" * 600),
+            ), mtime)
+            cases.append((log, sid, "Fallback."))
         rows = codex.read(now, studio=True)
-        for log, sid, expected in ((life, "life", msg[:600]), (fallback, "fallback", "Fallback.")):
+        for log, sid, expected in cases:
             _, facts = codex._cache[log]
             assert facts.life == ("task_complete", BASE + 5)
-            assert facts.message == rows[sid][4] == expected
+            assert facts.message == rows[sid][4] == expected, sid
 
 
 def test_codex_failed_listing():
@@ -913,7 +923,12 @@ def test_codex_failed_listing():
     with tempfile.TemporaryDirectory() as tmp, codex_home(tmp) as home:
         path = write_log(home, "cached", running(), mtime)
         assert codex.sessions(now) and path in codex._cache
-        with mock.patch.object(Path, "glob", side_effect=PermissionError()) as glob:
+
+        def listing():
+            yield path
+            raise PermissionError("invented directory iteration failure")
+
+        with mock.patch.object(Path, "glob", return_value=listing()) as glob:
             assert codex.sessions(now) == []
             glob.assert_called_once()
         assert path not in codex._cache
