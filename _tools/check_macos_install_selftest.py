@@ -9,6 +9,8 @@ import sys
 import tarfile
 import tempfile
 import unittest
+from contextlib import redirect_stdout, redirect_stderr
+from io import StringIO
 from pathlib import Path
 from unittest.mock import Mock, patch
 
@@ -98,6 +100,10 @@ class Checks(unittest.TestCase):
         guard = patch.object(runtime, "probe", side_effect=command)
         guard.start()
         self.addCleanup(guard.stop)
+        # Keep expected mock failures out of the hosted stage log.
+        output = patch("sys.stdout", StringIO())
+        output.start()
+        self.addCleanup(output.stop)
         return runner, answers
 
     def test_identity(self):
@@ -105,7 +111,53 @@ class Checks(unittest.TestCase):
         runner, answers = self.installed()
         with patch.dict(os.environ, {"USER": "host"}, clear=True):
             original = runner.identity()
-            for path, replacement in ((runner.archive, b"wrong"), (runner.app / "pals.py", b"changed"),
+            job, ps, by_pid, by_port = answers
+            loaded = answers[job][1]
+            header = b"\tenvironment = {\n"
+            xpc = b"\t\tXPC_SERVICE_NAME => pixel-agent-pals\n"
+            rate = b"\t\tOSLogRateLimit => 64\n"
+            for rows in (xpc + rate, xpc, rate, rate.replace(b"64", b"1"), rate.replace(b"64", b"999")):
+                with patch.dict(answers, {job: (0, loaded.replace(header, header + rows), b"")}):
+                    self.assertEqual(runner.identity(), original)
+            invalid = [rate + rate, xpc + xpc, xpc + rate + b"\t\tUNKNOWN => value\n",
+                       xpc.replace(b"pixel-agent-pals", b"wrong") + rate]
+            for value in ("", "0", "01", "1000", "9" * 400, "+1", "-1", " 1", "1 ", "1.5", "６４", "text"):
+                invalid.append(rate.replace(b"64", value.encode()))
+            for rows in invalid:
+                with patch.dict(answers, {job: (0, loaded.replace(header, header + rows), b"")}):
+                    with self.assertRaises(RuntimeError):
+                        runner.identity()
+            plist = plistlib.loads(runner.plist.read_bytes())
+            for name, value in plist["EnvironmentVariables"].items():
+                row = f"\t\t{name} => {value}\n".encode()
+                for replacement in (b"", f"\t\t{name} => wrong\n".encode()):
+                    with patch.dict(answers, {job: (0, loaded.replace(row, replacement), b"")}):
+                        with self.assertRaises(RuntimeError):
+                            runner.identity()
+            with patch.dict(answers, {ps: (0, answers[ps][1].replace(b"/usr/bin/python3", b"/opt/Python"), b"")}):
+                self.assertEqual(runner.identity()[:3], original[:3])
+            for target in (by_pid, by_port):
+                listing = answers[target][1].replace(b"p42\n", b"p42\nf12\n")
+                with patch.dict(answers, {target: (0, listing, b"")}):
+                    self.assertEqual(runner.identity(), original)
+            passed = ""
+            for stage, target, before, after in (
+                ("job", job, b"path = ", b"path = private-"),
+                ("environment", job, header, header + b"\t\tOSLogRateLimit => private\n"),
+                ("process", ps, b"python3", b"private"),
+                ("listener", by_port, b"127.0.0.1", b"private"),
+            ):
+                stdout, stderr = StringIO(), StringIO()
+                bad = answers[target][1].replace(before, after)
+                with patch.dict(answers, {target: (0, bad, b"")}), redirect_stdout(stdout), redirect_stderr(stderr):
+                    with self.assertRaises(RuntimeError):
+                        runner.identity()
+                self.assertRegex(stdout.getvalue(), rf"\A{passed}fail identity {stage}\n\Z")
+                self.assertEqual(stderr.getvalue(), "")
+                passed += rf"pass identity {stage} [0-9]+\.[0-9]{{3}}s\n"
+            plist["EnvironmentVariables"]["OSLogRateLimit"] = "64"
+            for path, replacement in ((runner.plist, plistlib.dumps(plist)),
+                                      (runner.archive, b"wrong"), (runner.app / "pals.py", b"changed"),
                                       (runner.plist, plistlib.dumps({"EnvironmentVariables": {"PATH": "/other"}}))):
                 saved = path.read_bytes()
                 path.write_bytes(replacement)
@@ -133,7 +185,6 @@ class Checks(unittest.TestCase):
                 with self.assertRaises(RuntimeError):
                     runner.identity()
                 answers[target] = code, payload, stderr
-            ps = list(answers)[1]
             code, payload, stderr = answers[ps]
             answers[ps] = code, payload.replace(b"08:09:10", b"08:09:11"), stderr
             self.assertNotEqual(runner.identity(), original)
@@ -209,7 +260,13 @@ class Checks(unittest.TestCase):
         answers[ready] = 0, b"", b""
         with patch.dict(os.environ, {"USER": "host"}, clear=True), patch.object(runtime, "invoke") as invoke_cli:
             runner.original = runner.identity()
+            job = next(iter(answers))
+            bad = answers[job][1].replace(b"\t\tPATH =>", b"\t\tOSLogRateLimit => 0\n\t\tPATH =>")
             for args in ((), ("uninstall",)):
+                with patch.dict(answers, {job: (0, bad, b"")}):
+                    with self.assertRaises(RuntimeError):
+                        runner.call(*args)
+                    invoke_cli.assert_not_called()
                 for path in (runner.plist, runner.launcher, runner.cli, runner.app, runner.app / "pals.py"):
                     swapped = path.with_name(path.name + ".saved")
                     path.rename(swapped)
@@ -244,8 +301,6 @@ class Checks(unittest.TestCase):
         runtime = self.runtime
         runner, answers = self.installed()
         self.sample_inputs(runner)
-        from contextlib import redirect_stdout, redirect_stderr
-        from io import StringIO
         secret = "private-key-that-must-stay-out"
         sentinel = self.root / "preserve"
         sentinel.write_bytes(b"keep")

@@ -430,34 +430,40 @@ class Run:
             Label=LABEL, ProgramArguments=command, EnvironmentVariables=explicit, RunAtLoad=True,
             KeepAlive={"SuccessfulExit": False}, StandardOutPath=log, StandardErrorPath=log)
                 and definition["RunAtLoad"] is True and definition["KeepAlive"]["SuccessfulExit"] is False)
-        target = f"{self.domain}/{LABEL}"
-        loaded = launch(self.home, target)
-        output = loaded.stdout.decode()
-        require(loaded.returncode == 0 and not loaded.stderr and output.startswith(f"{target} = {{\n")
-                and output.rstrip().endswith("}"))
-        require(launch_field(output, "path") == str(self.plist) and launch_field(output, "state") == "running")
-        if re.search(r"^\tprogram =", output, re.M):
-            require(launch_field(output, "program") == str(self.launcher))
-        require(job_block(output, "arguments").splitlines() == ["\t\t" + arg for arg in command])
-        live_env = environment_block(job_block(output, "environment"))
-        require(live_env.pop("XPC_SERVICE_NAME", LABEL) == LABEL and live_env == explicit)
-        pid = launch_field(output, "pid")
-        require(re.fullmatch(r"[1-9][0-9]*", pid))
-        process = self.process(pid)
-        require(process.returncode == 0 and not process.stderr)
-        line = process.stdout.decode().strip()
-        match = re.fullmatch(r"([A-Z][a-z]{2} [A-Z][a-z]{2} +\d{1,2} \d\d:\d\d:\d\d \d{4}) +(\d+) +(.+)", line)
-        tail = f" {self.app / 'pals.py'} serve"
-        require(match and int(match[2]) == os.getuid() and match[3].endswith(tail))
-        binary = Path(match[3][:-len(tail)])
-        require(binary.is_absolute() and re.fullmatch(r"[Pp]ython(?:3(?:\.\d+)?)?", binary.name))
-        for flags in (("-a", "-p", pid, "-iTCP"), (f"-iTCP:{self.port}",)):
-            result = probe("/usr/sbin/lsof", "-nP", *flags, "-sTCP:LISTEN", "-Fn", env=child_env(self.home), cwd=self.root)
-            lines = result.stdout.splitlines()
-            if len(lines) == 3 and re.fullmatch(rb"f[0-9]+", lines[1]):
-                lines.pop(1)
-            require(result.returncode == 0 and not result.stderr
-                    and lines == [f"p{pid}".encode(), f"n127.0.0.1:{self.port}".encode()])
+        with r.stage("identity job"):
+            target = f"{self.domain}/{LABEL}"
+            loaded = launch(self.home, target)
+            output = loaded.stdout.decode()
+            require(loaded.returncode == 0 and not loaded.stderr and output.startswith(f"{target} = {{\n")
+                    and output.rstrip().endswith("}"))
+            require(launch_field(output, "path") == str(self.plist) and launch_field(output, "state") == "running")
+            if re.search(r"^\tprogram =", output, re.M):
+                require(launch_field(output, "program") == str(self.launcher))
+            require(job_block(output, "arguments").splitlines() == ["\t\t" + arg for arg in command])
+        with r.stage("identity environment"):
+            live_env = environment_block(job_block(output, "environment"))
+            rate = live_env.pop("OSLogRateLimit", None)
+            require(rate is None or re.fullmatch(r"[1-9][0-9]{0,2}", rate))
+            require(live_env.pop("XPC_SERVICE_NAME", LABEL) == LABEL and live_env == explicit)
+        with r.stage("identity process"):
+            pid = launch_field(output, "pid")
+            require(re.fullmatch(r"[1-9][0-9]*", pid))
+            process = self.process(pid)
+            require(process.returncode == 0 and not process.stderr)
+            line = process.stdout.decode().strip()
+            match = re.fullmatch(r"([A-Z][a-z]{2} [A-Z][a-z]{2} +\d{1,2} \d\d:\d\d:\d\d \d{4}) +(\d+) +(.+)", line)
+            tail = f" {self.app / 'pals.py'} serve"
+            require(match and int(match[2]) == os.getuid() and match[3].endswith(tail))
+            binary = Path(match[3][:-len(tail)])
+            require(binary.is_absolute() and re.fullmatch(r"[Pp]ython(?:3(?:\.\d+)?)?", binary.name))
+        with r.stage("identity listener"):
+            for flags in (("-a", "-p", pid, "-iTCP"), (f"-iTCP:{self.port}",)):
+                result = probe("/usr/sbin/lsof", "-nP", *flags, "-sTCP:LISTEN", "-Fn", env=child_env(self.home), cwd=self.root)
+                lines = result.stdout.splitlines()
+                if len(lines) == 3 and re.fullmatch(rb"f[0-9]+", lines[1]):
+                    lines.pop(1)
+                require(result.returncode == 0 and not result.stderr
+                        and lines == [f"p{pid}".encode(), f"n127.0.0.1:{self.port}".encode()])
         return fixed, app, pid, line
 
     def process(self, pid, deadline=None):
