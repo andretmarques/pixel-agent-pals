@@ -725,15 +725,17 @@ async function showPanel(id) {
   const accepted = (a) => !a.leaving && !missed.has(a.id);
   const row = () => everyone().find((a) => a.id === id && accepted(a)) ?? data.home.find((a) => a.id === id);
   const again = panel.open && openId === id, known = row();
+  const retained = known ?? everyone().find((a) => a.id === id);
+  const lead = retained?.team ? retained : null;
   openId = id;
-  if (known?.team || (again && shown?.team)) {   // a coordinator runs in the cloud: the computer has no more to say about it
+  if (lead || (again && shown?.team)) {   // keep the coordinator's link while its tag is still on screen
     panelFloor = request;
-    fillLead(known ?? shown, known ? '' : 'All the threads it started here have closed.');
+    fillLead(shown = lead ?? shown, lead ? '' : 'All the threads it started here have closed.');
     if (!panel.open) panel.showModal();
     return;
   }
   if (!again || !known) panelFloor = request;
-  if (!again) shown = known ?? everyone().find((a) => a.id === id);
+  if (!again) shown = retained;
   if (!known) {
     const parent = everyone().find((a) => accepted(a) && a.subagents.some((h) => h.id === id && art.isRobot(a.family) !== art.isRobot(h.family)));
     fillPanel({ name: shown.name, family: shown.family }, parent ? `This agent is helping ${parent.name}.` : 'This agent has closed.');
