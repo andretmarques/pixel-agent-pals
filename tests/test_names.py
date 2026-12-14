@@ -61,9 +61,9 @@ def test_opening_apostrophe_capitalization():
 
     # A saved AI title follows the same derived-name rule as a first request.
     with tempfile.TemporaryDirectory() as tmp:
-        assert first_name(tmp, [user("Other request."),
-                                {"type": "ai-title", "aiTitle": "Hello there, what's broken in the build?"}],
-                          sid="opening-title") == "What's broken…"
+        for i, (said, want) in enumerate(cases[:2]):
+            stored = {"type": "ai-title", "aiTitle": said}
+            assert first_name(tmp, [user("Other request."), stored], sid=f"opening-title{i}") == want
 
     # Codex applies the condenser to its first request and its saved thread name.
     with tempfile.TemporaryDirectory() as tmp, codex_home(tmp) as home:
