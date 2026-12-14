@@ -353,6 +353,7 @@ def test_a_studio_without_claude_code_is_empty_not_broken():
         rows = [{"sessionId": "s1", "cwd": "/x/app", "name": "Alpha", "status": "busy", "pid": 7}]
         done = type("Done", (), {"stdout": json.dumps(rows)})
         with mock.patch.object(board, "shared", {"state": {}, "previous": None}), \
+                mock.patch.dict(agents._counted, clear=True), \
                 mock.patch.object(agents, "PLAN", root / "plan.json"), mock.patch.object(agents.time, "time", return_value=NOON):
             with mock.patch.object(agents, "listing", lambda: []):
                 board.refresh()
