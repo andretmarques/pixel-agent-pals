@@ -115,7 +115,19 @@ def _location(m, original=None):
             site = site[:-1]
         tail = body[len(address):]
         if len(parts) > 1:  # after a path the key can end in _ or *, or close a bracket it opened
+            marks = tail.rstrip(",.!?")
             tail = "".join(c for c in tail if c not in "_*" and OPENS.get(c, "\n") not in address)
+            if (marks in ("*", "**", "__") and site and address[len(parts[0])] == "/" and address[-1].isalnum()
+                    and m[0][:5].lower() != "file:" and not any(c in address for c in "?#\\" + AT)
+                    and "*" not in parts[1] and "__" not in parts[1]
+                    and (m.re is not BARE or m[0] == body)):
+                start = m.start() - len(marks)
+                if m.re is BARE and body.startswith("_"):
+                    # The bare match can start inside the opening marks.
+                    start = m.start() if marks == "__" and body[2:3].isalnum() else -1
+                if (start >= 0 and (start == 0 or m.string[start - 1].isspace())
+                        and m.string[start:start + len(marks)] == marks):
+                    tail = marks + tail
         return (site or (m[0][:5].lower() == "file:" and re.split(r"[?#]", address)[0].rstrip("/").rsplit("/", 1)[-1]) or "link") + tail
     if m["quoted"]:
         return m["q"] + m["quoted"].rstrip("/").rsplit("/", 1)[-1] + m["q"]

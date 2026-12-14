@@ -160,6 +160,8 @@ def test_name_cut_boundaries():
 
 
 HEADLINES = [
+    ("See **one.example/demo** now", "See one.example now"),
+    ("See __https://one.example/demo__ now", "See __one.example__ now"),
     ("1. Fix the login page", "Fix the login page"),
     ("Dr. Silva's site needs a map. Then rest.", "Dr. Silva's site needs a map."),
     ("修复登录页面的布局。然后停止", "修复登录页面的布局。"),
@@ -309,6 +311,49 @@ def test_bare_host_display():
 
     p = "words " * 12
     assert agents._shorten(p + "a.co./rose now") == p + "a.co now", "long _shorten"
+
+
+def test_address_wrappers():
+    for raw, title, request in [
+        ("See **one.example/demo** now", "See **one.example** now", "See one.example now"),
+        ("See **https://one.example/demo** now", "See **one.example** now", "See one.example now"),
+        ("See **one.example/demo_** now", "See **one.example now", "See one.example now"),
+        ("See **_one.example/demo** now", "See **_one.example now", "See _one.example now"),
+        ("https://a.test/x **b.test/y**", "a.test **b.test**", "a.test b.test"),
+    ]:
+        assert agents._shorten(raw) == title, (raw, "_shorten")
+        assert agents._title(raw) == title, (raw, "_title")
+        assert agents._title(raw, True) == title, (raw, "_title derived")
+        assert agents._headline(raw) == request, (raw, "_headline")
+
+    for raw, want in [
+        ("See *__one.example/demo* now", "See *__one.example now"),
+        ("See _*one.example/demo* now", "See _*one.example now"),
+        ("See *one.example/demo* now", "See *one.example* now"),
+        ("See __one.example/demo__, now", "See __one.example__, now"),
+        ("See __https://one.example/demo__ now", "See __one.example__ now"),
+        ("See one.example/demo__ now", "See one.example now"),
+        ("See one.example/demo** now", "See one.example now"),
+        ("See __one.example/demo___ now", "See __one.example now"),
+        ("See __one.example/demo** now", "See __one.example now"),
+        ("See **u:p@one.example/demo** now", "See one.example now"),
+        ("See __one.example/demo__，go", "See __one.example__，go"),
+        ("See __one.example/demo(group)__ now", "See __one.example now"),
+    ]:
+        assert agents._shorten(raw) == want, (raw, "_shorten")
+        assert agents._title(raw) == want, (raw, "_title")
+        assert agents._title(raw, True) == want, (raw, "_title derived")
+        assert agents._headline(raw) == want, (raw, "_headline")
+
+
+def test_address_wrapper_stars_in_readers():
+    got = derived_names("See **one.example/demo** now", "wrap-stars")
+    assert got == ["See one.example now", "See **one.example** now"] * 2, got
+
+
+def test_address_wrapper_underscores_in_readers():
+    got = derived_names("See __https://one.example/demo__ now", "wrap-under")
+    assert got == ["See __one.example__ now"] * 4, got
 
 
 def test_bare_host_boundaries():
