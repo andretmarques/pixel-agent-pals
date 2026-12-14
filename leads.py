@@ -1,4 +1,4 @@
-"""Claude project coordinators: their desks and the threads that sit beside them."""
+"""Claude project coordinators stand in the strip with a name tag. Their threads keep their rooms and use desks."""
 import html, re
 
 from common import _items, modified, parse, plural
@@ -26,9 +26,10 @@ def _project_of(rec):
 
 
 def coordinator(path):
-    """The Claude project that started this session, from the note it opened with: the project's id when its system prompt names
-    one, else the cloud session that sent the note; else None. Claude Code marks that note as its own text, so a person typing one
-    is never taken for a coordinator. Every thread of a project shares one desk, however many sessions sent their notes."""
+    """Return None unless the thread opens with a recognized Claude Code coordinator relay. A note typed by a person is ignored.
+    With a recognized relay, return the valid project ID from the system prompt even if the cleaned project name is empty.
+    If the prompt has no valid project ID, return the sending session ID. Threads in the same project share a coordinator ID
+    even when different sessions sent their relays."""
     try:
         size = path.stat().st_size
         kept = _leads.get(path)
@@ -72,8 +73,11 @@ def coordinator(path):
 
 
 def replaced(logs):
-    """Claude project ids that a newer project of the same name replaced: every listed log of the old id last changed before any
-    of the new one's. A deleted project's logs stop, so two projects in use at once never replace each other."""
+    """Replacement requires two distinct project IDs that share the same nonempty name after cleaning. The latest listed log
+    modification for the older ID must strictly precede the earliest for the newer ID. A quiet log can hide a busy thread, so this
+    shortcut can miss overlapping work. Revisit this rule if people need to run same-name projects together. On the first snapshot
+    without the thread, history can close a known Working stretch. Earlier entries stay, and continued absence adds nothing.
+    If no snapshot saw it Working, there is no stretch to close."""
     spans = {}
     for log in logs:
         lead = coordinator(log)  # fills lead_names
@@ -84,8 +88,11 @@ def replaced(logs):
 
 
 def with_leads(rooms):
-    """Adds a desk for each Claude project coordinator, in the room where most of the threads it started sit, and seats its
-    threads there right after it. `rooms` maps a project to its agents, each with a `lead`. Changes `rooms` in place."""
+    """Adds each coordinator to the room with the most of its threads. Ties go to the first room by name, ignoring case.
+    The function groups the coordinator with its threads already in that room. Threads in other rooms stay there.
+    The coordinator stands in the strip at the right end of the first row. Its name tag shows the cleaned project name
+    or "In the cloud" if the name is missing or empty. Threads keep their desks.
+    `rooms` maps a project to its agents, each with a `lead`. The function changes `rooms` in place."""
     teams = {}
     for where, people in sorted(rooms.items(), key=lambda r: r[0].lower()):
         for a in people:
