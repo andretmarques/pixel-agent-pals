@@ -155,7 +155,7 @@ On a spare screen, the lamps come on at 19:00 and the rooms dim further at 21:00
 | Small pals or a helper count | The helpers at that desk. A count can stand in for helpers that do not fit. Open the panel for names and models. |
 | Green flag | The agent finished its turn with a result. |
 | Typing hands and bright laptop | The seated agent is working. |
-| Smoke or a red laptop flash | The last test or build Pals recognized for this Claude Code agent failed. A passing check clears it. |
+| Smoke or a red laptop flash | The last test or build Pals recognized for this Claude Code or Codex agent failed. Lint failures count too. A passing check clears the warning. |
 | Mug | The space left in the agent’s context window, when the session reports usage. It drains as the window fills and turns red near the limit. Open the desk panel to see the percentage used. |
 | Trophy or two cups | The Claude Code agent opened one pull request or more than one. Open the panel for the links. |
 | Sleeping Zs | The seated agent is idle. |
