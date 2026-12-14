@@ -340,13 +340,17 @@ function cast() {
       alive.add(id);
       if (actors.get(id)?.leaving) Object.assign(actors.get(id), { leaving: false, key: null });   // listed again: walk back from where it is
       const actor = place(id, z.project, spot, 'help');
-      Object.assign(actor, { helper: h, big: z.big });
+      Object.assign(actor, { helper: h, foreign: art.isRobot(a.family) !== art.isRobot(h.family), big: z.big });
       if (fresh) { actor.x = side(z.project, spot.x); actor.path = [{ zone: z.project, ...spot }]; }
     });
   });
-  for (const [id, actor] of actors) if (!alive.has(id) && !actor.leaving) {
-    if (actor.helper && !still.matches && plan.zones.some((z) => z.project === actor.zone)) Object.assign(actor, { leaving: true, path: exit(actor) });
-    else actors.delete(id);
+  for (const [id, actor] of actors) {
+    if (alive.has(id)) continue;
+    if (actor.foreign) actors.delete(id);
+    else if (!actor.leaving) {
+      if (actor.helper && !still.matches && plan.zones.some((z) => z.project === actor.zone)) Object.assign(actor, { leaving: true, path: exit(actor) });
+      else actors.delete(id);
+    }
   }
 }
 const helperSpot = (z, i, n) => ({ x: Math.round(z.seats[i].x - z.deskW / 2 + (z.big ? 14 : 8)), y: z.ground + (n + 1) * z.pitch - 2 });
@@ -360,6 +364,7 @@ function goneNow(id, dt) {
   room.agents = room.agents.filter((a) => a.id !== id);
   fades.delete(room.project);
   if (!room.agents.length) data.rooms = data.rooms.filter((r) => r !== room);
+  if (panel.open && openId === id && shown?.team) showPanel(id);
   return true;
 }
 
@@ -706,34 +711,60 @@ function spotlight(id) {
 
 /* ---------- Details panel ---------- */
 
-let openId = null, shown = null, opener = null;
+let openId = null, shown = null, opener = null, panelRequest = 0, panelFloor = 0;
 
 async function showPanel(id) {
+  const request = ++panelRequest;
+  const current = () => request >= panelFloor && openId === id && panel.open;
   if (id.startsWith('#')) {
+    panelFloor = request;
     openId = id;
     frame(...LISTS[id]());
     if (!panel.open) panel.showModal();
     return;
   }
-  const again = panel.open && openId === id, known = everyone().find((a) => a.id === id) ?? data.home.find((a) => a.id === id);
+  const accepted = (a) => !a.leaving && !missed.has(a.id);
+  const row = () => everyone().find((a) => a.id === id && accepted(a)) ?? data.home.find((a) => a.id === id);
+  const again = panel.open && openId === id, known = row();
+  const retained = known ?? everyone().find((a) => a.id === id);
+  const lead = retained?.team ? retained : null;
   openId = id;
-  if (known?.team || (again && shown?.team)) {   // a coordinator runs in the cloud: the computer has no more to say about it
-    fillLead(known ?? shown, known ? '' : 'All the threads it started here have closed.');
+  if (lead || (again && shown?.team)) {   // keep the coordinator's link while its tag is still on screen
+    panelFloor = request;
+    fillLead(shown = lead ?? shown, lead ? '' : 'Its local desks are empty.');
     if (!panel.open) panel.showModal();
     return;
   }
-  if (!again) { shown = known; fillPanel(known); }
+  if (!again || !known) panelFloor = request;
+  if (!again) shown = retained;
+  if (!known) {
+    const parent = everyone().find((a) => accepted(a) && a.subagents.some((h) => h.id === id && art.isRobot(a.family) !== art.isRobot(h.family)));
+    fillPanel({ name: shown.name, family: shown.family }, parent ? `This agent is helping ${parent.name}.` : 'This agent has closed.');
+  } else if (!again) fillPanel(known);
   if (!panel.open) panel.showModal();
+  if (!known) return;
   try {
     const reply = await get(`agent/${encodeURIComponent(id)}.json`);
-    if (openId !== id) return;
-    if (reply.status === 404) fillPanel({ name: shown.name, family: shown.family }, 'This agent has closed.');
-    else if (reply.ok) {
+    if (!current()) return;
+    if (reply.status === 404) {
+      panelFloor = request;
+      const desk = row();
+      if (desk) fillPanel(desk);
+      else fillPanel({ name: shown.name, family: shown.family }, 'This agent has closed.');
+    } else if (reply.ok) {
       const full = await reply.json();
-      if (openId === id) fillPanel(shown = full);
+      if (!current()) return;
+      panelFloor = request;
+      // A newer room refresh may have moved helpers while the body was loading.
+      const latest = row();
+      if (latest) full.subagents = latest.subagents;
+      fillPanel(shown = full);
     }
   } catch {
-    if (openId === id && !again) fillPanel(known, "Can't reach your computer, so the details are missing.");
+    if (current() && !again) {
+      panelFloor = request;
+      fillPanel(row() ?? known, "Can't reach your computer, so the details are missing.");
+    }
   }
 }
 
@@ -791,7 +822,7 @@ function fillLead(a, note) {
   face.width = portrait.width; face.height = portrait.height; face.getContext('2d').drawImage(portrait, 0, 0); face.setAttribute('aria-hidden', 'true');
   const project = projectOf(a.id), parts = [el('div', 'who', face, el('div', '', heading(a.name), el('p', '', [a.model, project].filter(Boolean).join(' · '))))];
   if (note) parts.push(el('p', 'asking', note));
-  parts.push(el('div', `facts ${stateClass(a)}`, el('span', 'state', a.activity || a.state)));
+  if (!note) parts.push(el('div', `facts ${stateClass(a)}`, el('span', 'state', a.activity || a.state)));
   const visit = visits.get(a.id), thread = visit && everyone().find((t) => t.id === visit.id);
   if (thread && !note) parts.push(el('p', 'asking', `${visit.kind === 'ask' ? 'Standing with' : visit.kind === 'ticket' ? 'Handing a ticket to' : 'Looking in on'} ${thread.name}${visit.kind === 'ask' ? ', which needs you' : ''}`));
   parts.push(el('p', 'note', 'It runs in the cloud, so this computer only sees the threads it started here. When there\'s room, it walks over to them, and waits beside one that needs you.'));
@@ -860,6 +891,7 @@ document.addEventListener('click', (e) => {
 });
 panel.addEventListener('click', (e) => { if (e.target === panel) panel.close(); });
 panel.addEventListener('close', () => {
+  panelFloor = ++panelRequest;
   openId = null;
   if (opener) stage.querySelector(`[data-open="${CSS.escape(opener)}"]`)?.focus({ preventScroll: true });
   opener = null;
@@ -882,7 +914,13 @@ function render() {
 function withLeavers(next) {
   const home = new Set(next.home.map((a) => a.id));
   const rooms = next.rooms.map((r) => ({ ...r, agents: [...r.agents] }));
+  const attached = new Set(rooms.flatMap((r) => r.agents.flatMap((a) =>
+    a.subagents.filter((h) => art.isRobot(a.family) !== art.isRobot(h.family)).map((h) => h.id))));
   for (const old of data.rooms) for (const a of old.agents) {
+    if (attached.has(a.id)) {
+      missed.delete(a.id); actors.delete(a.id); fades.delete(old.project);
+      continue;
+    }
     const inNext = next.rooms.some((r) => r.agents.some((x) => x.id === a.id));
     if (inNext) { missed.delete(a.id); continue; }
     if (still.matches || !actors.has(a.id)) { missed.delete(a.id); continue; }   // nothing to watch: it is simply gone
@@ -890,7 +928,9 @@ function withLeavers(next) {
     if (gone) missed.delete(a.id);
     let room = rooms.find((r) => r.project === old.project);
     if (!room) { rooms.push(room = { project: old.project, agents: [] }); rooms.sort((p, q) => (p.project.toLowerCase() < q.project.toLowerCase() ? -1 : 1)); }
-    const ghost = a.leaving || !gone ? a : { ...a, leaving: true, state: home.has(a.id) ? 'Going home' : 'Leaving', activity: '', subagents: [], since: null, progress: null };
+    const ghost = a.leaving || !gone
+      ? { ...a, subagents: a.subagents.filter((h) => art.isRobot(a.family) === art.isRobot(h.family)) }
+      : { ...a, leaving: true, state: home.has(a.id) ? 'Going home' : 'Leaving', activity: '', subagents: [], since: null, progress: null };
     room.agents.splice(Math.min(old.agents.indexOf(a), room.agents.length), 0, ghost);   // its old seat, so a team stays beside its coordinator
   }
   next.rooms = rooms;

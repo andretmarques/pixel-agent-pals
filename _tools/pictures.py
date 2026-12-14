@@ -118,6 +118,11 @@ def main():
                 studio(browser, 1180, 820, 6, hour).screenshot(path=work / f"shot-{name}.png")
             page = studio(browser, 1180, 820, 25)
             save(page, "question")
+            mixed = studio(browser, 1440, 1080, 25)
+            recipe = mixed.locator(".rooms section").filter(has=mixed.get_by_role("heading", name="recipe-box", exact=True))
+            for name in ("Tess", "Bea"):
+                recipe.get_by_text(name, exact=True).wait_for(state="visible")
+            save(mixed, "mixed")
             few = demo.CAST
             demo.CAST = few + CROWD
             save(studio(browser, 1180, 820, 25), "crowd")

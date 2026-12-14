@@ -53,6 +53,11 @@ def _agent(index, now):
     helpers = [("Pip", "codex-luna", "low")] if index == 6 else []
     if index == 0 and into < 70:
         helpers = HELPERS
+    if 20 <= into < 40:
+        if index == 5:
+            helpers = [("Tess", "codex-luna", "low")]
+        elif index == 10:
+            helpers = [("Bea", "sonnet", "high")]
     context = None if CAST[index] in ROBOTS else CONTEXT[index] if index < len(CONTEXT) else 0.25
     return {"id": f"demo-{index}", "name": name, "family": family, "model": MODELS[family], "effort": effort, "state": "Idle" if home else state, "activity": activity,
             "done": mark == "done", "context": context, "trouble": mark == "trouble", "pulls": PULLS.get(index, []),
