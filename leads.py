@@ -1,4 +1,4 @@
-"""Claude project coordinators stand in the strip with a name tag; their threads keep their rooms and use desks."""
+"""Claude project coordinators stand in the strip with a name tag. Their threads keep their rooms and use desks."""
 import html, re
 
 from common import _items, modified, parse, plural
@@ -74,9 +74,9 @@ def coordinator(path):
 
 def replaced(logs):
     """Same-name project ids hidden by a newer project. The latest listed log modification for one id must strictly precede the
-    earliest for the other; ties and overlapping ranges do not qualify. A quiet log can hide a busy thread, so this shortcut can
+    earliest for the other. A quiet log can hide a busy thread, so this shortcut can
     miss overlapping work. Revisit this rule if people need to run same-name projects together. On the first snapshot without the
-    thread, history can close a known Working stretch; earlier entries stay, and continued absence adds nothing. If no snapshot saw
+    thread, history can close a known Working stretch. Earlier entries stay, and continued absence adds nothing. If no snapshot saw
     it Working, there is no stretch to close."""
     spans = {}
     for log in logs:
