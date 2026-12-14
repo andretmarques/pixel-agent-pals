@@ -1012,14 +1012,11 @@ def test_selection_failure():
                         offset = 3 if failure == "late" else 1
                         preferred = saved if prefer_saved else saved - offset
                         ports = range(saved - offset, saved + (3 if prefer_saved and failure == "late" else 1))
-                        if failure == "exhausted":
-                            live.enter_context(server.Server((host, saved - 1), None))
-                        if failure == "late":
-                            if not prefer_saved:
-                                live.enter_context(server.Server((host, preferred), None))
-                            for port in (preferred + 1, preferred + 2):
-                                with server.Server((host, port), None):
-                                    pass
+                        # The selector sees consecutive numbers while the fixture owns the actual sockets.
+                        occupied = {saved: saved}
+                        if failure == "exhausted" or (failure == "late" and not prefer_saved):
+                            owner = live.enter_context(server.Server((host, 0), None))
+                            occupied[ports.start] = owner.server_port
                         if retained:
                             pals.SERVICE.write_bytes(b"fixture service")
                             settings.write_text(json.dumps({"wifi": False, "port": saved}))
@@ -1039,15 +1036,20 @@ def test_selection_failure():
                         attempts, collisions = [], []
 
                         def open_probe(address, handler):
-                            _, port = address
+                            bind_host, port = address
                             attempts.append(port)
                             if failure == "first" or (failure == "late" and port == preferred + 1):
                                 raise denied
                             try:
-                                return actual(address, handler)
+                                return actual((bind_host, occupied.get(port, 0)), handler)
                             except OSError as error:
                                 collisions.append(error.errno)
                                 raise
+
+                        if failure == "late":
+                            with open_probe((host, preferred + 2), None):
+                                pass
+                            attempts.clear()
 
                         for obj, name, value in ((pals, "PORTS", ports), (pals, "service_file", lambda: b"prepared"),
                                                  (server, "Server", open_probe)):
@@ -1086,39 +1088,58 @@ def test_restart_port():
             host = "0.0.0.0" if wifi else "127.0.0.1"
             with tempfile.TemporaryDirectory() as tmp, bare_command(wifi, tmp) as (settings, output, stop, install), \
                     contextlib.ExitStack() as old, contextlib.ExitStack() as new:
-                saved = old.enter_context(running(server.make_server(host, 0)))
+                if mode == "busy":
+                    # Keep the bind blocked without accepting the release check's connection.
+                    owner = old.enter_context(socket.socket())
+                    owner.bind((host, 0))
+                    saved = owner.getsockname()[1]
+                else:
+                    saved = old.enter_context(running(server.make_server(host, 0)))
                 settings.write_text(json.dumps({"wifi": wifi, "port": saved}))
-                preferred = saved + 2 if mode == "explicit" else saved
+                fallback = saved + 1 if saved < pals.PORTS[-1] else pals.PORTS[0]
+                explicit = fallback + 1 if fallback < pals.PORTS[-1] else pals.PORTS[0]
+                preferred = explicit if mode == "explicit" else saved
+                expected = fallback if mode in ("busy", "denied") else preferred
+                installed_port = None
                 denied = PermissionError(errno.EACCES, "fixture recheck denied")
-                real_bind = socket.socket.bind
+                real_bind, answers = socket.socket.bind, pals.answers
 
                 def recheck(peer, address):
-                    if address[1] == saved and stop.called and mode == "denied":
+                    bind_host, port = address
+                    if port == saved and stop.called and mode == "denied":
                         raise denied
-                    return real_bind(peer, address)
+                    return real_bind(peer, (bind_host, 0 if port in (fallback, explicit) else port))
+
+                def answers_on_fixture(port):
+                    return answers(installed_port if installed_port is not None and port == expected else port)
 
                 def stop_existing():
-                    old.close()
-                    if mode == "busy":
-                        new.enter_context(server.Server((host, saved), None))
+                    if mode != "busy":
+                        old.close()
                     pals.SERVICE.unlink()
 
                 def install_on_chosen(_payload):
+                    nonlocal installed_port
                     port = pals.settings()["port"]
-                    expected = saved + 1 if mode in ("busy", "denied") else preferred
                     assert port == expected, (wifi, mode, port, expected)
-                    new.enter_context(running(server.make_server(host, port)))
+                    installed_port = new.enter_context(running(server.make_server(host, saved if mode == "reclaim" else 0)))
 
                 stop.side_effect, install.side_effect = stop_existing, install_on_chosen
                 stderr = io.StringIO()
                 with contextlib.redirect_stderr(stderr), mock.patch.object(socket.socket, "bind", recheck), \
+                        mock.patch.object(pals, "answers", answers_on_fixture), \
+                        mock.patch.object(pals, "check_port", wraps=pals.check_port) as check, \
                         mock.patch.object(pals, "service_file", return_value=b"prepared"):
                     pals.start(port=preferred if mode == "explicit" else None)
+                order = [preferred] if mode == "explicit" else [saved, fallback, saved]
+                assert check.call_args_list == [mock.call(port, wifi) for port in order], check.call_args_list
                 stop.assert_called_once_with()
                 install.assert_called_once_with(b"prepared")
-                port = pals.settings()["port"]
-                assert_studio_link(output, wifi, port)
-                assert state_status(port) == 200
+                assert pals.settings() == {"wifi": wifi, "port": expected}
+                assert_studio_link(output, wifi, expected)
+                if mode == "reclaim":
+                    assert installed_port == saved
+                assert state_status(installed_port) == 200
                 assert ("fixture recheck denied" in stderr.getvalue()) is (mode == "denied"), stderr.getvalue()
 
 
