@@ -219,6 +219,69 @@ def test_uninstall_leaves_other_folders_alone():
             pals.DATA = kept
 
 
+@contextlib.contextmanager
+def uninstall_fixture():
+    with tempfile.TemporaryDirectory() as tmp:
+        data, command = Path(tmp) / "!data", Path(tmp) / "command"
+        (data / "app").mkdir(parents=True)
+        (data / "app/pals.py").touch()
+        with mock.patch.multiple(pals, DATA=data, COMMAND=command, LAUNCHER=data / "run",
+                                 SETTINGS=data / "settings.json", SERVICE=Path(tmp) / "service"), \
+                mock.patch.object(pals, "stop") as stop, contextlib.redirect_stdout(io.StringIO()) as output:
+            yield data, output, stop
+
+
+def test_uninstall_cli():
+    with uninstall_fixture() as (data, _, stop):
+        target = data.parent / "profile"
+        target.write_bytes(b"[]")
+        (data / "settings.json").symlink_to(target)
+        (data / "log.txt").touch()
+        with mock.patch.object(sys, "argv", ["pals", "uninstall"]), \
+                mock.patch.object(pals, "settings", side_effect=AssertionError("uninstall read settings")) as settings:
+            pals.main()
+        settings.assert_not_called()
+        stop.assert_called_once_with()
+        assert not data.exists() and target.read_bytes() == b"[]"
+
+
+UNINSTALL_GUIDANCE = [
+    "If you started pixel-agent-pals serve in a terminal, press Ctrl+C in that terminal to stop it.",
+    "If you added Pals to Claude Code's statusLine, remove the Pals command or restore your previous command.",
+]
+
+
+def test_uninstall_entries():
+    with uninstall_fixture() as (data, output, stop):
+        (data / "log.txt").mkdir()
+        (data / "log.txt/keep").write_bytes(b"keep")
+        (data / "!note\nnext").touch()
+        (data / "key").symlink_to(data.parent / "missing")
+        pals.uninstall()
+        stop.assert_called_once_with()
+        assert {p.name for p in data.iterdir()} == {"log.txt", "!note\nnext"}
+        assert (data / "log.txt/keep").read_bytes() == b"keep"
+        lines = output.getvalue().splitlines()
+        assert lines == ["Removed the installed pixel-agent-pals app.", f"Left in {str(data)!r}",
+                         r"  '!note\nnext'", "  'log.txt'", *UNINSTALL_GUIDANCE], lines
+
+
+def test_uninstall_errors():
+    with uninstall_fixture() as (data, output, _):
+        def denied(path, iterdir=Path.iterdir):
+            if path == data:
+                raise PermissionError("cannot list data")
+            return iterdir(path)
+
+        (data / "keep").touch()
+        with mock.patch.object(Path, "iterdir", denied):
+            pals.uninstall()
+        assert data.is_dir() and not (data / "app").exists()
+        lines = output.getvalue().splitlines()
+        assert lines == ["Removed the installed pixel-agent-pals app.", f"Could not remove {str(data)!r}.",
+                         "Could not list its contents.", *UNINSTALL_GUIDANCE], lines
+
+
 PACKAGED_WEB = Path(server.__file__).resolve().with_name("web")
 TEST_KEY = "test-studio-key"
 
