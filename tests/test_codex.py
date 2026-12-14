@@ -7,7 +7,7 @@ from unittest import mock
 
 import agents, codex
 from test_agents import call as claude_call
-from test_agents import make_repo, text, transcript, use_root, within
+from test_agents import make_repo, slowdown, text, transcript, use_root, within
 
 BASE = 1_790_000_000  # record times are fixed; a log's change time is set with os.utime
 ESC = 'tools.exec({cmd: "mkdir build", sandbox_permissions:"require_escalated", justification:"Allow mkdir in /srv/shared/secret/build?"})'
@@ -981,38 +981,35 @@ def test_codex_policy_only_context():
         )
 
 
-def test_codex_faster_than_claude():
+def write_codex_workload(home: Path, now: float) -> None:
+    for n in range(200):
+        body = []
+        for turn in range(2):
+            t = turn * 10
+            body += [ev("task_started", t), ctx()]
+            for k in range(5):
+                body += [ri("reasoning", t + k, encrypted_content="r" * 1500),
+                         call(t + k, f"c{k}", PLAIN), output(t + k, f"c{k}"),
+                         item("CommandExecution", t + k, aggregated_output="o" * 2000)]
+            if n % 2 or turn == 0:
+                body.append(ev("task_complete", t + 9))
+        write_log(home, f"s{n}", body, mtime=now - 60, meta={"base_instructions": "b" * 20_000})
+
+
+def test_codex_cold_reader_cpu():
     now = time.time()
     with tempfile.TemporaryDirectory() as tmp, codex_home(tmp) as home, within(30):
-        root = use_root(tmp)
-        for n in range(200):
-            body, claude = [], []
-            for turn in range(2):
-                t = turn * 10
-                body += [ev("task_started", t), ctx()]
-                claude.append({"type": "user", "message": {"role": "user", "content": "go"}})
-                for k in range(5):
-                    body += [ri("reasoning", t + k, encrypted_content="r" * 1500), call(t + k, f"c{k}", PLAIN), output(t + k, f"c{k}"), item("CommandExecution", t + k, aggregated_output="o" * 2000)]
-                    claude += [{"type": "assistant", "message": {"model": "claude-opus-5-5", "content": [{"type": "thinking", "thinking": "t" * 1500}]}},
-                               {"type": "assistant", "message": {"model": "claude-opus-5-5", "content": [{"type": "tool_use", "id": f"t{turn}{k}", "name": "Bash", "input": {"command": "ls"}}]}},
-                               {"type": "user", "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": f"t{turn}{k}", "content": "r" * 4000}]}}]
-                if n % 2 or turn == 0:
-                    body.append(ev("task_complete", t + 9))
-            write_log(home, f"s{n}", body, meta={"base_instructions": "b" * 20_000})
-            transcript(root, "-x-app", f"c{n}", claude)
-        logs = sorted((root / "projects" / "-x-app").glob("*.jsonl"))
-        assert len(codex.sessions(now)) == 200 and len(logs) == 200
-        best = {"codex": float("inf"), "claude": float("inf")}
+        write_codex_workload(home, now)
+        assert len(codex.sessions(now)) == 200
+        limit = 0.120 * max(1, slowdown())
+        best = float("inf")
         for _ in range(3):
-            codex._cache.clear()  # a cold read, as the Claude loop below is
+            codex._cache.clear()
             with mock.patch.object(codex, "_parse", wraps=codex._parse) as parsed:
                 start = time.process_time()
-                codex.sessions(now)
+                found = codex.sessions(now)
+                elapsed = time.process_time() - start
+            assert len(found) == 200
             assert parsed.call_count == 200, "every log was parsed, so the timing is cold"
-            best["codex"] = min(best["codex"], time.process_time() - start)
-            agents._digests.clear(), agents._followed.clear(), agents._names.clear()
-            start = time.process_time()
-            for log in logs:
-                agents.digest(log)
-            best["claude"] = min(best["claude"], time.process_time() - start)
-        assert best["codex"] < best["claude"], f"codex {best['codex']:.3f} s, claude {best['claude']:.3f} s"
+            best = min(best, elapsed)
+        assert best < limit, f"Codex cold reader used {best:.6f} CPU s, budget {limit:.6f} CPU s"
