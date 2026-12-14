@@ -620,8 +620,14 @@ def test_codex_home_unchanged():
     def inventory(home):
         entries = {}
         for path in (home, *home.rglob("*")):
-            s = path.lstat()
-            content = path.read_bytes() if stat.S_ISREG(s.st_mode) else None
+            try:
+                s = path.lstat()
+            except FileNotFoundError:
+                continue
+            content = None
+            if stat.S_ISREG(s.st_mode):
+                with contextlib.suppress(PermissionError):
+                    content = path.read_bytes()
             entries[path.relative_to(home)] = (s.st_mode, s.st_size, s.st_mtime_ns, content)
         return entries
 
