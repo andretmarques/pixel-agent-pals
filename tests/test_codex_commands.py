@@ -107,6 +107,25 @@ def test_codex_trouble():
         cases[f"ignored-set-{i}"] = ([command(value)], False)
         cases[f"ignored-clear-{i}"] = ([wrapped, command(value, 0)], True)
 
+    passed = command(["pytest", "-c", "settings.ini"], 0)
+    python_modes = (
+        ("grouped-inline", ["-B", "-c", "build=1/0"], ["-B", "-c", "build=1"], False),
+        ("inline-args", ["-c", "raise SystemExit(1)", "pytest"], ["-c", "pass", "pytest"], False),
+        ("stdin", ["-", "build"], ["-", "build"], False),
+        ("script-args", ["tool.py", "pytest"], ["tool.py", "pytest"], False),
+        ("module-args", ["-m", "tool", "build"], ["-m", "tool", "build"], False),
+        ("check-module", ["-m", "pytest", "install"], ["-m", "pytest", "install"], True),
+        ("check-script", ["tests/test_agents.py", "install"], ["tests/test_agents.py", "install"], True),
+    )
+    python_argv = []
+    for code, seed in ((1, passed), (0, wrapped)):
+        prior = code == 0
+        cases[f"python-prior-{code}"] = ([seed], prior)
+        for name, failing, succeeding, check in python_modes:
+            argv = ["python3", *(failing if code else succeeding)]
+            python_argv.append(argv)
+            cases[f"python-{name}-{code}"] = ([seed, command(argv, code)], code != 0 if check else prior)
+
     script = "  cat 'a b.txt' && pytest -q\n"
     wrappers = [[prefix + name, option, script, "ls"] for prefix in ("", "./", "../tools/", "/bin/")
                 for name in ("sh", "bash", "dash", "zsh") for option in ("-c", "-lc")]
@@ -127,16 +146,19 @@ def test_codex_trouble():
             write_log(home, sid, running(*records), now)
         with inert_reader():
             sessions, full, studio = by_id(codex.sessions(now)), codex.read(now), codex.read(now, studio=True)
+            details = {sid: (codex.detail(sid, full), codex.detail(sid, studio)) for sid in cases}
         mismatches = []
         for sid, (_, expected) in cases.items():
             state = expected_states.get(sid, "Working")
-            for mode, row in (("sessions", sessions[sid]), ("full", full[sid][0]), ("studio", studio[sid][0])):
+            panel, studio_panel = details[sid]
+            for mode, row in (("sessions", sessions[sid]), ("full", full[sid][0]), ("studio", studio[sid][0]),
+                              ("full detail", panel), ("studio detail", studio_panel)):
                 if row["trouble"] is not expected or row["state"] != state:
                     mismatches.append((sid, mode, (state, expected), (row["state"], row["trouble"])))
         assert not mismatches, mismatches
         assert all(codex._command({"command": argv}) == script for argv in wrappers)
         assert all(codex._command({"command": argv}) == "" for argv in rejected)
-        for argv in direct_mentions:
+        for argv in direct_mentions + python_argv:
             assert codex._command({"command": argv}) == argv, argv
 
 

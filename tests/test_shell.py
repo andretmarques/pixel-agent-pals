@@ -61,8 +61,36 @@ def test_direct_checks():
                 ["runner", "-c", "npm test"], ["runner", "-lc", "pytest"],
                 ["env", "bash", "-nc", "pytest"], ["runner", "x" * 199_987, "pytest"],
                 ["runner", *[""] * 200_000, "pytest"]]
+    runs.extend([
+        ["env", "/opt/python3.12", "-IBumpytest"],
+        ["python3", "-W", "ignore", "-Xdev", "-m", "pytest"],
+        ["python3", "-BWignore", "-X", "dev", "test.py"],
+        ["python3", "-W", "-m", "test.py"],
+        ["python3", "--check-hash-based-pycs", "always", "--", "tests/test_agents.py"],
+        ["python3", "-m", "pytest", "-c", "settings.ini"],
+        ["python3", "-m", "pytest", "install"],
+        ["python3", "tests/test_agents.py", "install"],
+        ["python3", "-" + "B" * 199_981, "-m", "pytest"],
+    ])
+    mentions.extend([
+        ["python3", "-B", "-c", "build=1/0"], ["python3", "-B", "-c", "build=1"],
+        ["python3", "-c", "raise SystemExit(1)", "pytest"], ["python3", "-c", "pass", "pytest"],
+        ["python3", "-", "build"], ["python3", "tool.py", "pytest"], ["python3", "-m", "tool", "build"],
+        ["python3", "-Bucbuild=1", "pytest"],
+        ["python3", "-W", "pytest", "tool.py"], ["python3", "-Xbuild", "tool.py"],
+        ["python3", "-m", "tool", "pytest"], ["python3", "--", "-", "pytest"],
+        ["python3", "-m", "pytest..x"], ["python3", "-m", "pytest -q"],
+        ["python3", "--check-hash-based-pycs", "pytest", "test.py"],
+        ["python3", "-BZ", "pytest"], ["python3", "--unknown", "pytest"], ["python3", "-V", "pytest"],
+        ["python3", ""], ["python3", "", "pytest"], ["python3", "test data.py", "pytest"],
+        ["python3", "-m", "", "pytest"], ["python3", "-W", "", "pytest"],
+        ["python3", "-X", " ", "pytest"], ["python3", "--", "", "pytest"],
+        ["python3", "-" + "B" * 199_982, "-m", "pytest"],
+        *[["python3", option] for option in ("-B", "-m", "-W", "-X", "--check-hash-based-pycs", "--")],
+    ])
     assert all(agents._runs_check(c) for c in ("bash -nc 'pytest'", "bash -o pipefail -c 'npm test'",
                                                'bash -eo pipefail -c "npm test | tail"'))
     for expected, commands in ((True, runs), (False, mentions)):
         for words in commands:
-            assert shell._checks_words(words, direct=True) is expected, (expected, words[0], len(words))
+            summary = [word[:55] for word in words[:6]]
+            assert shell._checks_words(words, direct=True) is expected, (expected, summary, len(words))

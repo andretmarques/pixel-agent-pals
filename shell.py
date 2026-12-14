@@ -73,8 +73,11 @@ def _checks_words(words, *, direct=False):
         return False
 
     program = words[0].rsplit("/", 1)[-1] if direct else words[0]
-    if words[1:2] == ["-m"] and re.fullmatch(r"(?:.*/)?python[\d.]*", program):  # python3 -m pytest
-        words = words[2:]
+    if re.fullmatch(r"(?:.*/)?python[\d.]*", program):
+        if direct:
+            return _python_check(itertools.islice(words, 1, None))
+        if words[1:2] == ["-m"]:  # python3 -m pytest in shell text
+            words = words[2:]
     name = words[0].rsplit("/", 1)[-1] if words else ""
     if name in LOOKERS or name not in BUILDERS and INSTALLS.intersection(words[1:2]):
         return False
@@ -85,3 +88,34 @@ def _checks_words(words, *, direct=False):
         return any(not OPAQUE_WORD.search(word) and CHECKS.search(word)
                    for word in itertools.chain((name,), operands))
     return bool(CHECKS.search(" ".join(words)))
+
+
+def _python_check(args):
+    """Classify the Python execution operand from bounded argv."""
+    for word in args:
+        if word == "-":
+            return False
+        if word == "--":
+            word = next(args, "")
+            break
+        if not word.startswith("-"):
+            break
+        if word == "--check-hash-based-pycs":
+            if next(args, "") not in ("always", "default", "never"):
+                return False
+            continue
+        for index in range(1, len(word)):
+            flag = word[index]
+            if flag in "bBdEiIOPqRsSuvx":
+                continue
+            if flag not in "WXm":  # Includes -c, which runs inline code.
+                return False
+            value = word[index + 1:] or next(args, "")
+            if flag == "m":
+                return all(part.isidentifier() for part in value.split(".")) and bool(CHECKS.search(value))
+            if not value.strip():
+                return False
+            break
+    else:
+        return False
+    return bool(word and word != "-" and not OPAQUE_WORD.search(word) and CHECKS.search(word))
