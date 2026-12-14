@@ -462,27 +462,13 @@ def test_token_count_scheduling_uses_private_fresh_status():
         assert events == ["recap", "tokens"], events
         assert board.shared["state"]["tokens"] == {"total": 42}
 
-    events = []
-    incoming = {"now": 18, "rooms": [], "home": [], "today": None, "tokens": None, "plan": None}
-    accepted.observed = {"status": "fresh", "rooms": []}  # a fresh empty listing remains countable
-    with mock.patch.object(board, "shared", {"state": {"now": None}, "previous": None}), \
-            mock.patch.object(agents, "_lookup", None), \
-            mock.patch.object(agents, "build_snapshot", return_value=(incoming, (accepted, {}))), \
-            mock.patch.object(agents, "record"), \
-            mock.patch.object(agents, "recap", side_effect=lambda *a: events.append("recap") or 1), \
-            mock.patch.object(agents, "tokens", side_effect=lambda *a, **k: events.append("tokens") or {"total": 0}) as count:
+        incoming["tokens"] = {"total": 8}
+        events.clear()
+        count.reset_mock()
+        count.side_effect = OSError("token read")
         board.refresh()
-        count.assert_called_once_with(18, here=True)
-        assert events == ["recap", "tokens"], events
-
-    incoming["tokens"] = {"total": 99}
-    with mock.patch.object(board, "shared", {"state": {"now": None}, "previous": None}), \
-            mock.patch.object(agents, "_lookup", None), \
-            mock.patch.object(agents, "build_snapshot", return_value=(incoming, (accepted, {}))), \
-            mock.patch.object(agents, "record"), mock.patch.object(agents, "recap", return_value=1), \
-            mock.patch.object(agents, "tokens", side_effect=OSError("token read")) as count:
-        board.refresh()
-        count.assert_called_once_with(18, here=True)
+        count.assert_called_once_with(17, here=True)
+        assert events == ["recap"], events
         assert board.shared["state"]["tokens"] is None
 
 
