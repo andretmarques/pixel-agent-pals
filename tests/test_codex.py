@@ -279,6 +279,7 @@ def test_codex_shape_and_family():
         found = codex.sessions(now)
         assert len(found) == 3
         for c, _ in found:
+            assert c["action"] == "codex"
             assert set(c) == set(d), set(c) ^ set(d)
             for k in d:
                 assert type(c[k]) is type(d[k]) or (c[k] is None and d[k] is None), (k, c[k], d[k])
@@ -389,17 +390,17 @@ def test_codex_thread_link():
             rows = codex.read(now, studio=studio)
             for sid in (u, v4):
                 row = rows[sid][0]
-                assert row["link"] is None and "action" not in row
+                assert row["link"] is None and row["action"] == "codex"
                 panel = codex.detail(sid, rows)
                 assert panel["link"] == "codex://threads/" + sid, panel["link"]
                 assert panel["action"] == "codex"
-                assert row["link"] is None and "action" not in row
+                assert row["link"] is None and row["action"] == "codex"
             assert {h["id"] for h in rows[u][0]["subagents"]} == {child, duplicate}
             assert all("link" not in h and "action" not in h for h in rows[u][0]["subagents"])
             assert set(rows) == {u, v4, *invalid}
             for sid in invalid:
                 panel = codex.detail(sid, rows)
-                assert panel["id"] == sid and panel["link"] is None and "action" not in panel
+                assert panel["id"] == sid and panel["link"] is None and panel["action"] == "codex"
             for sid in (index, child, duplicate, malformed_spawn, broken, missing, nonstring, absent):
                 assert codex.detail(sid, rows) is None, sid
             assert codex.detail(v4, {v4: rows[u]}) is None

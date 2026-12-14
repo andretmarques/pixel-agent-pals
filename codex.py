@@ -445,7 +445,7 @@ def _root_agent(facts, size, mtime, now, names):
              "effort": ctx.get("effort"), "state": state,
              "activity": "" if state == "Idle" else ask[1] if state == "Needs you" else facts.doing or "Thinking",
              "done": state == "Idle" and ended and life[0] == "task_complete", "context": None, "trouble": False, "pulls": [],
-             "progress": None, "since": float(next(s for s in stamps if s is not None)), "link": None, "subagents": [], "lead": None, "team": None}
+             "progress": None, "since": float(next(s for s in stamps if s is not None)), "link": None, "action": "codex", "subagents": [], "lead": None, "team": None}
 
 
 def _collect(now, mode):
@@ -543,9 +543,5 @@ def detail(session_id, rows):
     if row is not None:
         agent, _, _, steps, message = row
         if session_id == agent["id"]:
-            link = _thread_link(session_id)
-            panel = {**agent, "steps": steps, "message": message, "link": link}
-            if link is not None:
-                panel["action"] = "codex"
-            return panel
+            return {**agent, "steps": steps, "message": message, "link": _thread_link(session_id)}
     return None

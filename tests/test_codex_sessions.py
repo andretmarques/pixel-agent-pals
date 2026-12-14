@@ -265,7 +265,7 @@ def test_published_thread_link():
         board.refresh()
         (_, desk), = agents.people(board.shared["state"])
         assert desk["id"] == sid and desk["state"] == "Working"
-        assert "codex://" not in json.dumps(board.shared["state"]) and "action" not in desk
+        assert "codex://" not in json.dumps(board.shared["state"]) and desk["action"] == "codex"
         expected = {**desk, "steps": [], "message": None, "link": href, "action": "codex"}
         with mock.patch.object(codex, "read", wraps=codex.read) as read:
             for _ in range(2):
@@ -279,7 +279,7 @@ def test_published_thread_link():
         board.refresh()
         good = board.shared["state"]
         (gone_home,) = good["home"]
-        assert gone_home["id"] == sid and "action" not in gone_home and "codex://" not in json.dumps(good)
+        assert gone_home["id"] == sid and gone_home["action"] == "codex" and "codex://" not in json.dumps(good)
         panel = agents.detail(sid)
         assert panel == {**{k: v for k, v in gone_home.items() if k != "project"},
                          "steps": [], "message": "Finished.", "link": href, "action": "codex"}
@@ -291,7 +291,7 @@ def test_published_thread_link():
         listing.return_value = [{"sessionId": sid, "cwd": "/x/app", "name": "Alpha", "status": "busy"}]
         board.refresh()
         claude = agents.detail(sid)
-        assert claude["message"] == "Claude wins." and claude["link"] is None and "action" not in claude
+        assert claude["message"] == "Claude wins." and claude["link"] is None and claude["action"] == "claude"
         assert "codex://" not in json.dumps(board.shared["state"])
         listing.return_value = []
         board.refresh()

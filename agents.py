@@ -479,7 +479,7 @@ def describe(agent, now, sessions, log, seen, published_helpers=None):
             "progress": list(points) if points else None,
             "since": since,
             "link": f"https://claude.ai/code/{bridge}" if isinstance(bridge, str) and bridge.startswith("session_") else None,
-            "subagents": helpers, "lead": coordinator(log), "team": None}
+            "action": "claude", "subagents": helpers, "lead": coordinator(log), "team": None}
     _wait_for(row, *_background(agent, now, seen))
     return row
 

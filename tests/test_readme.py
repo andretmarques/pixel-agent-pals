@@ -17,7 +17,7 @@ WORDS = {w: i for i, w in enumerate("zero one two three four five six seven eigh
 COVERED = {
     "claudePending": ("claude code’s projects folder",),
     "now": "the clock every time on the page is counted from",
-    "id": "tells agents apart; never shown",
+    "id": "tells agents apart and identifies the published root in a Codex link",
     "rooms": ("each project is a room",), "project": ("each project is a room",), "agents": ("each agent",),
     "name": ("shows the agent's name", "name you gave"), "family": ("the hat tells you the model",), "model": ("name, model, effort, status",),
     "effort": ("name, model, effort, status",), "state": ("name, model, effort, status",), "activity": ("speech bubble",), "progress": ("task list",),
@@ -406,7 +406,7 @@ def test_codex_cast():
             detail = demo.detail(a["id"])
             assert (detail["name"], detail["family"], detail["model"]) == (a["name"], a["family"], a["model"])
             for view in (a, detail):
-                assert view["link"] is None and view["team"] is None
+                assert view["link"] is None and view["team"] is None and view["action"] == "codex"
             assert (detail["steps"], detail["context"], detail["pulls"]) == ([], None, [])
             if a["id"] == "demo-6":
                 assert detail["subagents"] == a["subagents"]

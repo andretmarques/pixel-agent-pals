@@ -164,10 +164,11 @@ def test_snapshot_shape_and_fields():
         assert set(s) == {"now", "rooms", "home", "today", "tokens", "plan"}
         alpha, beta = s["rooms"][0]["agents"]
         assert s["rooms"][0]["project"] == "app"
-        assert set(alpha) == {"id", "name", "family", "model", "effort", "state", "activity", "done", "context", "trouble", "pulls", "progress", "since", "link", "subagents", "lead", "team"}
+        assert set(alpha) == {"id", "name", "family", "model", "effort", "state", "activity", "done", "context", "trouble", "pulls", "progress", "since", "link", "action", "subagents", "lead", "team"}
         assert (alpha["lead"], alpha["team"]) == (None, None)
         assert (alpha["state"], alpha["activity"], alpha["model"], alpha["family"]) == ("Working", "Editing board.py", "Opus 5.5", "opus")
         assert (alpha["progress"], alpha["since"], alpha["link"]) == (None, 1000.0, "https://claude.ai/code/session_abc")
+        assert alpha["action"] == beta["action"] == "claude"
         assert (beta["state"], beta["activity"], beta["link"], beta["model"]) == ("Idle", "", None, "Unknown model")
 
 

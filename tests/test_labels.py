@@ -40,7 +40,9 @@ import { readFileSync, statSync } from 'fs';
 import { inflateSync } from 'zlib';
 Array.prototype.at ??= function (i) { assert.strictEqual(i, -1); return this[this.length - 1]; };
 const noop = () => {};
+const imageData = (w, h) => ({ data: new Uint8ClampedArray(w * h * 4) });
 const context = {
+  createImageData: imageData, getImageData: (x, y, w, h) => imageData(w, h), putImageData: noop,
   save: noop, restore: noop, translate: noop, beginPath: noop,
   rect: noop, clip: noop, fillRect: noop, drawImage: noop,
 };
@@ -199,6 +201,175 @@ const askClasses = ask.className.split(' ');
 assert.ok(askClasses.includes('bubble') && askClasses.includes('ask'), '1194x834 visit boss question classes');
 assert.strictEqual(ask.dataset.for, boss.id, '1194x834 visit boss question target');
 assert.strictEqual(ask.children[0], '?', '1194x834 visit boss question text');
+
+const threadId = '019abcd0-1234-7123-89ab-0123456789ab';
+const native = 'codex://threads/' + threadId;
+const localDesk = { ...oak, id: threadId, name: 'Recipe import', action: 'codex', link: null, subagents: [] };
+const bridge = 'https://claude.ai/code/session_01Test';
+const claudeDesk = { ...ivy, id: threadId, action: 'claude', link: bridge, subagents: [] };
+for (const [a, label, target, rel] of [
+  [{ ...localDesk, link: native }, 'Open in Codex', undefined, 'noreferrer noopener'],
+  [claudeDesk, 'Open in Claude', '_blank', 'noopener'],
+  [{ ...claudeDesk, team: [], link: 'https://claude.ai/code/project/chan_Demo' }, 'Open in Claude', '_blank', 'noopener'],
+  [{ ...claudeDesk, team: [], link: 'https://claude.ai/code/session_01Bare' }, 'Open in Claude', '_blank', 'noopener'],
+  [{ ...claudeDesk, link: 'https://claude.ai/code' }, 'Open in Claude', '_blank', 'noopener'],
+]) {
+  const [link, note] = panelAction(a);
+  assert.strictEqual(link.tag, 'a');
+  assert.strictEqual(link.href, a.link);
+  assert.strictEqual(link.target, target);
+  assert.strictEqual(link.rel, rel);
+  assert.deepStrictEqual(link.children, [label]);
+  assert.strictEqual(note?.children[0], a.action === 'codex'
+    ? 'Opens in ChatGPT desktop on this device. If nothing opens, find this thread in Codex on the original computer.'
+    : undefined);
+}
+
+const remoteOff = { ...claudeDesk, link: null };
+assert.deepStrictEqual(panelAction(remoteOff).map((part) => part.children[0]), [
+  'Remote Control is off for this session, so it can only be opened on your computer.',
+]);
+for (const [a, note] of [
+  [localDesk], [{ ...remoteOff, team: [] }], [remoteOff, 'This agent has closed.'],
+  [{ ...localDesk, link: native, action: undefined }], [{ ...localDesk, link: native, action: 'unknown' }],
+  [{ ...claudeDesk, link: native }], [{ ...localDesk, link: bridge }],
+  [{ ...claudeDesk, link: 'https://claude.ai.example/code/session_01Test' }],
+  [{ ...claudeDesk, link: 'https://claude.ai/code/../session_01Test' }],
+  ...['abc', threadId.toUpperCase(), threadId.replace('-7123-', '-0123-'),
+      threadId.replace('-89ab-', '-09ab-'), threadId + '?x', threadId + '#x',
+      threadId + '/x', threadId + String.fromCharCode(10)].map((id) =>
+    [{ ...localDesk, id, link: 'codex://threads/' + id }]),
+  ...['CODEX://threads/' + threadId, native + '/', native + String.fromCharCode(10),
+      'codex://threads/019abcd0-1234-7123-89ab-0123456789ac'].map((link) => [{ ...localDesk, link }]),
+]) {
+  assert.deepStrictEqual(panelAction(a, note), [], JSON.stringify(a));
+}
+
+panel.showModal = () => { panel.open = true; };
+panel.contains = () => false;
+const requests = [];
+globalThis.fetch = () => new Promise((resolve, reject) => requests.push({ resolve, reject }));
+const desk = (...agents) => { data.rooms = [{ project: 'Kitchen', agents }]; };
+const parts = () => panel.children[0].children;
+const href = (expected) => assert.deepStrictEqual(
+  parts().filter((part) => part.tag === 'a').map((part) => part.href), expected ? [expected] : [],
+);
+const body = (json) => requests.shift().resolve({ ok: true, json });
+const send = (detail) => body(async () => detail);
+const localDetail = { ...localDesk, link: native, message: 'Previous reply' };
+async function openLocal() {
+  desk(localDesk);
+  const showing = showPanel(threadId);
+  send(localDetail);
+  await showing;
+  href(native);
+  assert.deepStrictEqual(parts()[1].children[1].children[0].children, ['Recipe import']);
+}
+await openLocal();
+
+function delayedDetail() {
+  let finish;
+  const pending = new Promise((resolve) => { finish = resolve; });
+  const rendering = showPanel(threadId);
+  body(() => pending);
+  return async (detail) => { finish(detail); await rendering; };
+}
+let complete = delayedDetail();
+await Promise.resolve();
+desk(claudeDesk);
+let showing = showPanel(threadId);
+href(bridge);
+await complete(localDetail);
+href(bridge);
+send({ ...localDetail, link: native }); // same ID, wrong kind even on the latest request
+await showing;
+href(bridge);
+complete = delayedDetail();
+await Promise.resolve();
+desk(localDesk);
+showing = showPanel(threadId);
+href();
+await complete(claudeDesk);
+href();
+send({ ...localDetail, id: 'wrong', link: 'codex://threads/wrong' });
+await showing;
+href();
+assert.strictEqual(shown.id, threadId);
+
+for (const failure of [404, 500, 'network']) {
+  await openLocal();
+  complete = delayedDetail();
+  await Promise.resolve();
+  showing = showPanel(threadId);
+  const request = requests.shift();
+  if (failure === 'network') request.reject(new Error('offline'));
+  else request.resolve({ status: failure, ok: false });
+  await showing;
+  href();
+  assert.ok(!JSON.stringify(parts()).includes('Remote Control'));
+  await complete(localDetail);
+  href();
+}
+
+await openLocal();
+complete = delayedDetail();
+await Promise.resolve();
+missed.set(threadId, 1);
+await showPanel(threadId);
+href();
+await complete(localDetail);
+href();
+missed.delete(threadId);
+
+await openLocal();
+complete = delayedDetail();
+await Promise.resolve();
+showing = showPanel(threadId);
+body(async () => ({ ...localDetail, message: 'Newer reply' }));
+await showing;
+await complete(localDetail);
+assert.ok(JSON.stringify(parts()).includes('Newer reply'));
+
+complete = delayedDetail();
+await Promise.resolve();
+showing = showPanel(threadId);
+await complete(localDetail);
+href(native);
+send(localDetail);
+await showing;
+href(native);
+
+for (const [child, family] of [[localDesk, 'opus'], [claudeDesk, 'codex-luna']]) {
+  const parent = { ...oak, id: 'parent', name: 'Parent', family, subagents: [
+    { id: threadId, family: family === 'opus' ? 'codex-luna' : 'opus' },
+  ] };
+  desk({ ...child, family: parent.subagents[0].family });
+  showing = showPanel(threadId);
+  send(child.action === 'codex' ? { ...localDetail, family: 'codex-luna' } : { ...child, family: 'opus' });
+  await showing;
+  href(child.action === 'codex' ? native : bridge);
+  complete = delayedDetail();
+  await Promise.resolve();
+  desk(parent);
+  await showPanel(threadId);
+  href();
+  assert.ok(JSON.stringify(parts()).includes('This agent is helping Parent.'));
+  await complete(child.action === 'codex' ? localDetail : claudeDesk);
+  href();
+}
+
+desk({ ...claudeDesk, team: [], link: 'https://claude.ai/code/project/chan_Demo' });
+await showPanel(threadId);
+href('https://claude.ai/code/project/chan_Demo');
+desk();
+await showPanel(threadId);
+href('https://claude.ai/code/project/chan_Demo');
+desk(localDesk);
+showing = showPanel(threadId);
+href();
+send(localDetail);
+await showing;
+href(native);
 
 function paeth(left, above, upperLeft) {
   const prediction = left + above - upperLeft;
