@@ -298,15 +298,12 @@ def test_show_with_invalid_codex_home():
 
 
 def test_main_recovers_busy_port():
-    icon = (PACKAGED_WEB / "icon.png").read_bytes()
-    different_icon = icon[:-1] + bytes([icon[-1] ^ 1])
-
     class OtherService(BaseHTTPRequestHandler):
         def do_GET(self):
             self.send_response(200)
-            self.send_header("Content-Length", str(len(different_icon)))
+            self.send_header("Content-Length", str(len(OTHER_ICON)))
             self.end_headers()
-            self.wfile.write(different_icon)
+            self.wfile.write(OTHER_ICON)
 
         def log_message(self, *_):
             pass
@@ -361,7 +358,7 @@ def test_main_shows_running_studio():
 
 
 @contextlib.contextmanager
-def icon_peer(respond):
+def icon_peer(respond, port=0):
     requests = []
 
     class Peer(socketserver.StreamRequestHandler):
@@ -379,14 +376,74 @@ def icon_peer(respond):
                 respond(self.connection)
 
     with mock.patch.object(server, "WEB", PACKAGED_WEB), \
-            running(socketserver.TCPServer(("127.0.0.1", 0), Peer)) as port:
-        yield port, requests
+            running(socketserver.TCPServer(("127.0.0.1", port), Peer)) as bound:
+        yield bound, requests
 
 
 ICON = (PACKAGED_WEB / "icon.png").read_bytes()
+OTHER_ICON = ICON[:-1] + bytes([ICON[-1] ^ 1])
 ICON_STATUS = b"HTTP/1.0 200 OK\r\n"
 ICON_LENGTH = f"Content-Length: {len(ICON)}\r\n".encode()
 ICON_HEADERS = ICON_STATUS + ICON_LENGTH + b"\r\n"
+ICON_GET = b"GET /icon.png HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n"
+
+
+def test_start_readiness():
+    import qr
+
+    for ready in (False, True):
+        with tempfile.TemporaryDirectory() as tmp, bare_command(True, tmp) as (settings, output, stop, install), \
+                socket.socket() as reserve, contextlib.ExitStack() as stack:
+            reserve.bind(("127.0.0.1", 0))
+            port = reserve.getsockname()[1]
+            reserve.close()
+            pals.SERVICE.unlink()
+            settings.write_text(json.dumps({"wifi": True, "port": port}))
+            stack.enter_context(mock.patch.object(pals, "service_file", return_value=b"prepared"))
+            stack.enter_context(mock.patch.dict(os.environ, {"DISPLAY": ":0", "SSH_CONNECTION": ""}))
+            stack.enter_context(mock.patch.object(output, "isatty", return_value=True))
+            show = stack.enter_context(mock.patch.object(pals, "show", wraps=pals.show))
+            terminal = stack.enter_context(mock.patch.object(qr, "terminal", return_value="fixture QR"))
+            stderr = stack.enter_context(contextlib.redirect_stderr(io.StringIO()))
+
+            def activate(delay):
+                assert delay == 0.2
+                show.assert_not_called()
+                stack.enter_context(running(server.make_server("127.0.0.1", pals.settings()["port"])))
+
+            def install_on_chosen(_payload):
+                nonlocal requests
+                if ready:
+                    pals.time.sleep.side_effect = activate
+                else:
+                    chosen = pals.settings()["port"]
+                    _, requests = stack.enter_context(icon_peer(lambda peer: peer.sendall(ICON_HEADERS + OTHER_ICON), chosen))
+                    assert pals.answers(chosen)
+                return subprocess.CompletedProcess([], 0, stderr="")
+
+            requests = []
+            install.side_effect = install_on_chosen
+            if ready:
+                pals.main()
+                pals.time.sleep.assert_called_once_with(0.2)
+                show.assert_called_once_with(pals.settings())
+                assert_studio_link(output, True, pals.settings()["port"])
+                stop.assert_called_once_with()
+            else:
+                try:
+                    pals.main()
+                except SystemExit as error:
+                    assert error.code == "The studio didn't start. \nTo see why, run: pixel-agent-pals serve"
+                else:
+                    raise AssertionError("startup accepted a nonstudio responder")
+                assert requests == [ICON_GET] * 50
+                assert all(TEST_KEY.encode() not in request for request in requests)
+                assert not output.getvalue() and not stderr.getvalue()
+                show.assert_not_called()
+                terminal.assert_not_called()
+                pals.webbrowser.open.assert_not_called()
+                assert stop.call_args_list == [mock.call(), mock.call()]
+            install.assert_called_once_with(b"prepared")
 
 
 def test_studio_answers_shared_icon():
@@ -488,7 +545,7 @@ def test_studio_answers_sends_only_a_keyless_loopback_get():
 
         with mock.patch.dict(os.environ, proxies), icon_peer(respond) as (port, requests):
             assert pals.studio_answers(port)
-        assert requests == [b"GET /icon.png HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n"], requests
+        assert requests == [ICON_GET], requests
         assert closed == [True], closed
 
 
@@ -920,7 +977,7 @@ def test_startup_bind():
                 chosen = pals.settings()
                 assert chosen["wifi"] is wifi
                 assert (chosen["port"] != busy) is conflict, chosen
-                installed.enter_context(server.Server((address, chosen["port"]), None))
+                installed.enter_context(running(server.make_server(address, chosen["port"])))
 
             install.side_effect = bind_installed
             for override in (False, True):
@@ -1102,7 +1159,7 @@ def test_restart_port():
                 expected = fallback if mode in ("busy", "denied") else preferred
                 installed_port = None
                 denied = PermissionError(errno.EACCES, "fixture recheck denied")
-                real_bind, answers = socket.socket.bind, pals.answers
+                real_bind, studio_answers = socket.socket.bind, pals.studio_answers
 
                 def recheck(peer, address):
                     bind_host, port = address
@@ -1110,8 +1167,9 @@ def test_restart_port():
                         raise denied
                     return real_bind(peer, (bind_host, 0 if port in (fallback, explicit) else port))
 
-                def answers_on_fixture(port):
-                    return answers(installed_port if installed_port is not None and port == expected else port)
+                def studio_on_fixture(port):
+                    assert port == expected and installed_port is not None
+                    return studio_answers(installed_port)
 
                 def stop_existing():
                     if mode != "busy":
@@ -1126,13 +1184,25 @@ def test_restart_port():
 
                 stop.side_effect, install.side_effect = stop_existing, install_on_chosen
                 stderr = io.StringIO()
+                before = settings.read_bytes()
+                original_check = pals.check_port
+                phases = []
+
+                def check_choice(port, wifi):
+                    phases.append(stop.called)
+                    assert not key.called and not install.called and settings.read_bytes() == before
+                    original_check(port, wifi)
+
                 with contextlib.redirect_stderr(stderr), mock.patch.object(socket.socket, "bind", recheck), \
-                        mock.patch.object(pals, "answers", answers_on_fixture), \
-                        mock.patch.object(pals, "check_port", wraps=pals.check_port) as check, \
+                        mock.patch.object(pals, "studio_answers", studio_on_fixture), \
+                        mock.patch.object(server, "key", wraps=server.key) as key, \
+                        mock.patch.object(pals, "check_port", side_effect=check_choice) as check, \
                         mock.patch.object(pals, "service_file", return_value=b"prepared"):
                     pals.start(port=preferred if mode == "explicit" else None)
-                order = [preferred] if mode == "explicit" else [saved, fallback, saved]
+                order = {"explicit": [explicit, explicit], "reclaim": [saved, fallback, saved],
+                         "busy": [saved, fallback, saved, fallback], "denied": [saved, fallback, saved, fallback]}[mode]
                 assert check.call_args_list == [mock.call(port, wifi) for port in order], check.call_args_list
+                assert phases == ([False, True] if mode == "explicit" else [False, False] + [True] * (len(order) - 2))
                 stop.assert_called_once_with()
                 install.assert_called_once_with(b"prepared")
                 assert pals.settings() == {"wifi": wifi, "port": expected}
@@ -1140,7 +1210,75 @@ def test_restart_port():
                 if mode == "reclaim":
                     assert installed_port == saved
                 assert state_status(installed_port) == 200
-                assert ("fixture recheck denied" in stderr.getvalue()) is (mode == "denied"), stderr.getvalue()
+                assert stderr.getvalue() == (f"Could not reuse port {saved}: {denied}\n" if mode == "denied" else "")
+
+
+def test_final_port_failure():
+    host = "127.0.0.1"
+    preferred, fallback = 6000, 6001
+    denied = PermissionError(errno.EACCES, "fixture final denial")
+    reclaim_denied = PermissionError(errno.EACCES, "fixture reclaim denial")
+    bind = socket.socket.bind
+    for mode in ("collision", "denied", "after reclaim"):
+        with tempfile.TemporaryDirectory() as tmp, bare_command(False, tmp) as (settings, output, stop, install), \
+                socket.socket() as saved, socket.socket() as taken, contextlib.ExitStack() as stack:
+            saved.bind((host, 0))
+            settings.write_text(json.dumps({"wifi": False, "port": preferred}))
+            before = settings.read_bytes(), server.KEY_FILE.read_bytes()
+            candidate = preferred if mode == "denied" else fallback
+            physical_fallback = 0
+            failures, attempts = [], []
+
+            def recheck(peer, address):
+                nonlocal physical_fallback
+                address_host, port = address
+                attempts.append(port)
+                try:
+                    if port == preferred and mode != "denied":
+                        if stop.called and mode == "after reclaim":
+                            raise reclaim_denied
+                        return bind(peer, (address_host, saved.getsockname()[1]))
+                    if stop.called and mode != "collision":
+                        raise denied
+                    bind(peer, (address_host, physical_fallback))
+                    physical_fallback = peer.getsockname()[1]
+                except OSError as error:
+                    failures.append(error)
+                    raise
+
+            def stop_existing():
+                pals.SERVICE.unlink(missing_ok=True)
+                if mode == "collision" and stop.call_count == 1:
+                    bind(taken, (host, physical_fallback))
+
+            stop.side_effect = stop_existing
+            stack.enter_context(mock.patch.object(pals, "service_file", return_value=b"prepared"))
+            stack.enter_context(mock.patch.object(socket.socket, "bind", recheck))
+            stack.enter_context(mock.patch.object(pals, "answers", return_value=False))
+            stderr = stack.enter_context(contextlib.redirect_stderr(io.StringIO()))
+            key = stack.enter_context(mock.patch.object(server, "key"))
+            show = stack.enter_context(mock.patch.object(pals, "show"))
+            write = stack.enter_context(mock.patch.object(Path, "write_text"))
+            try:
+                pals.start()
+            except SystemExit as error:
+                assert len(failures) == (1 if mode == "denied" else 3), "missing final bind failure"
+                final = failures[-1]
+                if mode == "collision":
+                    assert final.errno == errno.EADDRINUSE
+                else:
+                    assert final is denied
+                assert error.code == (f"Cannot start the studio on port {candidate}: {final}. "
+                                      "Rerun the same command with a different --port number.")
+            else:
+                raise AssertionError("startup succeeded after the final bind failed")
+            assert attempts == ([preferred, preferred] if mode == "denied" else [preferred, fallback, preferred, fallback])
+            assert stderr.getvalue() == (f"Could not reuse port {preferred}: {reclaim_denied}\n" if mode == "after reclaim" else "")
+            assert (settings.read_bytes(), server.KEY_FILE.read_bytes()) == before
+            assert not output.getvalue()
+            stop.assert_called_once_with()
+            for effect in (key, write, install, show):
+                effect.assert_not_called()
 
 
 def test_demo_collision():
@@ -1152,7 +1290,10 @@ def test_demo_collision():
             except OSError as error:
                 assert error.errno == errno.EADDRINUSE, error
 
-        for race in ("bound", "listening", "timeout", "mismatch"):
+        races = ["bound", "listening", "timeout", "mismatch", "refused"]
+        if sys.platform == "darwin" and access == "--wifi":
+            races.append("route")
+        for race in races:
             with tempfile.TemporaryDirectory() as tmp, socket.socket() as reserve:
                 reserve.bind((host, 0))
                 port = reserve.getsockname()[1]
@@ -1161,32 +1302,64 @@ def test_demo_collision():
                 settings.write_text(json.dumps({"wifi": access == "--local", "port": port}))
                 saved = settings.read_bytes()
                 child = run_demo_child(tmp, f"""
-import qr, socketserver
+import errno, qr, socketserver
+race, host, port = {race!r}, {host!r}, {port}
 original = pals.free_port
+make_server, accept = server.make_server, socket.socket.accept
 with socket.socket() as other, ExitStack() as stack:
     def collide(*args):
         chosen = original(*args)
-        assert chosen == {port}
-        if {race!r} in ("bound", "listening"):
-            other.bind(({host!r}, chosen))
-            if {race!r} == "listening":
+        assert chosen == port
+        if race == "route":
+            other.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            other.bind(("127.0.0.1", chosen))
+            other.listen()
+        elif race in ("bound", "listening"):
+            other.bind((host, chosen))
+            if race == "listening":
                 other.listen()
         return chosen
 
-    accept = socket.socket.accept
+    listeners, accepts = [], []
+    def bind_demo(address, chosen):
+        httpd = make_server(address, chosen)
+        listeners.append(httpd.socket)
+        assert httpd.socket.getsockname() == (host, port)
+        return httpd
+
     def fail_accept(listener):
-        if {race!r} == "timeout":
+        accepts.append(listener)
+        if race == "route":
+            return accept(listener)
+        if race == "timeout":
             raise socket.timeout("fixture timeout")
         peer, address = accept(listener)
         return peer, (address[0], address[1] ^ 1)
 
-    if {race!r} in ("timeout", "mismatch"):
+    if race in ("timeout", "mismatch", "route"):
         stack.enter_context(mock.patch.object(socket.socket, "accept", fail_accept))
+    if race == "refused":
+        stack.enter_context(mock.patch.object(socket.socket, "connect",
+                           side_effect=ConnectionRefusedError(errno.ECONNREFUSED, "fixture refusal")))
+    stack.enter_context(mock.patch.object(server, "make_server", bind_demo))
+    key = stack.enter_context(mock.patch.object(server, "key", return_value="fixture"))
     stack.enter_context(mock.patch.object(pals, "free_port", collide))
     for obj, name in ((server, "poll"), (socketserver.BaseServer, "serve_forever"), (pals, "show"),
                       (qr, "terminal"), (pals.webbrowser, "open")):
         stack.enter_context(mock.patch.object(obj, name, side_effect=AssertionError(name + " called")))
-    pals.main()
+    try:
+        pals.main()
+    except SystemExit:
+        key.assert_called_once_with()
+        assert not server.KEY_FILE.exists()
+        if race == "route":
+            assert accepts == listeners and len(listeners) == 1
+            other.settimeout(1)
+            peer, _ = accept(other)
+            with peer:
+                peer.settimeout(1)
+                assert peer.recv(1) == b""
+        raise
 """, access, "--port", str(port))
                 assert (child.returncode, child.stdout) == (1, ""), child
                 reason = (f"is already in use ({os.strerror(errno.EADDRINUSE)})" if race in ("bound", "listening")
@@ -1198,7 +1371,8 @@ with socket.socket() as other, ExitStack() as stack:
 
 
 def test_demo_other_error():
-    for stage, cause in (("key", "PermissionError"), ("endpoint", "PermissionError"), ("connect", "OSError")):
+    for stage, cause in (("key", "PermissionError"), ("endpoint", "PermissionError"),
+                         ("connect", "OSError"), ("accept", "OSError")):
         with tempfile.TemporaryDirectory() as tmp, socket.socket() as reserve:
             reserve.bind(("127.0.0.1", 0))
             port = reserve.getsockname()[1]
@@ -1211,41 +1385,52 @@ with ExitStack() as stack:
     elif {stage!r} == "endpoint":
         stack.enter_context(mock.patch.object(server, "make_server", side_effect=PermissionError(errno.EACCES, "fixture endpoint")))
     else:
-        stack.enter_context(mock.patch.object(socket.socket, "connect", side_effect=OSError(errno.EIO, "fixture connect")))
+        stack.enter_context(mock.patch.object(socket.socket, {stage!r}, side_effect=OSError(errno.EIO, "fixture " + {stage!r})))
     pals.main()
 """, "--local", "--port", str(port))
             assert (child.returncode, child.stdout) == (1, ""), child
-            assert cause in child.stderr and f"fixture {stage}" in child.stderr, child.stderr
+            expected_errno = errno.EACCES if cause == "PermissionError" else errno.EIO
+            assert child.stderr.splitlines()[-1] == f"{cause}: [Errno {expected_errno}] fixture {stage}", child.stderr
             assert "Rerun the same command" not in child.stderr
             assert not (Path(tmp) / "settings.json").exists()
 
 
-def check_demo_ready(wifi, busy):
+def check_demo_ready(wifi, busy, queued=False):
     import demo as demo_module
 
     host = "0.0.0.0" if wifi else "127.0.0.1"
-    events, peers = [], []
+    events, peers, accepted = [], [], []
+    early_address = probe_address = None
     original = server.make_server
     connect, accept = socket.socket.connect, socket.socket.accept
 
     def make_server(address, port):
-        nonlocal httpd
+        nonlocal httpd, early_address
         httpd = original(address, port)
+        if queued:
+            early = stack.enter_context(socket.socket())
+            early.settimeout(1)
+            connect(early, ("127.0.0.1", port))
+            early_address = early.getsockname()
         events.append("listening")
         return httpd
 
     def link(peer, address):
+        nonlocal probe_address
         connect(peer, address)
         if events == ["listening"]:
             assert address == ("127.0.0.1", httpd.server_port)
             peers.append(peer)
+            probe_address = peer.getsockname()
 
     def receive(listener):
         peer, address = accept(listener)
         if events == ["listening"]:
-            assert listener is httpd.socket and address == peers[0].getsockname()
+            assert listener is httpd.socket
             peers.append(peer)
-            events.append("matched")
+            accepted.append(address)
+            if address == probe_address:
+                events.append("matched")
         return peer, address
 
     def thread(*, target, daemon):
@@ -1255,6 +1440,7 @@ def check_demo_ready(wifi, busy):
 
     def show(chosen, demo=False):
         assert demo and chosen["wifi"] is wifi
+        assert threading.current_thread() is threading.main_thread()
         assert (chosen["port"] != preferred) is busy
         assert httpd.socket.getsockname() == (host, chosen["port"])
         try:
@@ -1287,7 +1473,10 @@ def check_demo_ready(wifi, busy):
             pass
         stop.assert_called_once_with()
         assert events == ["listening", "matched", "poll", "serve_forever", "show"], events
-        assert len(peers) == 2 and all(peer.fileno() == -1 for peer in peers)
+        assert probe_address is not None
+        assert not queued or early_address != probe_address
+        assert accepted == ([early_address, probe_address] if queued else [probe_address])
+        assert len(peers) == (3 if queued else 2) and all(peer.fileno() == -1 for peer in peers)
         assert httpd.socket.fileno() == -1
         with server.Server((host, httpd.server_port), None):
             pass
@@ -1296,12 +1485,75 @@ def check_demo_ready(wifi, busy):
 def test_demo_ready():
     for wifi in (False, True):
         for busy in (False, True):
-            with tempfile.TemporaryDirectory() as tmp:
-                child = run_demo_child(tmp, f"""
+            for queued in (False, True):
+                with tempfile.TemporaryDirectory() as tmp:
+                    child = run_demo_child(tmp, f"""
 sys.path.insert(0, "tests")
 from test_pals import check_demo_ready
-check_demo_ready({wifi}, {busy})
+check_demo_ready({wifi}, {busy}, {queued})
 """)
-                assert (child.returncode, child.stderr) == (0, ""), child
-                assert child.stdout == "This is the demo. Press Ctrl+C to close it.\n", child.stdout
-                assert not (Path(tmp) / "settings.json").exists()
+                    assert (child.returncode, child.stderr) == (0, ""), child
+                    assert child.stdout == "This is the demo. Press Ctrl+C to close it.\n", child.stdout
+                    assert not (Path(tmp) / "settings.json").exists()
+
+
+def test_demo_deadline():
+    for late_match in (False, True):
+        with tempfile.TemporaryDirectory() as tmp, socket.socket() as reserve:
+            reserve.bind(("127.0.0.1", 0))
+            port = reserve.getsockname()[1]
+            reserve.close()
+            child = run_demo_child(tmp, f"""
+now = 10
+timeouts, peers = [], []
+make_server, connect, accept = server.make_server, socket.socket.connect, socket.socket.accept
+with ExitStack() as stack:
+    def bind_demo(host, port):
+        global listener
+        httpd = make_server(host, port)
+        listener = httpd.socket
+        for _ in range(2 if {late_match} else 3):
+            early = stack.enter_context(socket.socket())
+            early.settimeout(1)
+            connect(early, (host, port))
+        return httpd
+
+    def slow_connect(client, address):
+        global now
+        assert client.gettimeout() == 1
+        peers.append(client)
+        connect(client, address)
+        now += 0.25
+
+    def slow_accept(sock):
+        global now
+        assert sock is listener
+        timeout = sock.gettimeout()
+        assert len(timeouts) < 3, "accepted again after the deadline"
+        timeouts.append(timeout)
+        peer, address = accept(sock)
+        peers.append(peer)
+        now += 0.25
+        assert (address == peers[0].getsockname()) is ({late_match} and len(timeouts) == 3)
+        return peer, address
+
+    for obj, name, value in ((pals, "time", mock.Mock(monotonic=lambda: now)),
+                             (server, "key", lambda: "fixture"), (server, "make_server", bind_demo),
+                             (socket.socket, "connect", slow_connect), (socket.socket, "accept", slow_accept),
+                             (pals, "show", mock.Mock(side_effect=AssertionError("show called"))),
+                             (server, "poll", mock.Mock(side_effect=AssertionError("poll called")))):
+        stack.enter_context(mock.patch.object(obj, name, value))
+    try:
+        pals.main()
+    except SystemExit:
+        assert timeouts == [0.75, 0.5, 0.25], "the accepts did not share the connect deadline"
+        assert all(peer.fileno() == -1 for peer in peers)
+        assert listener.fileno() == -1 and listener.gettimeout() is None
+        raise
+""", "--local", "--port", str(port))
+            assert (child.returncode, child.stdout) == (1, ""), child
+            assert child.stderr == (f"Port {port} did not reach the demo locally. "
+                                    "Rerun the same command with a different --port number.\n"), child.stderr
+            assert not (Path(tmp) / "settings.json").exists()
+            with server.Server(("127.0.0.1", port), None):
+                pass

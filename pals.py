@@ -58,7 +58,7 @@ def _icon_headers(headers: bytes, icon_size: int) -> bool:
 
 
 def studio_answers(port: int) -> bool:
-    """Checks the public icon before showing a saved link."""
+    """Checks the public icon before showing the studio link."""
     import server
 
     try:
@@ -186,28 +186,36 @@ def start(wifi=None, port=None):
     chosen.update({k: v for k, v in (("wifi", wifi), ("port", port)) if v is not None})
     payload = service_file()
     preferred = chosen["port"]
-    chosen["port"] = free_port(preferred, chosen["wifi"])
+    candidate = free_port(preferred, chosen["wifi"])
     restart = SERVICE.exists() and preferred == saved_port
     stop()
+    reclaimed = False
     if restart:
         for _ in range(50):
             if not answers(preferred):
                 break
             time.sleep(0.1)
-        if chosen["port"] != preferred:
+        if candidate != preferred:
             try:
                 check_port(preferred, chosen["wifi"])
             except OSError as error:
                 if error.errno != errno.EADDRINUSE:
                     print(f"Could not reuse port {preferred}: {error}", file=sys.stderr)
             else:
-                chosen["port"] = preferred
+                reclaimed = True
+    if not reclaimed:
+        try:
+            check_port(candidate, chosen["wifi"])
+        except OSError as error:
+            sys.exit(f"Cannot start the studio on port {candidate}: {error}. "
+                     "Rerun the same command with a different --port number.")
+    chosen["port"] = preferred if reclaimed else candidate
     import server
     server.key()
     SETTINGS.write_text(json.dumps(chosen))
     done = install_service(payload)
     for _ in range(50):
-        if answers(chosen["port"]):
+        if studio_answers(chosen["port"]):
             return show(chosen)
         time.sleep(0.2)
     stop()
@@ -361,19 +369,30 @@ def main():
         with httpd:
             timeout = httpd.socket.gettimeout()
             try:
-                httpd.socket.settimeout(1)
+                deadline = time.monotonic() + 1
                 with socket.socket() as client:
-                    client.settimeout(1)
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        raise socket.timeout
+                    client.settimeout(remaining)
                     client.connect((bind_host(False), port))
-                    peer, address = httpd.socket.accept()
-                    with peer:
-                        matched = address == client.getsockname()
-            except socket.timeout:
-                matched = False
+                    local = client.getsockname()
+                    while True:
+                        remaining = deadline - time.monotonic()
+                        if remaining <= 0:
+                            raise socket.timeout
+                        httpd.socket.settimeout(remaining)
+                        peer, address = httpd.socket.accept()
+                        with peer:
+                            if address != local:
+                                continue
+                        if time.monotonic() >= deadline:
+                            raise socket.timeout
+                        break
+            except (socket.timeout, TimeoutError, ConnectionRefusedError):
+                sys.exit(f"Port {port} did not reach the demo locally. {retry}")
             finally:
                 httpd.socket.settimeout(timeout)
-            if not matched:
-                sys.exit(f"Port {port} did not reach the demo locally. {retry}")
 
             server.source = demo
             threading.Thread(target=server.poll, daemon=True).start()
