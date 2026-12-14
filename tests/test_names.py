@@ -5,6 +5,7 @@ from unittest import mock
 
 import agents, leads, places
 from test_agents import NOON, call, compact, make_repo, row, snap, text, use_root, transcript, user, within
+from test_codex import asked as codex_asked, codex_home, ctx as codex_ctx, ev as codex_event, write_log as write_codex_log
 
 
 def first_name(tmp, records, source="derived", sid="n1"):
@@ -41,6 +42,44 @@ def test_a_made_up_name_becomes_the_first_request():
         for bomb in ("<note>" + "x" * 1_000_000, "<command-name>" + "x" * 1_000_000, "<a>x</a>" * 200_000, "<a>" * 300_000):
             with within(0.5):
                 assert agents._asked(bomb) == "", bomb[:20]
+
+
+def test_opening_apostrophe_capitalization():
+    cases = [
+        ("Hello there, what's broken in the build?", "What's broken…"),
+        ("Hello there, what’s broken in the build?", "What’s broken…"),
+        ("Hello there, iPhone is broken", "iPhone is broken"),
+        ("Hello there, /fix the build", "/fix the build"),
+        ("Hello there, 'broken build", "'broken build"),
+        ("Hello there, broken' build", "broken' build"),
+        ("Hello there, broken-build issue", "broken-build issue"),
+    ]
+    for i, (said, want) in enumerate(cases):
+        with tempfile.TemporaryDirectory() as tmp:
+            got = first_name(tmp, [user(said)], sid=f"opening{i}")
+            assert got == want, (said, got)
+
+    # A saved AI title follows the same derived-name rule as a first request.
+    with tempfile.TemporaryDirectory() as tmp:
+        assert first_name(tmp, [user("Other request."),
+                                {"type": "ai-title", "aiTitle": "Hello there, what's broken in the build?"}],
+                          sid="opening-title") == "What's broken…"
+
+    # Codex applies the condenser to its first request and its saved thread name.
+    with tempfile.TemporaryDirectory() as tmp, codex_home(tmp) as home:
+        for i, (said, _) in enumerate(cases[:2]):
+            write_codex_log(home, f"opening{i}", [codex_event("task_started", 0), codex_ctx(), codex_asked(said)])
+        names = {"saved0": "Hello there, what's broken in the build?",
+                 "saved1": "Hello there, what’s broken in the build?"}
+        for sid in names:
+            write_codex_log(home, sid, [codex_event("task_started", 0), codex_ctx(), codex_asked("Other request.")])
+        (home / "session_index.jsonl").write_text("".join(json.dumps({"id": sid, "thread_name": name}) + "\n"
+                                                                       for sid, name in names.items()))
+        found = {agent["id"]: agent["name"] for agent, _ in agents.codex.sessions()}
+        assert found["opening0"] == "What's broken…"
+        assert found["opening1"] == "What’s broken…"
+        assert found["saved0"] == "What's broken…"
+        assert found["saved1"] == "What’s broken…"
 
 
 HEADLINES = [
