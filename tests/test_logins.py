@@ -94,6 +94,74 @@ def test_a_cut_inside_a_link_or_login_with_a_wide_mark_shows_none_of_it():
         assert agents._title("x" * 10 + mark + "x" * 5000) is None, "a spaceless cut text holding a wide at-sign gets no name"
 
 
+def test_long_unspaced_address_controls():
+    def outputs(raw):
+        return agents._headline(raw), agents._title(raw), agents._title(raw, True)
+
+    empty = ("", None, None)
+    prose = "修复：检查".ljust(8000, "字")
+    for pos in (3999, 4000, 7999):
+        for mark in "@＠﹫":
+            got = outputs(prose[:pos] + mark + prose[pos + 1:])
+            assert got == empty, (pos, mark, got)
+    for mark in ("&#64;", "&#x40;", "&commat;", "&#xFF20;", "&#xFE6B;"):
+        raw = prose[:-1] + mark
+        got = outputs(raw)
+        assert got == empty, (mark, got)
+        for wrapped in ("<relay><note>" + raw + "</note></relay>", "<command-name>" + raw + "</command-name>"):
+            got = agents._headline(agents._asked(wrapped))
+            assert got == "", (mark, got)
+    for tail in ("：", ":", "﹕", " ", "9", "A", "\u200d", "/x/y", ".md/x", "?k=x", "#key",
+                 "[](https://host.example/r)", "<system-reminder>skip</system-reminder>"):
+        got = outputs(prose[:5000] + tail)
+        assert got == empty, (tail, got)
+
+    invented = [f"user{colon}" + "Fabricated" * 500 for colon in ":：﹕"]
+    invented += ["私密账号：" + "密" * 5000, "user：" + "字" * 5000]
+    for prefix in invented:
+        got = outputs(prefix + "@host.example")
+        assert got == empty, (prefix[:10], got)
+
+    key = "CUTTOKEN" * 625
+    port = "8" * 5000
+    tail = "。" + "字" * 5000
+    for form, crossing in (
+        ("https://example.com/p", "https://USRNM:" + key + "@example.com/p"),
+        ("file:///parent/leaf", "file:///parent/" + key),
+        ("www.example.com:443/p", f"www.example.com:{port}/p"),
+        ("example.com:443/p", f"example.com:{port}/p"),
+        ("a@host.example/p", "a@host.example/" + key),
+        ("USRNM:PW@example.com", "USRNM:PW@example.com:" + port),
+        ("USRNM：PW@localhost:80", "USRNM：PW@localhost:" + port),
+        ("USRNM﹕PW﹫10.0.0.1:80/r", "USRNM﹕PW﹫10.0.0.1:80/" + key),
+        ("USRNM:PW@[::1]:80/r", f"USRNM:PW@[::1]:{port}/r"),
+        ("[::1]/r", "[::1]/" + key),
+        ("USRNM:P/W?Q#R@wrong@host.example", "USRNM:P/W?Q#R@wrong@host.example:" + port),
+        ("/parent/USRNM:PW&#64;example.com", f"/parent/USRNM:{key}&#64;example.com"),
+        ("~/parent/USRNM:PW@example.com", f"~/parent/USRNM:{key}@example.com"),
+        ('"/parent/USRNM:PW@example.com"', f'"/parent/USRNM:{key}@example.com"'),
+        ("[](https://example.com/p)", f"[](https://example.com/{key})"),
+    ):
+        end = form[-1] if form.endswith(('"', ')')) else ""
+        address = form[:-1] if end else form
+        got = outputs(address + "/" + key[:3800] + end + tail)
+        assert got == empty, (form, "complete", got)
+        got = outputs(crossing)
+        assert got == empty, (form, "crossing", got)
+
+    for host in ("www.example.com", "example.com", "localhost", "10.0.0.1"):
+        site = host.removeprefix("www.")
+        complete = site + "。"
+        for separator in "/?#":
+            start = host + separator
+            headline, title, derived = outputs(start + key[:3800] + tail)
+            assert headline == complete, (start, headline)
+            assert title and title.startswith(complete) and len(title) <= 60, (start, title)
+            assert derived and derived.startswith(complete) and len(derived) <= 24, (start, derived)
+            got = outputs(start + key)
+            assert got == (site, site, site), (start, got)
+
+
 def test_open_brackets_cost_little_time():
     start = time.process_time()
     agents._shorten("[" * 64000)

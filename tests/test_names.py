@@ -109,6 +109,87 @@ def test_tight_symbol_prefix():
     assert got == [want] * 4, got
 
 
+def test_long_unspaced_colon_names():
+    prose = "修复：检查所有按钮和链接是否正常".ljust(5000, "字")
+    hindi = "जाँच：ठीककर".ljust(5000, "字")
+    want = "修复：检查所有按钮和链接是否正…"
+    for sid, raw, expected in (("chinese", prose, want), ("hindi", hindi, hindi[:15] + "…")):
+        got = derived_names(raw, f"i208-{sid}")
+        assert got == [expected] * 4, (sid, got)
+
+    custom = prose[:59] + "…"
+    assert agents._title(prose) == custom
+    with tempfile.TemporaryDirectory() as tmp:
+        stored = {"type": "custom-title", "customTitle": prose}
+        assert first_name(tmp, [user("Other"), stored], sid="i208-custom") == custom
+
+    tagged = "<ide_opened_file>notes.md</ide_opened_file>" + prose
+    got = derived_names(tagged, "i208-leading-tag")
+    assert got == [want, "Other", want, "Other"], got
+
+
+def test_long_unspaced_credential_names():
+    prose = "修复：检查所有按钮和链接是否正常".ljust(5000, "字")
+    pair = prose[:-len("@host.example")] + "@host.example"
+    assert len(prose) == len(pair) == 5000 and prose[:4001] == pair[:4001]
+    assert pair.index("@") == 4987
+    fallbacks = ["Later", "Other", "Later", "Other"]
+    got = derived_names(pair, "i208-pair")
+    assert got == fallbacks, got
+    got = (clean._head(pair), agents._headline(agents._asked(pair)), agents._title(pair), agents._title(pair, True))
+    assert got == ("", "", None, None), tuple(value[:60] if value else value for value in got)
+
+    for index, mark in enumerate(("＠", "﹫", "&#64;", "&#x40;", "&commat;", "&#xFF20;", "&#xFE6B;", "%40")):
+        suffix = mark + "host.example"
+        raw = prose[:-len(suffix)] + suffix
+        got = derived_names(raw, f"i208-marker-{index}")
+        assert got == fallbacks, (mark, got)
+        if mark.startswith("&"):
+            for opening, closing in (("<relay><note>", "</note></relay>"), ("<command-name>", "</command-name>")):
+                got = derived_names(opening + raw + closing, f"i208-wrap-{index}-{opening[1:6]}")
+                assert [got[0], got[2]] == ["Later", "Later"], (mark, opening, got)
+
+    for label, raw in (("unclosed", "<system-reminder>" + prose),
+                       ("trailing", prose + "<system-reminder>skip</system-reminder>")):
+        got = derived_names(raw, f"i208-{label}")
+        assert got == fallbacks, (label, got)
+
+
+def test_long_unspaced_colon_cut():
+    assert clean._head("") == ""
+    prose = "修复：检查"
+    for length in (3999, 4000, 4001, 7999, 8000):
+        raw = prose.ljust(length, "字")
+        want = raw[:4000]
+        for pad in ("", " \n\ufeff\u200b"):
+            got = clean._head(pad + raw)
+            assert got == want, (length, bool(pad), len(got))
+
+    for cut in (3999, 4000):
+        raw = prose.ljust(cut, "字") + " " + "字" * 5000
+        assert clean._head(raw) == raw[:cut + 1], cut
+    assert clean._head("字" * 3999 + "：检查" + "字" * 1000) == ""
+    head = prose.ljust(4000, "字")
+    assert clean._head(head + "\u0301字") == head
+    for start in ("：检查", "修复：\u0301字", "\u0301修复：检查", "修复:", "修复﹕", "修复：Check", "修复：检查："):
+        assert clean._head(start.ljust(5000, "字")) == "", start
+
+    big = "修复：" + "字" * 1_000_000
+    cases = ((big, ""), (big[:-13] + "@host.example", ""),
+             ("字" * len(big), "字" * 4000), ("user:" + "字" * 5000, ""))
+    # Count the complete candidate at the boundary, and stop if ineligible input reaches the classifier.
+    with mock.patch.object(clean, "_prose_char", wraps=clean._prose_char) as classify:
+        assert clean._head(prose.ljust(8000, "字")) == prose.ljust(4000, "字")
+        assert classify.call_count == 7999, classify.call_count
+    with mock.patch.object(clean, "_prose_char", side_effect=AssertionError("ineligible candidate reached classifier")) as classify:
+        for raw, want in cases:
+            with within(0.5):
+                assert clean._head(raw) == want
+        classify.assert_not_called()
+    for pad in ("", " \n\ufeff\u200b"):
+        assert clean._head(pad + prose.ljust(8001, "字")) == ""
+
+
 def test_name_cut_boundaries():
     long_word = "x" * 30
     error = "ERROR: fix the login page"
