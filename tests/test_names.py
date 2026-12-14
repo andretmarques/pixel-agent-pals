@@ -82,6 +82,83 @@ def test_opening_apostrophe_capitalization():
         assert found["saved1"] == "What’s broken…"
 
 
+def derived_names(raw, sid):
+    with tempfile.TemporaryDirectory() as request_root, tempfile.TemporaryDirectory() as title_root:
+        request = first_name(request_root, [user(raw), user("Later")], sid=sid + "-request")
+        title = first_name(title_root, [user("Other"), {"type": "ai-title", "aiTitle": raw}], sid=sid + "-title")
+
+    with tempfile.TemporaryDirectory() as tmp, codex_home(tmp) as home:
+        request_id, title_id = sid + "-request", sid + "-title"
+        start = [codex_event("task_started", 0), codex_ctx()]
+        write_codex_log(home, request_id, [*start, codex_asked(raw), codex_asked("Later", 2)])
+        write_codex_log(home, title_id, [*start, codex_asked("Other")])
+        (home / "session_index.jsonl").write_text(json.dumps({"id": title_id, "thread_name": raw}) + "\n")
+        found = {agent["id"]: agent["name"] for agent, _ in agents.codex.sessions()}
+    return [request, title, found[request_id], found[title_id]]
+
+
+def test_long_second_word():
+    got = derived_names("a Supercalifragilisticexpialidocious breaks", "long-second")
+    want = "a Supercalifragilistice…"
+    assert got == [want] * 4, got
+
+
+def test_tight_symbol_prefix():
+    got = derived_names("================ERROR: fix the login page", "tight-prefix")
+    want = "ERROR: fix the login…"
+    assert got == [want] * 4, got
+
+
+def test_name_cut_boundaries():
+    long_word = "x" * 30
+    error = "ERROR: fix the login page"
+    cases = [
+        ("go " + long_word, "go " + "x" * 20 + "…"),
+        ("y" * 12 + " " + long_word, "y" * 12 + " " + "x" * 10 + "…"),
+        ("y" * 13 + " " + long_word, "y" * 13 + "…"),
+        (long_word, "x" * 15 + "…"),
+        (long_word + " now", "x" * 15 + "…"),
+        ("x" * 18 + " done later", "x" * 18 + " done…"),
+        ("fix bug " + long_word, "fix bug…"),
+        ("Fix the " + long_word, "Fix…"),
+        ("a " + "x" * 22, "a " + "x" * 22),
+        ("a " + "x" * 23, "a " + "x" * 21 + "…"),
+        ("a " + "x" * 21 + " rest", "a " + "x" * 21 + "…"),
+        ("a " + "x" * 20 + "\u200d" + long_word, "a " + "x" * 20 + "…"),
+        ("a " + "★" * 30, "a…"),
+        ("a " + "★" * 21 + "end", "a…"),
+        ("★ " + long_word, ""),
+        ("a " + "=" * 30 + " end", "a…"),
+        ("★" * 15 + error, "ERROR: fix the login…"),
+        ("~^|%+" * 3 + error, "ERROR: fix the login…"),
+        ("=" * 16 + "\u200b" + error, "ERROR: fix the login…"),
+        ("=" * 14 + error, "=" * 14 + "E…"),
+        ("=" * 16 + "7" + error, "7ERROR: fix the login…"),
+        ("=" * 15 + "A b more words here", "=" * 15 + "A b more…"),
+        ("=" * 15 + "Go now", "=" * 15 + "Go now"),
+        ("=" * 15 + "hello, fix login", "hello, fix login"),
+        ("★" * 24 + " " + error, ""),
+        ("-" * 24 + "\u200b " + error, ""),
+        ("★" * 30, ""),
+        ("", ""),
+        ("=" * 4000 + error, ""),
+        ("Hello there!", "Hello there!"),
+        ("a https://user:KEY@supercalifragilistic.example/p", "a supercalifragilistic.…"),
+        ("=" * 16 + "https://user:KEY@host.example/p", "host.example"),
+    ]
+    for raw, want in cases:
+        got = agents._condense(agents._headline(agents._asked(raw)))
+        assert got == want, (raw, got, want)
+        stored = agents._title(raw, True)
+        assert stored == (want or None), (raw, stored, want)
+
+    greeting = "Hi there. Can you fix the login?"
+    assert agents._condense(agents._headline(agents._asked(greeting))) == "Hi there."
+    assert agents._title(greeting, True) == "Fix the login"
+    for raw in ("a Supercalifragilisticexpialidocious breaks", "================ERROR: fix the login page"):
+        assert agents._title(raw) == raw
+
+
 HEADLINES = [
     ("1. Fix the login page", "Fix the login page"),
     ("Dr. Silva's site needs a map. Then rest.", "Dr. Silva's site needs a map."),

@@ -155,18 +155,33 @@ SMALL = set("a an the and or but nor for to of in on at by with from into about 
 
 
 def _condense(said):
-    """A derived name as a few whole words: a polite or asking opening dropped, then at most SHORT characters, cut after a whole word
-    that says something, or at LONG characters when one word is left. Empty when nothing is left to read."""
+    """Drop a polite opening and keep a readable derived name of at most SHORT characters."""
     rest = FILLER.match(said)
     rest = said[rest.end():] if rest else said
     if rest != said and any(c.isalnum() for c in rest):
         rest = rest.rstrip("?？")
         first = rest.split(" ", 1)[0].rstrip(",!.:;")
         said = rest[0].upper() + rest[1:] if first.islower() and all(part.isalpha() for part in re.split("['’]", first)) else rest
+    cut = _cut_name(said)
+    if cut or len(said) <= SHORT:
+        return cut
+    first = said.split(" ", 1)[0]
+    start = next((i for i, c in enumerate(first) if c.isalnum()), -1)
+    return _cut_name(said[start:]) if start >= LONG - 1 else ""
+
+
+def _cut_name(said):
     if len(said) > SHORT:
         space = said.rfind(" ", 0, SHORT)
-        words = said[:space].split(" ") if space > 0 else [said]
-        while len(words) > 1 and words[-1].rstrip(",;:").lower() in SMALL:
-            words.pop()
-        said = (" ".join(words) if len(words) > 1 else words[0][:LONG - 1]).rstrip(",;:-–—\u200d") + "…"
+        head = said[:SHORT - 1]
+        if (0 < space and space * 2 <= SHORT and said.find(" ") == space
+                and any(c.isalnum() for c in head[:space])
+                and any(c.isalnum() for c in head[space + 1:])):
+            said = head
+        else:
+            words = said[:space].split(" ") if space > 0 else [said]
+            while len(words) > 1 and words[-1].rstrip(",;:").lower() in SMALL:
+                words.pop()
+            said = " ".join(words) if len(words) > 1 else words[0][:LONG - 1]
+        said = said.rstrip(",;:-–—\u200d") + "…"
     return said if any(c.isalnum() for c in said) else ""
