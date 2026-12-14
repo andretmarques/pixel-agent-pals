@@ -26,9 +26,10 @@ def _project_of(rec):
 
 
 def coordinator(path):
-    """The project coordinator shown by the name tag: the project's id when its system prompt names one, else the cloud session
-    that sent the note; else None. Claude Code marks that note as its own text, so a person typing one is never taken for a
-    coordinator. Every thread of a project shares one coordinator identity, however many sessions sent their notes."""
+    """The project coordinator shown by the name tag. Use the project's id when its system prompt names one. Otherwise, use the
+    cloud session that sent the note. If neither source identifies a coordinator, return None. Claude Code marks that note as its
+    own text, so a person typing one is never taken for a coordinator. Every thread of a project shares one coordinator identity,
+    however many sessions sent their notes."""
     try:
         size = path.stat().st_size
         kept = _leads.get(path)
@@ -89,8 +90,8 @@ def replaced(logs):
 def with_leads(rooms):
     """Adds each coordinator to the room with the most of its threads, breaking ties by room name, and groups it with the threads
     already there. Threads in other rooms stay there. The coordinator stands in the strip at the right end of the first row with
-    its project name tag; threads keep their desks. `rooms` maps a project to its agents, each with a `lead`. Changes `rooms` in
-    place."""
+    its project name tag. Threads keep their desks. `rooms` maps a project to its agents, each with a `lead`. The function changes
+    `rooms` in place."""
     teams = {}
     for where, people in sorted(rooms.items(), key=lambda r: r[0].lower()):
         for a in people:
