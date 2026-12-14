@@ -406,6 +406,11 @@ function advance(dt) {
 
 /* ---------- Labels over the drawing ---------- */
 
+function restoreStageFocus(target) {
+  const selector = `[data-open="${CSS.escape(target.dataset.open)}"]`, origin = target.matches('.call') ? '.call' : ':not(.call)';
+  (stage.querySelector(`${origin}${selector}`) ?? stage.querySelector(selector))?.focus({ preventScroll: true });
+}
+
 function plateFor(a) {
   if (!nodes.has(a.id)) { const b = el('button', 'plate'); b.type = 'button'; b.dataset.open = a.id; nodes.set(a.id, b); }
   const node = nodes.get(a.id);
@@ -416,8 +421,8 @@ function plateFor(a) {
 }
 
 function labels() {
-  const rooms = $('.rooms'), roomAsks = [], signs = new Map();
-  const { scale: s, low } = plan, focused = document.activeElement?.dataset?.open, here = new Set(everyone().map((a) => a.id));
+  const rooms = $('.rooms'), roomAsks = [], signs = new Map(), active = document.activeElement;
+  const { scale: s, low } = plan, focused = stage.contains(active) ? active : null, here = new Set(everyone().map((a) => a.id));
   for (const id of nodes.keys()) if (!here.has(id)) nodes.delete(id);
   rooms.replaceChildren(...plan.zones.map((z) => {
     const tight = plan.wall < FITS[0][1];   // a lowered wall: the name goes up to the lights and bubbles keep to one line
@@ -493,7 +498,7 @@ function labels() {
     phone ? lobby.w - 2 * BOARD_INSET : board - BOARD_INSET, lobby.h - 2 * BOARD_INSET);
   else if (phone) put(corner, lobby, 4, lobby.h - BOARD_INSET - 30, lobby.w - 8, 30);
   else put(corner, lobby, lobby.w - board, lobby.h - 42, board - 4, 36);
-  if (focused && document.activeElement?.dataset?.open !== focused) stage.querySelector(`[data-open="${CSS.escape(focused)}"]`)?.focus({ preventScroll: true });
+  if (focused?.dataset?.open && focused !== document.activeElement) restoreStageFocus(focused);
 }
 
 function boardBar(label, value, fill, high = false) {
@@ -897,14 +902,14 @@ const LISTS = {
 document.addEventListener('click', (e) => {
   const target = e.target.closest('[data-open]');
   if (!target) return;
-  if (!panel.open) opener = target.dataset.open;   // focus goes back here, even after the list led to an agent
+  if (!panel.open) opener = target;   // focus goes back here, even after the list led to an agent
   showPanel(target.dataset.open);
 });
 panel.addEventListener('click', (e) => { if (e.target === panel) panel.close(); });
 panel.addEventListener('close', () => {
   panelFloor = ++panelRequest;
   openId = null;
-  if (opener) stage.querySelector(`[data-open="${CSS.escape(opener)}"]`)?.focus({ preventScroll: true });
+  if (opener) restoreStageFocus(opener);
   opener = null;
 });
 

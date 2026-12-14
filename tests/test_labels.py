@@ -50,6 +50,7 @@ const createElement = (tag) => ({
   tag, className: '', children: [], dataset: {}, style: {},
   append(...children) { this.children.push(...children); },
   replaceChildren(...children) { this.children = children; },
+  contains(node) { return this.children.some((child) => child === node || child?.contains?.(node)); },
   addEventListener: noop,
   setAttribute: noop,
   classList: { toggle: noop },
@@ -70,6 +71,10 @@ const matchMedia = () => ({ matches: false });
 const Date = class extends globalThis.Date { getHours() { return 12; } };
 """
     assertions = """
+const containmentParent = createElement('div'), containmentChild = createElement('button');
+containmentParent.append(containmentChild);
+assert.strictEqual(containmentParent.contains(containmentChild), true, 'contains direct child');
+assert.strictEqual(containmentParent.contains(createElement('button')), false, 'contains excludes unrelated element');
 const ivy = { id: 'ivy', name: 'Ivy', state: 'Idle', model: 'Codex Astra 6.3', family: 'codex-astra', effort: 'max', seconds: 60 };
 const oak = { id: 'oak', name: 'Oak', state: 'Idle', model: 'Opus 5.5', family: 'opus', seconds: 60 };
 for (const [model, expected, suffix, agent = { id: model, model, state: 'Idle' }, full = model] of [
