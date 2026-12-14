@@ -414,14 +414,19 @@ def _parse(path, size):
     return RootFacts(sid, _slim(ctx or first), meta.get("cwd"), asked, life, doing, ask, steps, message, context, pulls, calls)
 
 
-_cache = {}  # not locked: one thread reads snapshots. path -> ((size, mtime, agents.CAP), _parse result); a log is read again only when its key changes
+# One snapshot thread caches facts or None by path and version. I/O failures are retried.
+_cache = {}
 
 
 def _read(path, size, mtime):
     key = (size, mtime, agents.CAP)
     hit = _cache.get(path)
     if hit is None or hit[0] != key:
-        hit = _cache[path] = key, _parse(path, size)
+        try:
+            facts = _parse(path, size)
+        except (ValueError, TypeError, AttributeError, KeyError):
+            facts = None
+        hit = _cache[path] = key, facts
     return hit[1]
 
 
@@ -465,11 +470,11 @@ def _collect(now, mode):
         _cache.pop(gone, None)
     names = _names(home) if logs else {}
     roots, children, seen = {}, {}, set()
-    for mtime, size, p in sorted(logs, key=lambda x: -x[0]):
+    for mtime, size, p in sorted(logs, key=lambda x: (-x[0], str(x[2]))):
         try:
             facts = _read(p, size, mtime)
-        except (OSError, ValueError, TypeError, AttributeError, KeyError):
-            continue  # one damaged log never empties the list
+        except OSError:
+            continue  # one unreadable log never empties the list
         if facts is None:
             continue
         sid = facts.sid
