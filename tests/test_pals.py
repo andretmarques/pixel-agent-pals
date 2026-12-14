@@ -877,3 +877,408 @@ def test_service_file():
         assert [line for line in unit.splitlines() if line.startswith("RestartSec=")] == ["RestartSec=5"], unit
     finally:
         pals.MAC = kept
+
+
+def run_demo_child(root, code, *options):
+    env = {**os.environ, "HOME": str(root), "PIXEL_AGENT_PALS_HOME": str(root),
+           "CLAUDE_CONFIG_DIR": str(Path(root) / "claude"), "CODEX_HOME": str(Path(root) / "codex")}
+    return subprocess.run([sys.executable, "-B", "-c", "import os, socket, sys, pals, server\n"
+                           "from unittest import mock\nfrom contextlib import ExitStack\n" + code,
+                           "demo", *options], cwd=Path(pals.__file__).parent, env=env,
+                          capture_output=True, text=True, timeout=10)
+
+
+def test_startup_bind():
+    cases = [("0.0.0.0", False, True, True), ("127.0.0.1", True, True, True)]
+    if sys.platform.startswith("linux"):
+        cases.extend([("127.0.0.2", True, False, False), ("127.0.0.2", True, True, True)])
+    for host, listening, wifi, conflict in cases:
+        with socket.socket() as other, tempfile.TemporaryDirectory() as tmp, \
+                bare_command(wifi, tmp) as (settings, _, stop, install):
+            try:
+                other.bind((host, 0))
+            except OSError as error:
+                if host == "127.0.0.2" and error.errno == errno.EADDRNOTAVAIL:
+                    print("Skipped Linux alternate loopback fixture: EADDRNOTAVAIL", file=sys.stderr)
+                    continue
+                raise
+            if listening:
+                other.listen()
+            busy = other.getsockname()[1]
+            address = "0.0.0.0" if wifi else "127.0.0.1"
+            if not listening:
+                assert not pals.answers(busy)
+            if host != "127.0.0.1":
+                try:
+                    with server.Server((address, busy), None):
+                        assert not conflict
+                except OSError as error:
+                    assert conflict and error.errno == errno.EADDRINUSE, error
+            pals.SERVICE.unlink()
+
+            def bind_installed(_payload):
+                chosen = pals.settings()
+                assert chosen["wifi"] is wifi
+                assert (chosen["port"] != busy) is conflict, chosen
+                installed.enter_context(server.Server((address, chosen["port"]), None))
+
+            install.side_effect = bind_installed
+            for override in (False, True):
+                saved = {"wifi": not wifi if override else wifi, "port": busy - 1 if override else busy}
+                settings.write_text(json.dumps(saved))
+                options = ("--wifi" if wifi else "--local", "--port", str(busy)) if override else ()
+                child = run_demo_child(tmp, """
+def selected(host, port):
+    print(host, port, flush=True)
+    os._exit(0)
+
+with mock.patch.object(server, "make_server", selected):
+    pals.main()
+""", *options)
+                assert (child.returncode, child.stderr) == (0, ""), child
+                demo_host, demo_port = child.stdout.split()
+                assert demo_host == address and (int(demo_port) != busy) is conflict, child
+                with contextlib.ExitStack() as installed, mock.patch.object(pals, "service_file", return_value=b"fixture"):
+                    pals.start(wifi if override else None, busy if override else None)
+                assert settings.exists()
+            assert stop.call_count == install.call_count == 2
+
+
+def test_port_order():
+    class Probe(server.Server):
+        def server_bind(self):
+            probes.append(self)
+            super().server_bind()
+
+        def server_activate(self):
+            options.append(self.socket.getsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR))
+            super().server_activate()
+
+    real_server = server.Server
+
+    for occupied in ({65534, 65535}, {65533, 65534, 65535}):
+        probes, options = [], []
+        bind = socket.socket.bind
+
+        def bind_or_collide(peer, address):
+            if address[1] in occupied:
+                raise OSError(errno.EADDRINUSE, "fixture collision")
+            return bind(peer, address)
+
+        with mock.patch.object(pals, "PORTS", range(65533, 65536)), \
+                mock.patch.object(server, "Server", Probe), mock.patch.object(socket.socket, "bind", bind_or_collide), \
+                mock.patch.object(server, "key") as key, mock.patch.object(pals, "answers", side_effect=AssertionError("connect probe")):
+            try:
+                selected = pals.free_port(65534, False)
+            except SystemExit as error:
+                assert len(occupied) == 3 and error.code == "No studio port is available. Free a port and try again."
+            else:
+                assert len(occupied) == 2 and selected == 65533
+                with real_server(("127.0.0.1", selected), None) as rebound:
+                    assert options == [rebound.socket.getsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR)]
+            assert [probe.server_address[1] for probe in probes] == [65534, 65535, 65533]
+            assert all(probe.socket.fileno() == -1 for probe in probes)
+            key.assert_not_called()
+
+    occupied = {65535}
+    with mock.patch.object(socket.socket, "bind", bind_or_collide):
+        assert pals.free_port(65535, False) == 1024
+
+
+def state_status(port):
+    peer = HTTPConnection("127.0.0.1", port, timeout=1)
+    try:
+        peer.request("GET", f"/{TEST_KEY}/state.json")
+        response = peer.getresponse()
+        response.read()
+        return response.status
+    finally:
+        peer.close()
+
+
+def test_selection_failure():
+    host = "127.0.0.1"
+    denied = PermissionError(errno.EACCES, "fixture denied")
+    for command in ("start", "demo"):
+        for retained in (False, True):
+            for failure in ("first", "late", "exhausted"):
+                for prefer_saved in ((False, True) if retained and failure != "first" else (False,)):
+                    with tempfile.TemporaryDirectory() as tmp, bare_command(False, tmp) as (settings, output, stop, install), \
+                            contextlib.ExitStack() as live, contextlib.ExitStack() as patches:
+                        studio = server.make_server(host, 0)
+                        saved = live.enter_context(running(studio))
+                        offset = 3 if failure == "late" else 1
+                        preferred = saved if prefer_saved else saved - offset
+                        ports = range(saved - offset, saved + (3 if prefer_saved and failure == "late" else 1))
+                        if failure == "exhausted":
+                            live.enter_context(server.Server((host, saved - 1), None))
+                        if failure == "late":
+                            if not prefer_saved:
+                                live.enter_context(server.Server((host, preferred), None))
+                            for port in (preferred + 1, preferred + 2):
+                                with server.Server((host, port), None):
+                                    pass
+                        if retained:
+                            pals.SERVICE.write_bytes(b"fixture service")
+                            settings.write_text(json.dumps({"wifi": False, "port": saved}))
+                            assert state_status(saved) == 200
+                        else:
+                            pals.SERVICE.unlink()
+                            server.KEY_FILE.unlink()
+                        files = [pals.SERVICE, settings, server.KEY_FILE]
+                        before = [path.read_bytes() if path.exists() else None for path in files]
+
+                        def stop_existing():
+                            live.close()
+                            pals.SERVICE.unlink(missing_ok=True)
+
+                        stop.side_effect = stop_existing
+                        actual = server.Server
+                        attempts, collisions = [], []
+
+                        def open_probe(address, handler):
+                            _, port = address
+                            attempts.append(port)
+                            if failure == "first" or (failure == "late" and port == preferred + 1):
+                                raise denied
+                            try:
+                                return actual(address, handler)
+                            except OSError as error:
+                                collisions.append(error.errno)
+                                raise
+
+                        for obj, name, value in ((pals, "PORTS", ports), (pals, "service_file", lambda: b"prepared"),
+                                                 (server, "Server", open_probe)):
+                            patches.enter_context(mock.patch.object(obj, name, value))
+                        patches.enter_context(mock.patch.object(sys, "argv", ["pals", command, "--local", "--port", str(preferred)]))
+                        key = patches.enter_context(mock.patch.object(server, "key", return_value=TEST_KEY))
+                        show = patches.enter_context(mock.patch.object(pals, "show"))
+                        write = patches.enter_context(mock.patch.object(Path, "write_text"))
+                        try:
+                            pals.main()
+                        except (SystemExit, PermissionError) as error:
+                            if failure == "exhausted":
+                                assert error.code == "No studio port is available. Free a port and try again."
+                            else:
+                                assert error is denied, error
+                        else:
+                            raise AssertionError("selection succeeded")
+                        stop.assert_not_called()
+                        install.assert_not_called()
+                        key.assert_not_called()
+                        show.assert_not_called()
+                        write.assert_not_called()
+                        assert not output.getvalue()
+                        assert [path.read_bytes() if path.exists() else None for path in files] == before
+                        if retained:
+                            assert studio.socket.fileno() != -1 and state_status(saved) == 200
+                        expected = {"first": [preferred], "late": [preferred, preferred + 1],
+                                    "exhausted": [preferred, saved if preferred != saved else saved - 1]}
+                        assert attempts == expected[failure], attempts
+                        assert collisions == [errno.EADDRINUSE] * {"first": 0, "late": 1, "exhausted": 2}[failure]
+
+
+def test_restart_port():
+    for wifi in (False, True):
+        for mode in ("reclaim", "explicit", "busy", "denied"):
+            host = "0.0.0.0" if wifi else "127.0.0.1"
+            with tempfile.TemporaryDirectory() as tmp, bare_command(wifi, tmp) as (settings, output, stop, install), \
+                    contextlib.ExitStack() as old, contextlib.ExitStack() as new:
+                saved = old.enter_context(running(server.make_server(host, 0)))
+                settings.write_text(json.dumps({"wifi": wifi, "port": saved}))
+                preferred = saved + 2 if mode == "explicit" else saved
+                denied = PermissionError(errno.EACCES, "fixture recheck denied")
+                real_bind = socket.socket.bind
+
+                def recheck(peer, address):
+                    if address[1] == saved and stop.called and mode == "denied":
+                        raise denied
+                    return real_bind(peer, address)
+
+                def stop_existing():
+                    old.close()
+                    if mode == "busy":
+                        new.enter_context(server.Server((host, saved), None))
+                    pals.SERVICE.unlink()
+
+                def install_on_chosen(_payload):
+                    port = pals.settings()["port"]
+                    expected = saved + 1 if mode in ("busy", "denied") else preferred
+                    assert port == expected, (wifi, mode, port, expected)
+                    new.enter_context(running(server.make_server(host, port)))
+
+                stop.side_effect, install.side_effect = stop_existing, install_on_chosen
+                stderr = io.StringIO()
+                with contextlib.redirect_stderr(stderr), mock.patch.object(socket.socket, "bind", recheck), \
+                        mock.patch.object(pals, "service_file", return_value=b"prepared"):
+                    pals.start(port=preferred if mode == "explicit" else None)
+                stop.assert_called_once_with()
+                install.assert_called_once_with(b"prepared")
+                port = pals.settings()["port"]
+                assert_studio_link(output, wifi, port)
+                assert state_status(port) == 200
+                assert ("fixture recheck denied" in stderr.getvalue()) is (mode == "denied"), stderr.getvalue()
+
+
+def test_demo_collision():
+    for host, access in (("127.0.0.1", "--local"), ("0.0.0.0", "--wifi")):
+        with server.Server((host, 0), None) as owner:
+            try:
+                with server.Server(owner.server_address, None):
+                    raise AssertionError("a second server bound the same address")
+            except OSError as error:
+                assert error.errno == errno.EADDRINUSE, error
+
+        for race in ("bound", "listening", "timeout", "mismatch"):
+            with tempfile.TemporaryDirectory() as tmp, socket.socket() as reserve:
+                reserve.bind((host, 0))
+                port = reserve.getsockname()[1]
+                reserve.close()
+                settings = Path(tmp) / "settings.json"
+                settings.write_text(json.dumps({"wifi": access == "--local", "port": port}))
+                saved = settings.read_bytes()
+                child = run_demo_child(tmp, f"""
+import qr, socketserver
+original = pals.free_port
+with socket.socket() as other, ExitStack() as stack:
+    def collide(*args):
+        chosen = original(*args)
+        assert chosen == {port}
+        if {race!r} in ("bound", "listening"):
+            other.bind(({host!r}, chosen))
+            if {race!r} == "listening":
+                other.listen()
+        return chosen
+
+    accept = socket.socket.accept
+    def fail_accept(listener):
+        if {race!r} == "timeout":
+            raise socket.timeout("fixture timeout")
+        peer, address = accept(listener)
+        return peer, (address[0], address[1] ^ 1)
+
+    if {race!r} in ("timeout", "mismatch"):
+        stack.enter_context(mock.patch.object(socket.socket, "accept", fail_accept))
+    stack.enter_context(mock.patch.object(pals, "free_port", collide))
+    for obj, name in ((server, "poll"), (socketserver.BaseServer, "serve_forever"), (pals, "show"),
+                      (qr, "terminal"), (pals.webbrowser, "open")):
+        stack.enter_context(mock.patch.object(obj, name, side_effect=AssertionError(name + " called")))
+    pals.main()
+""", access, "--port", str(port))
+                assert (child.returncode, child.stdout) == (1, ""), child
+                reason = (f"is already in use ({os.strerror(errno.EADDRINUSE)})" if race in ("bound", "listening")
+                          else "did not reach the demo locally")
+                assert child.stderr == f"Port {port} {reason}. Rerun the same command with a different --port number.\n", child.stderr
+                assert settings.read_bytes() == saved
+                with server.Server((host, port), None):
+                    pass
+
+
+def test_demo_other_error():
+    for stage, cause in (("key", "PermissionError"), ("endpoint", "PermissionError"), ("connect", "OSError")):
+        with tempfile.TemporaryDirectory() as tmp, socket.socket() as reserve:
+            reserve.bind(("127.0.0.1", 0))
+            port = reserve.getsockname()[1]
+            reserve.close()
+            child = run_demo_child(tmp, f"""
+import errno
+with ExitStack() as stack:
+    if {stage!r} == "key":
+        stack.enter_context(mock.patch.object(server, "key", side_effect=PermissionError(errno.EACCES, "fixture key")))
+    elif {stage!r} == "endpoint":
+        stack.enter_context(mock.patch.object(server, "make_server", side_effect=PermissionError(errno.EACCES, "fixture endpoint")))
+    else:
+        stack.enter_context(mock.patch.object(socket.socket, "connect", side_effect=OSError(errno.EIO, "fixture connect")))
+    pals.main()
+""", "--local", "--port", str(port))
+            assert (child.returncode, child.stdout) == (1, ""), child
+            assert cause in child.stderr and f"fixture {stage}" in child.stderr, child.stderr
+            assert "Rerun the same command" not in child.stderr
+            assert not (Path(tmp) / "settings.json").exists()
+
+
+def check_demo_ready(wifi, busy):
+    import demo as demo_module
+
+    host = "0.0.0.0" if wifi else "127.0.0.1"
+    events, peers = [], []
+    original = server.make_server
+    connect, accept = socket.socket.connect, socket.socket.accept
+
+    def make_server(address, port):
+        nonlocal httpd
+        httpd = original(address, port)
+        events.append("listening")
+        return httpd
+
+    def link(peer, address):
+        connect(peer, address)
+        if events == ["listening"]:
+            assert address == ("127.0.0.1", httpd.server_port)
+            peers.append(peer)
+
+    def receive(listener):
+        peer, address = accept(listener)
+        if events == ["listening"]:
+            assert listener is httpd.socket and address == peers[0].getsockname()
+            peers.append(peer)
+            events.append("matched")
+        return peer, address
+
+    def thread(*, target, daemon):
+        assert daemon and all(peer.fileno() == -1 for peer in peers)
+        events.append("poll" if target is server.poll else target.__name__)
+        return threading.Thread(target=target, daemon=daemon)
+
+    def show(chosen, demo=False):
+        assert demo and chosen["wifi"] is wifi
+        assert (chosen["port"] != preferred) is busy
+        assert httpd.socket.getsockname() == (host, chosen["port"])
+        try:
+            assert httpd.socket.getsockopt(socket.SOL_SOCKET, socket.SO_ACCEPTCONN)
+        except OSError as error:
+            assert sys.platform == "darwin" and error.errno == errno.ENOPROTOOPT, error
+            assert "matched" in events
+        assert httpd.socket.gettimeout() is None
+        assert server.source is demo_module
+        events.append("show")
+        assert state_status(chosen["port"]) == 200
+
+    httpd = None
+    with socket.socket() as reserve, contextlib.ExitStack() as stack:
+        reserve.bind((host, 0))
+        preferred = reserve.getsockname()[1]
+        if not busy:
+            reserve.close()
+        sys.argv.extend(("--wifi" if wifi else "--local", "--port", str(preferred)))
+        for obj, name, value in ((pals, "answers", mock.Mock(side_effect=AssertionError("answers called"))),
+                                 (server, "key", lambda: TEST_KEY), (server, "poll", lambda: None),
+                                 (server, "make_server", make_server), (pals, "show", show),
+                                 (socket.socket, "connect", link), (socket.socket, "accept", receive)):
+            stack.enter_context(mock.patch.object(obj, name, value))
+        stop = mock.Mock(side_effect=KeyboardInterrupt)
+        stack.enter_context(mock.patch.object(pals, "threading", mock.Mock(Thread=thread, Event=lambda: mock.Mock(wait=stop))))
+        try:
+            pals.main()
+        except KeyboardInterrupt:
+            pass
+        stop.assert_called_once_with()
+        assert events == ["listening", "matched", "poll", "serve_forever", "show"], events
+        assert len(peers) == 2 and all(peer.fileno() == -1 for peer in peers)
+        assert httpd.socket.fileno() == -1
+        with server.Server((host, httpd.server_port), None):
+            pass
+
+
+def test_demo_ready():
+    for wifi in (False, True):
+        for busy in (False, True):
+            with tempfile.TemporaryDirectory() as tmp:
+                child = run_demo_child(tmp, f"""
+sys.path.insert(0, "tests")
+from test_pals import check_demo_ready
+check_demo_ready({wifi}, {busy})
+""")
+                assert (child.returncode, child.stderr) == (0, ""), child
+                assert child.stdout == "This is the demo. Press Ctrl+C to close it.\n", child.stdout
+                assert not (Path(tmp) / "settings.json").exists()
