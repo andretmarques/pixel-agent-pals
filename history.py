@@ -22,17 +22,38 @@ def people(s):
     return [(r["project"], a) for r in s["rooms"] for a in r["agents"]] + [(a["project"], a) for a in s["home"]]
 
 
+def _key(a):
+    return ("codex:" if a["family"].startswith("codex") else "claude:") + a["id"]
+
+
 def record(history, before, after, now, folders=None):
     """Appends one line per main agent whose stretch of work ended since the previous snapshot."""
     def index(s):
         return {a["id"]: (a, where) for where, a in people(s)}
     folders = _labels if folders is None else folders
     new, lines = index(after), []
+    private = "observed" in after
+    prior = before or {}
+    interrupted = private and after["status"] in ("pending", "blocked")
+    prior_claude = {key for key in prior.get("observed", ()) if key.startswith("claude:")}
+    gap = interrupted and (bool(prior_claude) or prior.get("gap", False))
+    deferred = {key: at for key, at in prior.get("deferred", {}).items() if at >= now - KEEP_SECONDS}
+    if gap and prior_claude and prior["now"] >= now - KEEP_SECONDS:
+        deferred.update(dict.fromkeys(prior_claude | prior["attached"], prior["now"]))
+    if private:
+        attached = after["attached"] if gap or prior.get("gap") else after["attached"] & deferred.keys()
+        deferred.update(dict.fromkeys(attached, now))
+    returning = private and not interrupted and prior.get("gap")
+    floor = set()
     for sid, (a, where) in (index(before).items() if before else ()):
+        cur, there = new.get(sid, (None, None))
+        if private and cur and _key(cur) != _key(a):
+            floor.add(sid)
+            cur = None
         start = began(a)
         if a["state"] != "Working" or not start:
             continue
-        slept, (cur, there) = now - before["now"] > SLEEP_SECONDS, new.get(sid, (None, None))
+        slept = now - before["now"] > SLEEP_SECONDS or gap and _key(a) in prior_claude
         moved = cur and (cur["since"] or 0) > (a["since"] or 0)
         if not slept and cur and cur["state"] == "Working" and not moved and there == where:  # another room ends the stretch
             continue
@@ -42,10 +63,16 @@ def record(history, before, after, now, folders=None):
                           **({"folder": folders[where]} if where in folders else {})})  # so a restart finds the names again
         _counted[sid] = now if slept else end
     for sid, (a, _) in new.items():
-        if a["state"] != "Working" or not (a["since"] or sid in _counted):
+        if private:
+            key = _key(a)
+            if deferred.pop(key, None) is not None or returning and key.startswith("claude:"):
+                floor.add(sid)
+        if sid in floor or a["state"] != "Working" or not (a["since"] or sid in _counted):
             _counted[sid] = now
     for sid in [k for k, v in _counted.items() if k not in new and v < now - KEEP_SECONDS]:
         del _counted[sid]
+    if private:
+        after.update(gap=gap, deferred=deferred)
     if lines:
         try:
             stream = history.open("a+b")
@@ -66,12 +93,14 @@ def record(history, before, after, now, folders=None):
 def recap(history, now, rooms=()):
     """Seconds worked since midnight: the total, then by project and by agent, most first. Work still running counts."""
     midnight = time.mktime(time.localtime(now)[:3] + (0, 0, 0, 0, 0, -1))
-    rows = {}  # (project, id) -> [name, family, seconds, spans]; old lines without an id group per project
+    rows = {}  # (project, owner and id) -> [name, family, seconds, spans]; old lines without an id group per project
 
     def add(where, sid, name, kind, start, end):
+        owner = (kind.startswith("codex"), sid) if sid and name else None
+        name = name if owner else "Earlier work"
         secs = int(end - max(start, midnight))
         if secs > 0:
-            row = rows.setdefault((where, sid), [name, kind, 0, []])
+            row = rows.setdefault((where, owner), [name, kind, 0, []])
             row[:2] = name, kind  # the latest name wins
             row[2] += secs
             row[3].append([int(max(start, midnight)), int(end)])
@@ -85,7 +114,7 @@ def recap(history, now, rooms=()):
             start = e["at"] - e["seconds"]
             if not _number(start):
                 continue
-            add(where, sid if sid and name else None, name if sid and name else "Earlier work", kind, start, e["at"])
+            add(where, sid, name, kind, start, e["at"])
         except (ValueError, KeyError, TypeError, AttributeError):
             continue
     for room in rooms:

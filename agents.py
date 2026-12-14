@@ -437,14 +437,18 @@ def recent_leads(now):
     return found
 
 
-def _waiting(row, agent, now, seen):
+def _background(agent, now, seen):
+    running = [t for t in seen["tasks"] if now - t < WAIT_SECONDS] if agent.get("pid") else []
+    return len(running), min(running, default=None)
+
+
+def _wait_for(row, commands, earliest):
     if row["state"] not in ("Idle", "Waiting"):
         return
-    running = [t for t in seen["tasks"] if now - t < WAIT_SECONDS] if agent.get("pid") else []
     count = len(row["subagents"])
-    if running or count:  # its turn is over, but something it started is still going
-        parts = [running and plural(len(running), "background command"), count and plural(count, "helper")]
-        row.update(state="Waiting", since=min(running) if running else row["since"],
+    if commands or count:  # its turn is over, but something it started is still going
+        parts = [commands and plural(commands, "background command"), count and plural(count, "helper")]
+        row.update(state="Waiting", since=earliest if commands else row["since"],
                    activity="Waiting on " + " and ".join(filter(None, parts)), done=False)
 
 
@@ -476,7 +480,7 @@ def describe(agent, now, sessions, log, seen, published_helpers=None):
             "since": since,
             "link": f"https://claude.ai/code/{bridge}" if isinstance(bridge, str) and bridge.startswith("session_") else None,
             "subagents": helpers, "lead": coordinator(log), "team": None}
-    _waiting(row, agent, now, seen)
+    _wait_for(row, *_background(agent, now, seen))
     return row
 
 
@@ -530,6 +534,13 @@ class _Listing(list):
     def __init__(self):
         super().__init__()
         self.logs = {}
+
+
+class _Accepted(list):
+    """The published Claude entries and their private pre-join sample."""
+
+
+_ClaudeSeat = collections.namedtuple("_ClaudeSeat", "listing row where sign has_log steps message background")
 
 
 def listing():
@@ -707,27 +718,30 @@ def _safe_cwd(cwd, codex_home):
 @bounded(2)
 def build_snapshot():
     now = time.time()
-    pending = False
+    accepted = _Accepted()
+    published = _lookup
+    previous = published[0] if published else None
+    status, interrupted = "fresh", None
     try:
         rows = listing()
     except _ClaudeNotFound:
         if not codex_installed():
             raise
         rows = None  # Claude Code's folder without its command: show Codex alone
-    except Pending:
-        if _lookup and (_lookup[0] or any(not h["family"].startswith("codex")
-                                          for row in _lookup[1].values() for h in row[0]["subagents"])):
+    except (Pending, _ProjectsBlocked) as error:
+        if isinstance(error, _ProjectsBlocked) and not getattr(previous, "seats", ()):
             raise
-        pending, rows = True, None
+        status = "pending" if isinstance(error, Pending) else "blocked"
+        interrupted, rows = error, None
     here = rows is not None
+    if not here and interrupted is None:
+        status = "absent"
     sessions = session_info() if here else {}
     rooms, home = {}, []
     leads = recent_leads(now) if here else {}  # an empty listing still calls it: it prunes _places
-    if not here:
-        rows = []
-    listed = [(agent, _listed_log(rows, agent["sessionId"])) for agent in rows]
+    listed = [(agent, _listed_log(rows, agent["sessionId"])) for agent in rows or ()]
     gone = replaced([log for _, log in listed])
-    accepted, seats, claude_roots = [], [], {}
+    accepted.seats = list(getattr(previous, "seats", ())) if interrupted else []
     retry = set()
     for agent, log in listed:
         if coordinator(log) in gone:  # its project was deleted and made again: the threads leave with their coordinator
@@ -743,9 +757,6 @@ def build_snapshot():
                 continue
             except OSError:
                 pass  # The stat failed without establishing that the transcript is gone.
-        accepted.append((agent.copy(), a["subagents"]))
-        key = "claude:" + a["id"]
-        claude_roots[key] = (a, agent, seen) if log and key not in claude_roots else None
         sid = a["id"]
         where = _rooms.get(sid, UNPLACED)[0]
         if seen["projects"] is not None:
@@ -757,16 +768,27 @@ def build_snapshot():
         word = agent.get("status") or agent.get("state")
         sign = last_sign(sid, a["since"], log) if a["state"] == "Idle" and not a["subagents"] and (word == "idle" or not agent.get("pid")) else None
         # An unknown word with a live process may be work, so it stays.
-        seats.append((key, a, where, sign if sign and now - sign > HOME_SECONDS else None))
-    shown = {agent["sessionId"] for agent, _ in accepted}
+        steps, message = _panel_fields(seen["turns"])
+        accepted.seats.append(_ClaudeSeat(agent.copy(), a, where, sign if sign and now - sign > HOME_SECONDS else None,
+                                          log is not None, [step[:600] for step in steps], message, _background(agent, now, seen)))
+    accepted.leads = getattr(previous, "leads", {}) if interrupted else {
+        seat.row["lead"]: lead_names.get(seat.row["lead"]) for seat in accepted.seats if seat.row["lead"]}
+    seats, claude_roots, shown = [], {}, set()
+    for seat in accepted.seats:
+        a = {**seat.row, "subagents": seat.row["subagents"].copy()}
+        key = "claude:" + a["id"]
+        claude_roots[key] = (a, seat.background) if seat.has_log and key not in claude_roots else None
+        shown.add(a["id"])
+        seats.append((key, a, seat.where, seat.sign))
     found = {}
     codex_home = codex_folder()
     # The live poll thread collects Codex rows. HTTP details use the published rows.
     codex_rows = codex.read(now, studio=True)
     for sid, row in codex_rows.items():
-        a, cwd, *_ = row
+        base, cwd, *detail = row
         if sid in shown:
             continue  # Claude takes precedence when both readers report the same id.
+        a = {**base, "subagents": base["subagents"].copy()}
         where = UNPLACED[0]
         try:
             real = observe(_safe_cwd, cwd, codex_home)
@@ -776,14 +798,20 @@ def build_snapshot():
             pass
         sign = a["since"] if a["state"] == "Idle" and not a["subagents"] and now - a["since"] > HOME_SECONDS else None
         seats.append(("codex:" + sid, a, where, sign))
-        found[sid] = row
-    if pending and not found:
-        raise Pending("Claude discovery did not finish")
+        found[sid] = (a, cwd, *detail)
+    if interrupted and not found:
+        raise interrupted
     roots = {"codex:" + sid: row[0] for sid, row in found.items()}
     for key, entry in claude_roots.items():
         if entry is not None and entry[0]["id"] not in codex_rows:
             roots[key] = entry[0]
-    transfers = helpers.resolve(helpers.reports(DATA, None, ACTIVE_SECONDS), roots)
+    reports = helpers.reports(DATA, None, ACTIVE_SECONDS)
+    transfers = helpers.resolve(reports, roots)
+    if interrupted:
+        prior = getattr(previous, "stamps", {})
+        transfers = {child: parent for child, parent in transfers.items()
+                     if (parent, child) in prior and 0 <= reports[parent, child] - prior[parent, child] <= ACTIVE_SECONDS}
+    accepted.stamps = {(parent, child): reports[parent, child] for child, parent in transfers.items()}
     for child, parent in transfers.items():
         a = roots[parent]
         a["subagents"].append({key: roots[child][key] for key in ("id", "name", "family", "model", "effort", "state")})
@@ -791,16 +819,25 @@ def build_snapshot():
         a = roots[parent]
         a["subagents"].sort(key=lambda h: (h["name"], h["id"]))
         if parent in claude_roots:
-            _, agent, seen = claude_roots[parent]
-            _waiting(a, agent, now, seen)
+            _wait_for(a, *claude_roots[parent][1])
+    observed_rows = set()
+    observed_keys = {key for key, *_ in seats if here or key.startswith("codex:")}
+    accepted.panels = {}
+    for seat, (key, a, _, _) in zip(accepted.seats, seats):
+        if key not in transfers:
+            accepted.append((seat.listing, a["subagents"]))
+            if interrupted:
+                accepted.panels.setdefault(a["id"], {**a, "steps": seat.steps, "message": seat.message})
     for key, a, where, sign in seats:
         if key in transfers:
             continue
         if sign is not None and not a["subagents"]:
-            home.append({**a, "project": where, "since": sign})
+            a = {**a, "project": where, "since": sign}
+            home.append(a)
         else:
             rooms.setdefault(where, []).append(a)
-    accepted = [(agent, published) for agent, published in accepted if "claude:" + agent["sessionId"] not in transfers]
+        if key in observed_keys:
+            observed_rows.add(id(a))
     found = {sid: row for sid, row in found.items() if "codex:" + sid not in transfers}
     for sid in [k for k, v in _rooms.items() if v[1] < now - KEEP_SECONDS]:  # not on one missed listing: the agent may be back
         del _rooms[sid]
@@ -810,11 +847,16 @@ def build_snapshot():
             changed = modified(log)
             if now - changed > KEEP_SECONDS and (not changed or (f.offset < READ and (not f.offset or log not in retry))):
                 _followed.pop(log, None)
-    with_leads(rooms)
+    with_leads(rooms, accepted.leads)
     state = {"now": now, "today": None, "tokens": None if here else tokens(now, here=False), "plan": plan(now) if here else None,
              "home": sorted(home, key=lambda a: a["name"].lower()),
              "rooms": [{"project": name, "agents": people} for name, people in sorted(rooms.items(), key=lambda r: r[0].lower())]}
-    if pending:
+    observed_rooms = [{"project": room["project"], "agents": [a for a in room["agents"] if id(a) in observed_rows]}
+                      for room in state["rooms"]]
+    accepted.observed = {"now": now, "status": status, "observed": observed_keys, "attached": observed_keys & transfers.keys(),
+                         "rooms": [room for room in observed_rooms if room["agents"]],
+                         "home": [a for a in state["home"] if id(a) in observed_rows]}
+    if interrupted:
         state["claudePending"] = True
     return state, (accepted, found)
 
@@ -828,6 +870,19 @@ def snapshot():
     state, lookup = build_snapshot()
     publish(lookup)
     return state
+
+
+def _panel_fields(turns):
+    steps, message = [], None
+    for turn in reversed(turns):
+        if turn.get("type") != "assistant":
+            continue
+        for item in reversed(_items(turn)):
+            if item.get("type") == "tool_use" and len(steps) < 8 and isinstance(item.get("name"), str):
+                steps.append(describe_tool(item))
+            elif item.get("type") == "text" and message is None and isinstance(item.get("text"), str):
+                message = item["text"][:600]
+    return steps, message
 
 
 def detail(session_id):
@@ -846,17 +901,11 @@ def detail(session_id):
     entry = next(((agent, helpers) for agent, helpers in rows if agent.get("sessionId") == session_id), None)
     if entry is None:
         return codex.detail(session_id, found)
+    if lookup is not None and session_id in getattr(rows, "panels", ()):
+        return rows.panels[session_id]
     agent, published_helpers = entry
     log = _listed_log(listed, session_id) if lookup is None else transcript(session_id)
     seen = _cached(log, panel=True)  # once: each read of a long log moves on in it
-    steps, message = [], None
-    for turn in reversed(seen["turns"]):
-        if turn.get("type") != "assistant":
-            continue
-        for item in reversed(_items(turn)):
-            if item.get("type") == "tool_use" and len(steps) < 8:
-                steps.append(describe_tool(item))
-            elif item.get("type") == "text" and message is None and isinstance(item.get("text"), str):
-                message = item["text"][:600]
+    steps, message = _panel_fields(seen["turns"])
     agent = describe(agent, now, session_info(), log, seen, published_helpers)
     return {**agent, "steps": steps, "message": message}

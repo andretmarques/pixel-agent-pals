@@ -326,3 +326,82 @@ def test_time_worked_follows_the_agent_between_projects():
         h = Path(tmp) / "h.jsonl"
         agents.record(h, at("one", "Working", 0, 0), at("two", "Idle", 30, 30), NOON + 30)
         assert [(x["project"], x["seconds"]) for x in lines_of(h)] == [("one", 30)], "a move in the same refresh as the stop: the old project gets the time"
+
+
+def observed(offset, status, *rows, attached=()):
+    view = snap(*rows, now=NOON + offset)
+    visible = {("codex:" if a["family"].startswith("codex") else "claude:") + a["id"] for _, a in rows}
+    return dict(view, status=status, observed=visible | set(attached), attached=set(attached))
+
+
+def test_observation_gap():
+    for move_codex, registered in ((False, True), (True, True), (False, False)):
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(agents._counted, clear=True):
+            path = Path(tmp) / "history"
+            codex = row("Kitchen", "x", "Working", NOON - 10, "codex-sol")
+            claude = row("Garden", "c", "Working", NOON - 10)
+            recovered = ("Meadow", claude[1])
+            before, totals, confirmed = None, [], []
+            folders = {"Garden": "/garden", "Kitchen": "/kitchen", "Meadow": "/meadow", "Pantry": "/pantry"} if registered else {}
+            for offset in (-10, 0, 10, 20, 30, 40):
+                if offset == 20 and move_codex:
+                    codex = ("Pantry", codex[1])
+                rows = (codex, claude) if offset < 10 else (codex,) if offset < 30 else (codex, recovered) if offset == 30 else ()
+                after = observed(offset, "pending" if offset in (10, 20) else "fresh", *rows)
+                agents.record(path, before, after, after["now"], folders)
+                today = agents.recap(path, after["now"], after["rooms"])
+                totals.append(today["seconds"])
+                confirmed.append(sum(a["seconds"] for p in today["projects"] for a in p["agents"] if a["name"] == "c"))
+                before = after
+            assert totals == [0, 20, 30, 40, 50, 70], totals
+            assert confirmed == [0, 10, 10, 10, 10, 20], confirmed
+
+            def saved(at, seconds, sid, project, family):
+                line = dict(at=NOON + at, seconds=seconds, id=sid, name=sid, project=project, family=family)
+                return dict(line, folder=folders[project]) if registered else line
+
+            lines = lines_of(path)
+            assert [e for e in lines if e["id"] == "c"] == [saved(0, 10, "c", "Garden", "opus"), saved(40, 10, "c", "Meadow", "opus")]
+            assert [e for e in lines if e["id"] == "x"] == (
+                [saved(20, 30, "x", "Kitchen", "codex-sol"), saved(40, 20, "x", "Pantry", "codex-sol")] if move_codex
+                else [saved(40, 50, "x", "Kitchen", "codex-sol")])
+
+    for status in ("fresh", "absent", "pending"):
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(agents._counted, clear=True):
+            path = Path(tmp) / "history"
+            c = row("Garden", "c", "Working", NOON - 10)
+            before = None
+            for sample in ((observed(0, status), observed(20, "fresh", c)) if status == "pending" else
+                           (observed(-10, "fresh", c), observed(0, "fresh", c), observed(10, status), observed(20, "fresh", c))):
+                agents.record(path, before, sample, sample["now"], {})
+                before = sample
+            assert agents.recap(path, sample["now"], sample["rooms"])["seconds"] == 30
+            assert [e["seconds"] for e in lines_of(path)] == ([] if status == "pending" else [20])
+
+
+def test_owner_handoff():
+    for old, new in (("opus", "codex-sol"), ("codex-sol", "opus")):
+        for late_since in (False, True):
+            with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(agents._counted, clear=True):
+                path = Path(tmp) / "history"
+                first = row("Garden", "same", "Working", NOON - 10, old)
+                first[1]["name"] = "Original"
+                renamed = ("Garden", dict(first[1], name="Previous desk"))
+                arrival = row("Garden", "same", "Working", NOON + (35 if late_since else -10), new)
+                arrival[1]["name"] = "New desk"
+                before = observed(-10, "fresh", first)
+                middle = observed(20, "fresh", renamed)
+                after = observed(30, "fresh", arrival)
+                for previous, view in ((None, before), (before, middle), (middle, after)):
+                    agents.record(path, previous, view, view["now"], {})
+                end = NOON + 40
+
+                def named(today):
+                    return [(a["name"], a["family"], a["seconds"]) for a in today["projects"][0]["agents"]]
+
+                expected = [("Previous desk", old, 40), ("New desk", new, 5 if late_since else 10)]
+                assert named(agents.recap(path, end, after["rooms"])) == expected
+                agents.record(path, after, observed(40, "fresh"), end, {})
+                assert named(agents.recap(path, end)) == expected
+                assert [(e["id"], e["at"], e["seconds"]) for e in lines_of(path)] == [
+                    ("same", NOON + 30, 40), ("same", end, expected[-1][2])]
