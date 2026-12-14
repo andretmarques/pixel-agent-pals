@@ -954,17 +954,19 @@ def test_port_order():
             options.append(self.socket.getsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR))
             super().server_activate()
 
-    real_server = server.Server
+    bind = socket.socket.bind
+    requested = []
+
+    def bind_or_collide(peer, address):
+        host, port = address
+        requested.append(port)
+        if port in occupied:
+            raise OSError(errno.EADDRINUSE, "fixture collision")
+        return bind(peer, (host, 0))
 
     for occupied in ({65534, 65535}, {65533, 65534, 65535}):
         probes, options = [], []
-        bind = socket.socket.bind
-
-        def bind_or_collide(peer, address):
-            if address[1] in occupied:
-                raise OSError(errno.EADDRINUSE, "fixture collision")
-            return bind(peer, address)
-
+        requested.clear()
         with mock.patch.object(pals, "PORTS", range(65533, 65536)), \
                 mock.patch.object(server, "Server", Probe), mock.patch.object(socket.socket, "bind", bind_or_collide), \
                 mock.patch.object(server, "key") as key, mock.patch.object(pals, "answers", side_effect=AssertionError("connect probe")):
@@ -974,26 +976,26 @@ def test_port_order():
                 assert len(occupied) == 3 and error.code == "No studio port is available. Free a port and try again."
             else:
                 assert len(occupied) == 2 and selected == 65533
-                with real_server(("127.0.0.1", selected), None) as rebound:
-                    assert options == [rebound.socket.getsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR)]
-            assert [probe.server_address[1] for probe in probes] == [65534, 65535, 65533]
+            assert requested == [65534, 65535, 65533]
             assert all(probe.socket.fileno() == -1 for probe in probes)
             key.assert_not_called()
+        if len(occupied) == 2:
+            with server.Server(probes[-1].server_address, None) as rebound:
+                assert options == [rebound.socket.getsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR)]
 
     occupied = {65535}
+    requested.clear()
     with mock.patch.object(socket.socket, "bind", bind_or_collide):
         assert pals.free_port(65535, False) == 1024
+    assert requested == [65535, 1024]
 
 
 def state_status(port):
-    peer = HTTPConnection("127.0.0.1", port, timeout=1)
-    try:
+    with contextlib.closing(HTTPConnection("127.0.0.1", port, timeout=1)) as peer:
         peer.request("GET", f"/{TEST_KEY}/state.json")
         response = peer.getresponse()
         response.read()
         return response.status
-    finally:
-        peer.close()
 
 
 def test_selection_failure():
