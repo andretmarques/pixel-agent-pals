@@ -3,7 +3,8 @@ import json, os, tempfile, time
 from pathlib import Path
 from unittest import mock
 
-import agents
+import agents, codex
+import test_codex as x
 from test_agents import NOON, compact, text, transcript, use_root
 from test_follow import _TranscriptRead
 
@@ -141,3 +142,152 @@ def test_tokens_open_each_log_once_per_call_over_many_logs():
             opened.clear()
             assert agents.tokens(now)["total"] == 3000
         assert len([p for p in opened if p.endswith(".jsonl")]) == 3000, "each log is opened once per call, no rescan"
+
+
+def _limit_window(minutes, used, **extra):
+    return {"window_minutes": minutes, "used_percent": used, "resets_at": x.BASE + 20, **extra}
+
+
+def _limit_reading(t, primary=None, secondary=None, **extra):
+    return x.ev("token_count", t, rate_limits={"limit_id": "codex", "primary": primary, "secondary": secondary, **extra})
+
+
+def test_codex_usage_latest():
+    with tempfile.TemporaryDirectory() as tmp, x.codex_home(tmp) as home:
+        now = x.BASE + 10
+        x.write_log(home, "older", [_limit_reading(1, _limit_window(300, 30))], now)
+        winning = _limit_reading(5, _limit_window(10080, 5), credits={"balance": "MARKER-BILLING"})
+        winning["timestamp"] = winning["timestamp"].replace("Z", "+00:00")
+        bad = _limit_reading(8, _limit_window(300, 99))
+        absent = x.ev("token_count", 8, rate_limits={"primary": _limit_window(300, 99)})
+        wrong = x.rec("response_item", 8, **bad["payload"])
+        winner = x.write_log(home, "winner", [
+            _limit_reading(5, _limit_window(300, 99)), winning, _limit_reading(3, _limit_window(300, 3)),
+            *(_limit_reading(8, _limit_window(300, 99), limit_id=key) for key in ("premium", "Codex", [])),
+            absent, {**bad, "timestamp": x.iso(8).removesuffix(".000Z")},
+            {**bad, "timestamp": "invalid"}, wrong, _limit_reading(12, _limit_window(300, 99)),
+        ], now - 1)
+        week = {"week": {"used": 5, "resets": x.BASE + 20}}
+        assert codex.read(now, studio=True).limits == week
+        assert codex.read(now + 2, studio=True).limits == week, "A future report stays ignored until its log changes"
+        assert codex.read(x.BASE + 4, studio=True).limits == {"hours": {"used": 30, "resets": x.BASE + 20}}
+
+        copied = {**winning, "timestamp": x.iso(9)}
+        x.write_log(home, "fork", [copied], now - 2)
+        x.write_log(home, "older", [_limit_reading(8, _limit_window(300, 80))], now)
+        x.write_log(home, "duplicate", [_limit_reading(10, _limit_window(300, 99))],
+                    now - 1, meta={"id": "older"})
+        x.write_log(home, "helper", [_limit_reading(10, _limit_window(300, 99))],
+                    now, meta=x.spawned("older", "Helper"))
+        rows = codex.read(now, studio=True)
+        assert rows.limits == week
+        assert [h["id"] for h in rows["older"][0]["subagents"]] == ["helper"]
+
+        tie = [_limit_reading(9, _limit_window(300, 11))]
+        x.write_log(home, "a-tie", tie, now - 2)
+        assert codex.read(now, studio=True).limits == {"hours": {"used": 11, "resets": x.BASE + 20}}
+        x.write_log(home, "older", [_limit_reading(10)], now)
+        assert codex.read(now, studio=True).limits is None
+        with winner.open("ab") as stream:
+            stream.write(b"\n")
+        assert codex.read(now + 2, studio=True).limits == {"hours": {"used": 99, "resets": x.BASE + 20}}
+
+
+def test_codex_usage_windows():
+    with tempfile.TemporaryDirectory() as tmp, x.codex_home(tmp) as home:
+        now = x.BASE + 6
+        zero = _limit_window(10080, 0, resets_at=now + 1)
+        week = {"week": {"used": 0, "resets": now + 1}}
+        hours = _limit_window(300, 12.6)
+        rounded = {"hours": {"used": 13, "resets": x.BASE + 20}}
+        sid = "2eb48dd6-b5cc-4afb-b036-309c60273fee"
+        context = x.ev("token_count", 4, info={"last_token_usage": {"total_tokens": 25}, "model_context_window": 100})
+        x.write_log(home, sid, x.running(context, _limit_reading(6, None, zero)), now)
+        rows = codex.read(now, studio=True)
+        assert rows.limits == week
+        assert rows[sid][0]["context"] == 0.25 and rows[sid][0]["link"] is None
+        full = codex.read(now)
+        assert type(full) is dict and len(full[sid]) == len(rows[sid]) == 5
+        assert codex.detail(sid, rows)["link"] == "codex://threads/" + sid
+        assert "limits" not in codex.detail(sid, rows)
+        assert len(codex.sessions(now)[0]) == 2
+
+        log = x.write_log(home, sid, x.running(context, _limit_reading(6, zero, hours)), now)
+        version = log.stat().st_mtime_ns
+        first = codex.read(now, studio=True)
+        assert first.limits == {**week, **rounded}
+        first.limits["hours"]["used"] = 99
+        with x.count_reads() as warm:
+            assert codex.read(now + 1, studio=True).limits == rounded
+            assert codex.read(x.BASE + 20, studio=True).limits is None
+        assert warm == {} and log.stat().st_mtime_ns == version
+
+        malformed = [None, [], *(_limit_window(minutes, 1) for minutes in (301, 300.0, True))]
+        odd = (None, True, "12", float("nan"), float("inf"), 10 ** 399)
+        malformed += [_limit_window(300, value) for value in odd]
+        malformed += [_limit_window(300, 1, resets_at=value)
+                      for value in (*odd, now, now - 1, now + .5, 253402300800)]
+        for n, window in enumerate(malformed):
+            x.write_log(home, sid, [_limit_reading(6, window, zero)], now - 100 + n)
+            assert codex.read(now, studio=True).limits == week, window
+        for n, (used, expected) in enumerate(((-10, 0), (111, 100))):
+            x.write_log(home, sid, [_limit_reading(6, _limit_window(300, used), hours)], now - n)
+            assert codex.read(now, studio=True).limits == {"hours": {"used": expected, "resets": x.BASE + 20}}
+
+        x.write_log(home, sid, [_limit_reading(5, hours),
+                                _limit_reading(6, _limit_window(300, 2, resets_at=now + 1), hours)], now)
+        assert codex.read(now, studio=True).limits == {"hours": {"used": 2, "resets": now + 1}}
+        assert codex.read(now + 1, studio=True).limits is None, "An expired primary cannot revive either older slot"
+
+
+def test_codex_usage_budget():
+    now = x.BASE + 6
+    hours = {"hours": {"used": 11, "resets": x.BASE + 20}}
+    for cap in (agents.CAP, 2048):
+        with tempfile.TemporaryDirectory() as tmp, x.codex_home(tmp) as home, mock.patch.object(agents, "CAP", cap):
+            head = _limit_reading(6, _limit_window(300, 99))
+            tail = _limit_reading(5, _limit_window(300, 11))
+            pad = x.ri("reasoning", 1, encrypted_content="x" * cap)
+            wide = x.write_log(home, "wide", x.running(head, pad), now)
+            outside = x.write_log(Path(tmp) / "outside", "outside", [head], now)
+            (wide.parent / outside.name).symlink_to(outside)
+            with x.count_reads() as cold, mock.patch("builtins.open", wraps=open) as opened, \
+                    mock.patch.object(Path, "glob", autospec=True, side_effect=Path.glob) as walk:
+                rows = codex.read(now, studio=True)
+                assert set(rows) == {"wide"} and rows.limits is None, "Reports outside the scanned tail are absent"
+            assert cold == {wide: cap}
+            assert [call.args[0] for call in opened.call_args_list] == [wide]
+            walk.assert_called_once_with(home / "sessions", "*/*/*/rollout-*.jsonl")
+
+            x.write_log(home, "wide", x.running(head, pad, tail), now)
+            with x.count_reads() as changed:
+                assert codex.read(now, studio=True).limits == hours
+            assert changed == {wide: cap}
+            with x.count_reads() as warm:
+                rows = codex.read(now, studio=True)
+                assert rows.limits == hours
+                assert codex.detail("wide", rows)["id"] == "wide"
+            assert warm == {}
+
+            x.write_log(home, "wide", x.running(tail), now)
+            with mock.patch.object(codex, "open", side_effect=PermissionError("rollout unavailable"), create=True):
+                rows = codex.read(now, studio=True)
+                assert rows == {} and rows.limits is None
+            assert codex.read(now, studio=True).limits == hours
+            wide.unlink()
+            with x.count_reads() as removed:
+                rows = codex.read(now, studio=True)
+                assert rows == {} and rows.limits is None
+            assert removed == {}
+
+            x.write_log(home, "wide", x.running(tail), now - agents.KEEP_SECONDS)
+            assert codex.read(now, studio=True).limits == hours
+            with x.count_reads() as aged:
+                rows = codex.read(now + 1, studio=True)
+                assert rows == {} and rows.limits is None
+            assert aged == {}
+
+            with mock.patch.dict(os.environ, {"CODEX_HOME": str(home / "missing")}), x.count_reads() as missing:
+                rows = codex.read(now, studio=True)
+                assert rows == {} and rows.limits is None
+            assert missing == {}

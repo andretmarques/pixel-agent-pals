@@ -6,6 +6,7 @@ sessions/ and session_index.jsonl are opened, and only a few fields of them reac
 import html, os, re, stat, time
 from collections import namedtuple
 from contextlib import suppress
+from datetime import datetime
 from itertools import islice
 from pathlib import Path
 
@@ -40,8 +41,12 @@ JS_VALUE = re.compile(rf"{JS_GAP}:({JS_GAP}(?:\({JS_GAP})*)({JS_STRINGS})({JS_GA
 JS_REGEX = re.compile(r"/(?![/*])(?:[^/\\[\r\n\u2028\u2029]|\\[^\r\n\u2028\u2029]|\[(?:[^\]\\\r\n\u2028\u2029]|\\[^\r\n\u2028\u2029])*\])*/\w*")
 JS_CLOSE = {"(": ")", "[": "]", "{": "}"}
 WAITING = "Waiting for your answer"
-RootFacts = namedtuple("RootFacts", "sid ctx cwd asked life doing ask steps message context pulls calls")
+RootFacts = namedtuple("RootFacts", "sid ctx cwd asked life doing ask steps message context pulls calls report")
 HelperFacts = namedtuple("HelperFacts", "sid ctx parent nickname")
+
+
+class _StudioRows(dict):
+    limits = None
 
 
 def family(model):
@@ -276,6 +281,31 @@ def _context(payload):
     return None
 
 
+def _record_time(rec):
+    raw = rec.get("timestamp")
+    if isinstance(raw, str):
+        try:
+            stamp = datetime.fromisoformat(raw[:-1] + "+00:00" if raw.endswith("Z") else raw)
+            if stamp.tzinfo is not None:
+                return stamp.timestamp()
+        except (ValueError, OverflowError, OSError):
+            pass
+    return None
+
+
+def _windows(reading):
+    windows = {}
+    for slot in ("primary", "secondary"):
+        window = _dict(reading.get(slot))
+        minutes, used, resets = (window.get(k) for k in ("window_minutes", "used_percent", "resets_at"))
+        if type(minutes) is not int or minutes not in (300, 10080):
+            continue
+        if agents._number(used) and type(resets) is int and 1 <= resets <= 253402300799:
+            name = "hours" if minutes == 300 else "week"
+            windows.setdefault(name, {"used": round(max(0, min(100, used))), "resets": resets})
+    return windows
+
+
 def _call_paths(kind, item):
     if kind == "CommandExecution":
         paths = agents._paths([_text(item.get("cwd")), _text(item.get("command"))])
@@ -355,8 +385,8 @@ def _visible_message(top, payload):
     return said if PANEL_MARKS.sub("", BLANK_FENCE.sub("", visible)).strip() else None
 
 
-def _parse(path, size):
-    """Facts that depend only on this version of the log."""
+def _parse(path, size, now):
+    """Facts from this version of the log, with future limit reports ignored at read time."""
     head, tail = _parts(path, size, HEAD)
     meta, asked, first = _head(head)
     sid, source = meta.get("id"), meta.get("source")
@@ -371,7 +401,7 @@ def _parse(path, size):
         return HelperFacts(sid, _slim(ctx) or _slim(first), parent, _title(_text(name)))
     life = ctx = doing = ask = None
     outputs, looked, current = set(), False, True
-    steps, pulls, calls, context, message = [], [], [], None, None
+    steps, pulls, calls, context, message, report = [], [], [], None, None, None
     remaining = agents.LOOK_BACK
     for rec in _scan(tail, WANT):
         top, p = rec.get("type"), _payload(rec)
@@ -391,8 +421,14 @@ def _parse(path, size):
                     link = agents.PULL.search(output[:20_000])
                     if link and link[0] not in pulls:
                         pulls.append(link[0])
-        if top == "event_msg" and kind == "token_count" and context is None:
-            context = _context(p)
+        if top == "event_msg" and kind == "token_count":
+            if context is None:
+                context = _context(p)
+            limits = _dict(p.get("rate_limits"))
+            if limits.get("limit_id") == "codex":
+                stamp = _record_time(rec)
+                if stamp is not None and stamp <= now and (report is None or stamp > report[0]):
+                    report = stamp, limits
         if message is None:
             message = _visible_message(top, p)
         if not current:
@@ -413,19 +449,21 @@ def _parse(path, size):
                 why = _question(args)
                 if why:
                     ask = (agents._when(rec), why)
-    return RootFacts(sid, _slim(ctx or first), meta.get("cwd"), asked, life, doing, ask, steps, message, context, pulls, calls)
+    if report is not None:
+        report = report[0], _windows(report[1])
+    return RootFacts(sid, _slim(ctx or first), meta.get("cwd"), asked, life, doing, ask, steps, message, context, pulls, calls, report)
 
 
 # One snapshot thread caches facts or None by path and version. I/O failures are retried.
 _cache = {}
 
 
-def _read(path, st):
+def _read(path, st, now):
     key = (st.st_size, st.st_mtime_ns, agents.CAP)
     hit = _cache.get(path)
     if hit is None or hit[0] != key:
         try:
-            facts = _parse(path, st.st_size)
+            facts = _parse(path, st.st_size, now)
         except (ValueError, TypeError, AttributeError, KeyError):
             facts = None
         hit = _cache[path] = key, facts
@@ -450,10 +488,11 @@ def _root_agent(facts, size, mtime, now, names):
 
 def _collect(now, mode):
     now = time.time() if now is None else now
+    roots = _StudioRows() if mode == "studio" else {}
     home = codex_folder()
     if home is None:
         _cache.clear()
-        return {}
+        return roots
     folder = home / "sessions"
     try:
         paths = [] if folder.is_symlink() else list(folder.glob("*/*/*/rollout-*.jsonl"))
@@ -471,10 +510,10 @@ def _collect(now, mode):
     for gone in set(_cache) - {p for p, _ in logs}:
         _cache.pop(gone, None)
     names = _names(home) if logs else {}
-    roots, children, seen = {}, {}, set()
+    children, seen, report = {}, set(), None
     for p, st in sorted(logs, key=lambda x: (-x[1].st_mtime_ns, str(x[0]))):
         try:
-            facts = _read(p, st)
+            facts = _read(p, st, now)
         except OSError:
             continue  # one unreadable log never empties the list
         if facts is None:
@@ -493,6 +532,9 @@ def _collect(now, mode):
             elif mode == "studio":
                 agent.update(model=model_name(facts.ctx.get("model")), context=facts.context)
                 roots[sid] = (agent, cwd, [], [], facts.message)
+                reading = facts.report
+                if reading is not None and reading[0] <= now and (report is None or reading[0] > report[0]):
+                    report = reading
             else:
                 roots[sid] = (agent, cwd)
         elif mode != "sessions":
@@ -502,6 +544,8 @@ def _collect(now, mode):
             children[sid] = (facts.parent, st.st_mtime, helper)
     if children:
         _attach(roots, children, now)
+    if report is not None:
+        roots.limits = {name: window.copy() for name, window in report[1].items() if window["resets"] > now} or None
     return roots
 
 
