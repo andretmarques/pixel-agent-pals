@@ -16,7 +16,9 @@ import tarfile
 import tempfile
 import time
 import unicodedata
+from contextlib import ExitStack
 from pathlib import Path
+from types import SimpleNamespace
 
 ROOT = Path(__file__).resolve().parents[1]
 spec = importlib.util.spec_from_file_location("macos_install_helpers", Path(__file__).with_name("check_linux_install.py"))
@@ -207,9 +209,7 @@ def domain_status(home, deadline=None):
     result = launch(home, domain, deadline)
     require(result.returncode == 0 and not result.stderr)
     fields = launch_record(result.stdout.decode(), domain)
-    for name in DOMAIN_ENVIRONMENTS:
-        if name in fields:
-            clean_env(environment_block(job_block(fields, name)), home)
+    check_environments(fields, home, DOMAIN_ENVIRONMENTS)
     return domain
 
 
@@ -322,35 +322,93 @@ def discovery(output, expected):
              line.startswith((b"It shows your ", b"Neither Claude Code nor Codex"))] == expected)
 
 
-def invoke(*args, env, cwd, timeout):
-    with subprocess.Popen(args, env=env, cwd=cwd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                          stderr=subprocess.PIPE, start_new_session=True) as child:
+active_command = None
+
+
+def group_absent(pid, deadline):
+    own_group = os.getpgrp()
+    while True:
+        snapshot = subprocess.run(
+            ("/bin/ps", "-A", "-o", "pgid="), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE, env=SYSTEM, cwd="/", timeout=r.remaining(deadline, 5))
+        require(snapshot.returncode == 0 and not snapshot.stderr)
+        groups = set()
+        for row in snapshot.stdout.removesuffix(b"\n").split(b"\n"):
+            value = row.strip(b" \t")
+            require(value.isdigit())
+            groups.add(int(value))
+        require(own_group in groups)
+        if pid not in groups:
+            r.remaining(deadline, 5)
+            return
+        r.pause(deadline)
+
+
+def stop_command(child):
+    deadline = time.monotonic() + 5
+    try:
+        # Even an exited leader reserves its group ID until it is reaped.
+        os.killpg(child.pid, signal.SIGKILL)
+    except ProcessLookupError:
+        pass
+    except OSError:
+        child.kill()
+        raise
+    finally:
+        require(child.wait(timeout=r.remaining(deadline, 5)) == child.returncode
+                and child.returncode is not None)
+    group_absent(child.pid, deadline)
+
+
+def command_output(child, command, args, timeout, deadline):
+    expired = None
+    while True:
+        left = deadline - time.monotonic()
+        if command.cancelled or left <= 0:
+            failure = KeyboardInterrupt() if command.cancelled else subprocess.TimeoutExpired(
+                args, timeout, output=expired.output if expired else None, stderr=expired.stderr if expired else None)
+            stop_command(child)
+            raise failure
         try:
-            stdout, stderr = child.communicate(timeout=timeout)
-        except (subprocess.TimeoutExpired, KeyboardInterrupt) as failure:
+            return child.communicate(timeout=min(0.25, left))
+        except subprocess.TimeoutExpired as failure:
+            require(child.returncode is None)
+            expired = failure
+
+
+def invoke(*args, env, cwd, timeout):
+    global active_command
+    require(active_command is None)
+    command = SimpleNamespace(cancelled=False)
+    active_command = command
+    try:
+        # No other waiter may consume this child's status.
+        require(signal.getsignal(signal.SIGCHLD) == signal.SIG_DFL)
+        deadline = time.monotonic() + timeout
+        if command.cancelled:
+            raise KeyboardInterrupt
+        child = subprocess.Popen(args, env=env, cwd=cwd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                 stderr=subprocess.PIPE, start_new_session=True)
+        try:
+            require(child.pid > 1 and child.returncode is None)
+            stdout, stderr = command_output(child, command, args, timeout, deadline)
+            require(child.returncode is not None)
+        finally:
             try:
-                # communicate may have reaped the leader while handling an interrupt.
-                if child.returncode is not None:
-                    raise failure
-                if isinstance(failure, KeyboardInterrupt):
-                    try:
-                        exited, _ = os.waitpid(child.pid, os.WNOHANG)
-                    except ChildProcessError:
-                        raise failure from None
-                    if exited:
-                        raise failure
-                # The unreaped session leader still reserves this group ID.
-                try:
-                    os.killpg(child.pid, signal.SIGKILL)
-                except ProcessLookupError:
-                    pass
-                except OSError:
-                    child.kill()
-                    raise
+                child.stdout.close()
             finally:
-                child.wait()
-            raise
-        return subprocess.CompletedProcess(args, child.returncode, stdout, stderr)
+                child.stderr.close()
+    finally:
+        active_command = None
+    if command.cancelled:
+        # Normal completion already reaped the leader. Observe the group without signalling it.
+        active_command = command
+        try:
+            group_absent(child.pid, time.monotonic() + 5)
+        finally:
+            active_command = None
+        raise KeyboardInterrupt
+    return subprocess.CompletedProcess(args, child.returncode, stdout, stderr)
 
 
 def launch_field(fields, name):
@@ -363,6 +421,12 @@ def job_block(fields, name):
     entries = fields.get(name, ())
     require(len(entries) == 1 and entries[0][0] == "block")
     return entries[0][1]
+
+
+def check_environments(fields, home, names):
+    for name in names:
+        if name in fields:
+            clean_env(environment_block(job_block(fields, name)), home)
 
 
 class Run:
@@ -499,6 +563,7 @@ class Run:
                 require(launch_field(fields, "program") == str(self.launcher))
             require(job_block(fields, "arguments") == "".join("\t\t" + arg + "\n" for arg in command))
         with r.stage("identity environment"):
+            check_environments(fields, self.home, DOMAIN_ENVIRONMENTS[1:])
             live_env = environment_block(job_block(fields, "environment"))
             rate = live_env.pop("OSLogRateLimit", None)
             require(rate is None or re.fullmatch(r"[1-9][0-9]{0,2}", rate))
@@ -667,7 +732,9 @@ class Run:
 
 
 def interrupt(*_):
-    raise KeyboardInterrupt
+    if active_command is None:
+        raise KeyboardInterrupt
+    active_command.cancelled = True
 
 
 def native():
@@ -702,12 +769,17 @@ def git(*args):
     return result.stdout
 
 
+def native_main():
+    with ExitStack() as handlers:
+        for sig in (*r.SIGNALS, signal.SIGALRM):
+            handlers.callback(signal.signal, sig, signal.getsignal(sig))
+            signal.signal(sig, r.request_timeout if sig == signal.SIGALRM else interrupt)
+        return native()
+
+
 if __name__ == "__main__":
     if not sys.argv[1:]:
-        for sig in r.SIGNALS:
-            signal.signal(sig, interrupt)
-        signal.signal(signal.SIGALRM, r.request_timeout)
-        sys.exit(native())
+        sys.exit(native_main())
     if sys.argv[1:] != ["--self-test"]:
         sys.exit(2)
     tests_spec = importlib.util.spec_from_file_location(

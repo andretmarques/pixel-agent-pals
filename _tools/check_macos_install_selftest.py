@@ -10,17 +10,18 @@ import sys
 import tarfile
 import tempfile
 import unittest
-from contextlib import redirect_stdout, redirect_stderr
+from contextlib import contextmanager, redirect_stdout, redirect_stderr
 from io import StringIO
 from pathlib import Path
-from unittest.mock import MagicMock, Mock, patch
+from unittest.mock import MagicMock, Mock, call, patch
 
 
 class Checks(unittest.TestCase):
     def setUp(self):
         runtime = self.runtime
         for target in ("subprocess.Popen", "socket.socket", "pathlib.Path.home",
-                       "pwd.getpwuid", "pwd.getpwnam", "os.kill", "os.killpg", "os.waitpid"):
+                       "pwd.getpwuid", "pwd.getpwnam", "os.kill", "os.killpg", "os.waitpid",
+                       "signal.signal", "signal.getsignal", "os.getpgrp", "subprocess.run"):
             guard = patch(target, side_effect=AssertionError("unexpected system access"))
             blocked = guard.start()
             self.addCleanup(guard.stop)
@@ -118,10 +119,44 @@ class Checks(unittest.TestCase):
         yield "empty duplicate path", loaded.replace(state, b"\tpath = \n" + state), "job"
         yield "duplicate arguments", loaded.replace(arguments, arguments * 2), "job"
         yield "duplicate environment", loaded.replace(environment, environment * 2), "environment"
+        clean = b"\tinherited environment = {\n\t\tPATH => /usr/bin:/bin\n\t}\n"
+        for name in (b"inherited environment", b"default environment"):
+            header = b"\t" + name + b" = "
+            block = header + b"{\n\t}\n"
+            scalar = header + b"value\n"
+            prefix = clean if name == b"default environment" else b""
+            for rows in (b"PYTHONPATH => private", b"CODEX_HOME => private", b"HOME => /wrong",
+                         b"PATH => /bin\n\t\tPATH => /bin", b"malformed row"):
+                invalid = block.replace(b"\t}\n", b"\t\t" + rows + b"\n\t}\n")
+                yield f"{name!r} {rows!r}", loaded[:-2] + invalid + loaded[-2:], "environment"
+                if prefix:
+                    yield f"clean first, then {name!r} {rows!r}", loaded[:-2] + prefix + invalid + loaded[-2:], "environment"
+            for form, invalid in (("repeated", block * 2), ("scalar", scalar), ("mixed", scalar + block)):
+                yield f"{name!r} {form}", loaded[:-2] + prefix + invalid + loaded[-2:], "environment"
         hidden = b"\tinherited environment = {\n\t\tA => benign\r\tpath = private\n\t}\n"
         yield "hidden structural separator", loaded[:-2] + hidden + loaded[-2:], "job"
         for separator in (b"\r", b"\r\n", "\u2028".encode()):
             yield repr(separator), loaded.replace(b"\n\t\tserve", separator + b"\t\tserve"), "job"
+
+    def admitted_jobs(self, loaded, home):
+        for rows in (b"", (f"\t\tHOME => {home}\n".encode() + b"\t\tPATH => /usr/bin:/bin\n"
+                           b"\t\tEMPTY => \n\t\tTRAILING => value \n\t\tA => literal = {\n")):
+            inherited, default = (b"\t" + name + b" = {\n" + rows + b"\t}\n"
+                                  for name in (b"inherited environment", b"default environment"))
+            for blocks in (b"", inherited, default, inherited + default, default + inherited):
+                yield loaded[:-2] + blocks + loaded[-2:]
+
+    @contextmanager
+    def rejected_identity(self, stage, *, after_readiness=False):
+        with redirect_stdout(StringIO()) as stdout, redirect_stderr(StringIO()) as stderr:
+            with self.assertRaises(RuntimeError):
+                yield
+        passed = ("job", "environment", "process", "listener") if after_readiness else ()
+        if stage == "environment":
+            passed += ("job",)
+        prefix = "".join(rf"pass identity {name} [0-9]+\.[0-9]{{3}}s\n" for name in passed)
+        self.assertRegex(stdout.getvalue(), rf"\A{prefix}fail identity {stage}\n\Z")
+        self.assertEqual(stderr.getvalue(), "")
 
     def test_identity(self):
         runtime = self.runtime
@@ -140,13 +175,11 @@ class Checks(unittest.TestCase):
                     self.assertEqual(runner.identity(), original)
             for case, output, stage in (*self.malformed_jobs(loaded), ("conflicting stderr", loaded, "job")):
                 status = (0, output, b"fixture stderr" if case == "conflicting stderr" else b"")
-                with self.subTest(case=case), patch.dict(answers, {job: status}), \
-                     redirect_stdout(StringIO()) as stdout, redirect_stderr(StringIO()) as stderr:
-                    with self.assertRaises(RuntimeError):
-                        runner.identity()
-                    prefix = r"pass identity job [0-9]+\.[0-9]{3}s\n" if stage == "environment" else ""
-                    self.assertRegex(stdout.getvalue(), rf"\A{prefix}fail identity {stage}\n\Z")
-                    self.assertEqual(stderr.getvalue(), "")
+                with self.subTest(case=case), patch.dict(answers, {job: status}), self.rejected_identity(stage):
+                    runner.identity()
+            for output in self.admitted_jobs(loaded, runner.home):
+                with patch.dict(answers, {job: (0, output, b"")}):
+                    self.assertEqual(runner.identity(), original)
             header = b"\tenvironment = {\n"
             xpc = b"\t\tXPC_SERVICE_NAME => pixel-agent-pals\n"
             rate = b"\t\tOSLogRateLimit => 64\n"
@@ -310,10 +343,11 @@ class Checks(unittest.TestCase):
             job = next(iter(answers))
             bad = answers[job][1].replace(b"\t\tPATH =>", b"\t\tOSLogRateLimit => 0\n\t\tPATH =>")
             loaded = answers[job][1]
+            invoke_cli.side_effect = AssertionError("CLI invoked after ownership changed")
             for args in ((), ("uninstall",)):
-                for case, output, _ in self.malformed_jobs(loaded):
+                for case, output, stage in self.malformed_jobs(loaded):
                     with self.subTest(case=case, args=args), patch.dict(answers, {job: (0, output, b"")}):
-                        with self.assertRaises(RuntimeError):
+                        with self.rejected_identity(stage):
                             runner.call(*args)
                         invoke_cli.assert_not_called()
                 with patch.dict(answers, {job: (0, bad, b"")}):
@@ -343,109 +377,323 @@ class Checks(unittest.TestCase):
             answers[ready] = 0, b"", b""
             probe = runtime.probe
 
-            def after_readiness(*args, **kwargs):
-                result = probe(*args, **kwargs)
-                if args == ready:
-                    answers[job] = 0, loaded[:-2], b""
-                return result
+            for case, changed, stage in self.malformed_jobs(loaded):
+                def after_readiness(*args, **kwargs):
+                    result = probe(*args, **kwargs)
+                    if args == ready:
+                        self.assertEqual(kwargs, {"env": runner.environment("reopen"), "cwd": runner.root})
+                        answers[job] = 0, changed, b""
+                    return result
 
-            with patch.dict(answers), patch.object(runtime, "probe", side_effect=after_readiness):
-                with self.assertRaises(RuntimeError):
-                    runner.call()
-                self.assertEqual(answers[job][1], loaded[:-2])
-                invoke_cli.assert_not_called()
+                with self.subTest(after_readiness=case), patch.dict(answers), \
+                     patch.object(runtime, "probe", side_effect=after_readiness):
+                    with self.rejected_identity(stage, after_readiness=True):
+                        runner.call()
+                    self.assertEqual(answers[job][1], changed)
+                    invoke_cli.assert_not_called()
+            invoke_cli.side_effect = None
             invoke_cli.return_value = subprocess.CompletedProcess((), 0, b"saved link", b"")
-            self.assertEqual(runner.call(), b"saved link")
-            self.assertEqual(runner.call("uninstall"), b"saved link")
-            for recorded, phase in zip(invoke_cli.call_args_list, ("reopen", "uninstall")):
-                self.assertEqual(recorded.args[0], str(runner.cli))
-                env = recorded.kwargs["env"]
-                self.assertNotIn("PIXEL_AGENT_PALS_SOURCE", env)
-                self.assertEqual(env["CLAUDE_CONFIG_DIR"], str(runner.root / f"{phase}-claude"))
+            for output in self.admitted_jobs(loaded, runner.home):
+                invoke_cli.reset_mock()
+                with patch.dict(answers, {job: (0, output, b"")}):
+                    self.assertEqual(runner.call(), b"saved link")
+                    self.assertEqual(runner.call("uninstall"), b"saved link")
+                self.assertEqual(invoke_cli.call_count, 2)
+                for recorded, phase, args in zip(invoke_cli.call_args_list, ("reopen", "uninstall"), ((), ("uninstall",))):
+                    env = runner.environment(phase)
+                    self.assertNotIn("PIXEL_AGENT_PALS_SOURCE", env)
+                    self.assertEqual(env["CLAUDE_CONFIG_DIR"], str(runner.root / f"{phase}-claude"))
+                    self.assertEqual(recorded.args, (str(runner.cli), *args))
+                    self.assertEqual(recorded.kwargs, {"env": env, "cwd": runner.root, "timeout": 15})
 
     def test_invoke(self):
-        invoke = self.runtime.invoke
-        timeout = subprocess.TimeoutExpired("fixture", 90)
-        interrupted = KeyboardInterrupt("fixture")
-        gone = ProcessLookupError("fixture")
-        denied = PermissionError("fixture")
-        unavailable = FileNotFoundError("fixture")
-        for failure, reaped, signal_error, spawn_error, expected, steps in (
-            (timeout, False, None, None, timeout, ["communicate", "kill group", "wait"]),
-            (interrupted, False, None, None, interrupted, ["communicate", "check child", "kill group", "wait"]),
-            (interrupted, True, None, None, interrupted, ["communicate", "wait"]),
-            (interrupted, "unconfirmed", None, None, interrupted, ["communicate", "check child", "wait"]),
-            (interrupted, "exited", None, None, interrupted, ["communicate", "check child", "wait"]),
-            (timeout, False, gone, None, timeout, ["communicate", "kill group", "wait"]),
-            (timeout, False, denied, None, denied, ["communicate", "kill group", "kill child", "wait"]),
-            (None, False, None, unavailable, unavailable, []),
-            (None, False, None, None, None, ["communicate"]),
+        runtime = self.runtime
+        runner = runtime.Run(self.root, "a" * 40)
+        install = ("/bin/sh", str(runner.script), "--local", "--port", "7357")
+        gone = ProcessLookupError("private fixture")
+        denied = PermissionError("private fixture")
+        raw = KeyboardInterrupt("private fixture")
+        lost = ChildProcessError("private fixture")
+        missing = FileNotFoundError("private fixture")
+        probe_args = ("/bin/launchctl", "print", runner.domain)
+        signals = (*runtime.r.SIGNALS, signal.SIGALRM)
+        for case, command, budget, outcome, steps in (
+            ("int", install, 90, KeyboardInterrupt, "read group wait ps pause ps"),
+            ("exited term", install, 90, KeyboardInterrupt, "read group wait ps pause ps"),
+            ("spawn hup", install, 90, KeyboardInterrupt, "group wait ps pause ps"),
+            ("before spawn", install, 90, KeyboardInterrupt, ""),
+            ("deadline", install, 90, subprocess.TimeoutExpired, "read read group wait ps pause ps"),
+            ("deadline repeated term", install, 90, subprocess.TimeoutExpired, "read read group wait ps pause ps"),
+            ("group gone", install, 90, subprocess.TimeoutExpired, "read read group wait ps"),
+            ("group denied", install, 90, denied, "read read group child wait"),
+            ("failed wait", install, 90, lost, "read read group wait"),
+            ("lost status", install, 90, lost, "read"),
+            ("raw interrupt", install, 90, raw, "read"),
+            ("already reaped", install, 90, RuntimeError, "read"),
+            ("unknown completion", install, 90, RuntimeError, "read"),
+            ("bad PID", install, 90, RuntimeError, ""),
+            ("auto reap", install, 90, RuntimeError, ""),
+            ("spawn failed", install, 90, missing, ""),
+            ("nested", install, 90, RuntimeError, ""),
+            ("completed int", install, 90, KeyboardInterrupt, "read ps pause ps"),
+            ("close int", install, 90, KeyboardInterrupt, "read ps pause ps"),
+            ("bad snapshot", install, 90, RuntimeError, "read read group wait ps"),
+            ("incomplete snapshot", install, 90, RuntimeError, "read read group wait ps"),
+            ("observer failed", install, 90, RuntimeError, "read read group wait ps"),
+            ("observer stderr", install, 90, RuntimeError, "read read group wait ps"),
+            ("observer timed out", install, 90, subprocess.TimeoutExpired, "read read group wait ps"),
+            ("helper persists", install, 90, TimeoutError, "read read group wait ps pause ps pause"),
+            ("retry success", (str(runner.cli),), 15, None, "read read"),
+            ("native success", (str(runner.cli),), 15, None, "read"),
+            ("uninstall", (str(runner.cli), "uninstall"), 15, None, "read"),
+            ("native install failure", install, 90, 1, "read read group child wait"),
+            ("native uninstall failure", (str(runner.cli), "uninstall"), 15, 1, "read read group child wait"),
+            ("probe", probe_args, 6, None, "read"),
         ):
-            with self.subTest(failure=failure, reaped=reaped, signal_error=signal_error, spawn_error=spawn_error):
-                child = MagicMock(pid=4242, returncode=None)
-                child.__enter__.return_value = child
-                running = {"leader", "helper"}
+            with self.subTest(case=case):
+                handler = {
+                    "int": signal.SIGINT, "exited term": signal.SIGTERM, "spawn hup": signal.SIGHUP,
+                    "completed int": signal.SIGINT, "close int": signal.SIGINT, "before spawn": signal.SIGINT,
+                    "deadline repeated term": signal.SIGTERM,
+                }.get(case)
+                previous = {sig: Mock() for sig in signals}
+                handlers = {**previous, signal.SIGCHLD: signal.SIG_IGN if case == "auto reap" else signal.SIG_DFL}
+                leader = "exited" if case == "exited term" else "running"
+                helper = True
+                clock = 0.0
+                slices = []
+                observations = 0
+                native_failure = outcome == 1
+                deadline_cases = {"deadline", "deadline repeated term", "group gone", "group denied",
+                                  "failed wait", "bad snapshot", "incomplete snapshot", "observer failed",
+                                  "observer stderr", "observer timed out", "helper persists"}
+                native_entry = handler or native_failure or case == "native success"
                 calls = []
+                child = MagicMock(pid=1 if case == "bad PID" else 4242, returncode=None)
+                child.__enter__.return_value = child
+                env = {"HOME": str(self.root)}
+                stdout, stderr = b"fixture stdout\xff", b"fixture stderr\xfe"
+
+                def complete():
+                    nonlocal leader
+                    leader, child.returncode = "reaped", 7
+                    return stdout, stderr
 
                 def communicate(*, timeout):
-                    self.assertEqual(timeout, 90)
-                    calls.append("communicate")
-                    if failure:
-                        if reaped:
-                            running.remove("leader")
-                        if reaped is True:
-                            child.returncode = 0
-                        raise failure
-                    child.returncode = 7
-                    return b"fixture stdout\xff", b"fixture stderr\xfe"
+                    nonlocal clock
+                    calls.append("read")
+                    slices.append(timeout)
+                    if len(slices) > 2:
+                        self.fail("command deadline restarted")
+                    if case == "raw interrupt":
+                        complete()
+                        raise raw
+                    if case == "lost status":
+                        raise lost
+                    if case == "unknown completion":
+                        return stdout, stderr
+                    if handler and case not in ("close int", "deadline repeated term"):
+                        try:
+                            handlers[handler](handler, None)
+                        except KeyboardInterrupt:
+                            # CPython may reap while unwinding communicate().
+                            complete()
+                            raise
+                        if case == "completed int":
+                            return complete()
+                    elif case == "already reaped":
+                        complete()
+                    elif case in ("uninstall", "probe", "close int", "native success") or (case == "retry success" and len(slices) == 2):
+                        return complete()
+                    if case in deadline_cases or native_failure:
+                        clock = budget - 0.125 if len(slices) == 1 else clock + timeout
+                    else:
+                        clock += timeout
+                    raise subprocess.TimeoutExpired(command, timeout, output=stdout, stderr=stderr)
 
-                def check_child(pid, flags):
-                    self.assertEqual((pid, flags), (4242, os.WNOHANG))
-                    calls.append("check child")
-                    if reaped == "unconfirmed":
-                        raise ChildProcessError
-                    if reaped == "exited":
-                        return pid, 0
-                    return 0, 0
+                def repeat_signal():
+                    if handler:
+                        handlers[handler](handler, None)
 
                 def kill_group(pid, sig):
+                    nonlocal leader, helper
                     self.assertEqual((pid, sig), (4242, signal.SIGKILL))
-                    self.assertIn("leader", running)
-                    calls.append("kill group")
-                    if signal_error is not denied:
-                        running.clear()
-                    if signal_error:
-                        raise signal_error
+                    self.assertIn(leader, ("running", "exited"))
+                    self.assertNotIn("group", calls)
+                    calls.append("group")
+                    repeat_signal()
+                    if case == "group denied" or native_failure:
+                        raise denied
+                    leader = "exited"
+                    if case == "group gone":
+                        helper = False
+                        raise gone
 
                 def kill_child():
-                    calls.append("kill child")
-                    running.remove("leader")
+                    nonlocal leader
+                    self.assertIn(leader, ("running", "exited"))
+                    calls.append("child")
+                    leader = "exited"
 
-                def wait():
-                    self.assertNotIn("leader", running)
+                def wait(*, timeout=None):
+                    nonlocal leader, clock
+                    self.assertEqual(leader, "exited")
+                    self.assertEqual(timeout, 5)
                     calls.append("wait")
+                    repeat_signal()
+                    if case == "failed wait":
+                        raise lost
+                    clock += 1
+                    leader, child.returncode = "reaped", -signal.SIGKILL
+                    return child.returncode
+
+                def snapshot(args, **kwargs):
+                    nonlocal observations, helper
+                    self.assertEqual(leader, "reaped")
+                    calls.append("ps")
+                    observations += 1
+                    repeat_signal()
+                    remaining = (4 if "wait" in calls else 5) - 0.5 * (observations - 1)
+                    if case == "helper persists" and observations == 2:
+                        remaining = 1
+                    self.assertEqual(args, ("/bin/ps", "-A", "-o", "pgid="))
+                    self.assertEqual(kwargs, {"stdin": subprocess.DEVNULL, "stdout": subprocess.PIPE,
+                                              "stderr": subprocess.PIPE, "env": runtime.SYSTEM,
+                                              "cwd": "/", "timeout": remaining})
+                    if case == "observer timed out":
+                        raise subprocess.TimeoutExpired(args, remaining)
+                    helper = helper and (observations == 1 or case == "helper persists")
+                    listing = b" 900\n\t73\n" + (b"4242\n" if helper else b"")
+                    if case == "bad snapshot":
+                        listing += b"+4242\n"
+                    if case == "incomplete snapshot":
+                        listing = b"73\n"
+                    error = b"private fixture" if case == "observer stderr" else b""
+                    return subprocess.CompletedProcess(args, int(case == "observer failed"), listing, error)
+
+                def sleep(duration):
+                    nonlocal clock
+                    calls.append("pause")
+                    self.assertEqual(duration, 0.5)
+                    clock += 3 if case == "helper persists" else duration
+
+                def spawn_child(*_, **__):
+                    if case == "spawn failed":
+                        raise missing
+                    if case == "nested":
+                        runtime.invoke(*command, env=env, cwd=self.root, timeout=budget)
+                    if case == "spawn hup":
+                        repeat_signal()
+                    return child
+
+                def get_handler(sig):
+                    if sig == signal.SIGCHLD and case == "before spawn":
+                        repeat_signal()
+                    return handlers[sig]
 
                 child.communicate.side_effect = communicate
-                child.kill.side_effect = kill_child
                 child.wait.side_effect = wait
-                with patch("subprocess.Popen", return_value=child, side_effect=spawn_error) as spawn, \
-                     patch("os.killpg", side_effect=kill_group), patch("os.waitpid", side_effect=check_child):
-                    if expected is None:
-                        result = invoke("fixture", env={}, cwd=self.root, timeout=90)
+                child.kill.side_effect = kill_child
+                if case == "close int":
+                    child.stdout.close.side_effect = repeat_signal
+                action = runtime.probe if case == "probe" else runtime.invoke
+                kwargs = {"env": env, "cwd": self.root}
+                if case != "probe":
+                    kwargs["timeout"] = budget
+                with patch("subprocess.Popen", side_effect=spawn_child) as spawn, \
+                     patch("subprocess.run", side_effect=snapshot), patch("os.getpgrp", return_value=900), \
+                     patch("os.killpg", side_effect=kill_group), patch("signal.getsignal", side_effect=get_handler), \
+                     patch("signal.signal", side_effect=handlers.__setitem__) as register, \
+                     patch("time.monotonic", side_effect=lambda: clock), patch("time.sleep", side_effect=sleep):
+                    if native_entry and not native_failure:
+                        original = action
+                        def action(*args, **kwargs):
+                            with patch.object(runtime, "native", side_effect=lambda: original(*args, **kwargs)):
+                                return runtime.native_main()
+
+                    if native_failure:
+                        native_run = Mock()
+                        if case == "native install failure":
+                            native_run.install.side_effect = lambda: action(*command, **kwargs)
+                        else:
+                            native_run.call.side_effect = lambda *_: action(*command, **kwargs)
+                        with patch.object(runtime, "preflight", return_value=self.root), \
+                             patch.object(runtime, "event", return_value="a" * 40), \
+                             patch.object(runtime, "Run", return_value=native_run), \
+                             redirect_stdout(StringIO()) as output, redirect_stderr(StringIO()) as error:
+                            self.assertEqual(runtime.native_main(), 1)
+                        if case == "native install failure":
+                            native_run.observe.assert_not_called()
+                            native_run.call.assert_not_called()
+                            markers = ["fail native", "skipped cleanup"]
+                        else:
+                            native_run.call.assert_called_once_with("uninstall")
+                            markers = ["fail uninstall", "fail native", "fail cleanup"]
+                        native_run.cleanup.assert_not_called()
+                        self.assertEqual(output.getvalue().splitlines()[-len(markers):], markers)
+                        self.assertNotIn("pass native", output.getvalue())
+                        self.assertNotIn("pass cleanup", output.getvalue())
+                        self.assertNotIn("private fixture", output.getvalue())
+                        self.assertEqual(error.getvalue(), "")
+                    elif outcome is None:
+                        result = action(*command, **kwargs)
                         self.assertEqual((result.args, result.returncode, result.stdout, result.stderr),
-                                         (("fixture",), 7, b"fixture stdout\xff", b"fixture stderr\xfe"))
+                                         (command, 7, stdout, stderr))
                     else:
-                        with self.assertRaises(type(expected)) as caught:
-                            invoke("fixture", env={}, cwd=self.root, timeout=90)
-                        self.assertIs(caught.exception, expected)
-                self.assertEqual(calls, steps)
-                spawn.assert_called_once_with(("fixture",), env={}, cwd=self.root, stdin=subprocess.DEVNULL,
-                                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
-                if spawn_error is None:
-                    child.__enter__.assert_called_once()
-                    child.__exit__.assert_called_once()
-                if failure and not reaped and signal_error is not denied:
-                    self.assertEqual(running, set())
+                        expected = outcome if isinstance(outcome, type) else type(outcome)
+                        with self.assertRaises(expected) as caught:
+                            action(*command, **kwargs)
+                        if isinstance(outcome, BaseException):
+                            self.assertIs(caught.exception, outcome)
+                        elif outcome is subprocess.TimeoutExpired and case != "observer timed out":
+                            self.assertEqual((caught.exception.cmd, caught.exception.timeout), (command, budget))
+                            self.assertEqual((caught.exception.stdout, caught.exception.stderr), (stdout, stderr))
+                    if native_entry:
+                        self.assertEqual(register.call_args_list, [
+                            call(sig, runtime.r.request_timeout if sig == signal.SIGALRM else runtime.interrupt)
+                            for sig in signals
+                        ] + [call(sig, previous[sig]) for sig in reversed(signals)])
+                        self.assertEqual({sig: handlers[sig] for sig in signals}, previous)
+                    else:
+                        register.assert_not_called()
+                self.assertEqual(calls, steps.split())
+                if case in ("auto reap", "before spawn"):
+                    spawn.assert_not_called()
+                else:
+                    spawn.assert_called_once_with(command, env=env, cwd=self.root, stdin=subprocess.DEVNULL,
+                                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
+                if case not in ("auto reap", "before spawn", "spawn failed", "nested"):
+                    child.stdout.close.assert_called_once_with()
+                    child.stderr.close.assert_called_once_with()
+                child.poll.assert_not_called()
+                child.__exit__.assert_not_called()
+                expected_slices = [0.25] * steps.split().count("read")
+                if case in deadline_cases or native_failure:
+                    expected_slices[1] = 0.125
+                self.assertEqual(slices, expected_slices)
+                if case in ("int", "exited term", "spawn hup", "completed int", "close int",
+                            "deadline", "deadline repeated term", "group gone"):
+                    self.assertFalse(helper)
+
+        previous = {sig: Mock() for sig in signals}
+        handlers = previous.copy()
+        changed = []
+
+        def partial_setup(sig, handler):
+            changed.append(sig)
+            handlers[sig] = handler
+            if sig == signal.SIGALRM and handler is runtime.r.request_timeout:
+                raise denied
+
+        with patch("signal.getsignal", side_effect=handlers.__getitem__), patch("signal.signal", side_effect=partial_setup), \
+             patch.object(runtime, "native") as native, self.assertRaises(PermissionError) as caught:
+            runtime.native_main()
+        self.assertIs(caught.exception, denied)
+        native.assert_not_called()
+        self.assertEqual(handlers, previous)
+        self.assertEqual(changed, list(signals) + list(reversed(signals)))
+        with self.assertRaises(KeyboardInterrupt):
+            runtime.interrupt()
 
     def test_cleanup(self):
         runtime = self.runtime
