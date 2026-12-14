@@ -724,6 +724,7 @@ def build_snapshot():
     shown = {agent["sessionId"] for agent, _ in accepted}
     found = {}
     codex_home = codex_folder()
+    # The live poll thread collects Codex rows. HTTP details use the published rows.
     codex_rows = codex.read(now, studio=True)
     for sid, row in codex_rows.items():
         a, cwd, *_ = row
