@@ -83,7 +83,8 @@ def refresh():
     except Exception as e:
         message = NOT_FOUND if isinstance(e, FileNotFoundError) else BLOCKED if isinstance(e, PermissionError) else UNREADABLE
         if shared["state"].get("error") != message:  # once per outage, not every 10 seconds
-            print(f"{type(e).__name__}: {e} (running {sys.executable})", file=sys.stderr, flush=True)
+            kind = {agents._ClaudeNotFound: FileNotFoundError, agents._ProjectsBlocked: PermissionError}.get(type(e), type(e))
+            print(f"{kind.__name__}: {e} (running {sys.executable})", file=sys.stderr, flush=True)
         with _state_lock:
             shared["state"] = {**shared["state"], "error": message}
         return

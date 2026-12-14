@@ -1,5 +1,5 @@
 """Checks for the server, the key, the QR code and the poller. Run with the others: python3 tests/test_agents.py"""
-import http.client, json, os, tempfile, threading, time
+import contextlib, http.client, io, json, os, sys, tempfile, threading, time
 from unittest import mock
 
 import agents, qr
@@ -321,17 +321,39 @@ def test_blocked_folder_says_so():
             probe.assert_called_once_with()
 
 
+def test_claude_outage_diagnostics():
+    cases = (
+        (None, board.NOT_FOUND, "FileNotFoundError", "claude"),
+        ("/x/claude", board.BLOCKED, "PermissionError", "Claude projects are blocked"),
+    )
+    for command, message, name, reason in cases:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = use_root(tmp)
+            prior = {"rooms": [{"project": "kept", "agents": []}]}
+            with mock.patch.object(board, "shared", {"state": prior, "previous": None}), \
+                    mock.patch.dict(os.environ, CODEX_HOME=str(root / "absent-codex")), \
+                    mock.patch.object(agents, "listing", LISTING), mock.patch.object(agents, "claude", return_value=command), \
+                    mock.patch.object(agents.os, "listdir", side_effect=PermissionError("projects")) as listdir, \
+                    mock.patch.object(agents.subprocess, "run") as run, contextlib.redirect_stderr(io.StringIO()) as log:
+                for count in (1, 2):
+                    board.refresh()
+                    assert board.shared["state"] == {**prior, "error": message}
+                    assert log.getvalue() == f"{name}: {reason} (running {sys.executable})\n", log.getvalue()
+                    assert listdir.call_count == (count if command else 0)
+                    run.assert_not_called()
+
+
 def test_a_studio_without_claude_code_is_empty_not_broken():
     with tempfile.TemporaryDirectory() as tmp:
         root = use_root(tmp)
-        board.make_server("127.0.0.1", 0).server_close()
         reply = text("hi")
-        reply["timestamp"], reply["sessionId"] = time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime()), "s1"
+        reply["timestamp"], reply["sessionId"] = time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime(NOON)), "s1"
         reply["message"].update({"id": "m1", "usage": {"input_tokens": 42}})
         transcript(root, "-x-app", "s1", [reply])
         rows = [{"sessionId": "s1", "cwd": "/x/app", "name": "Alpha", "status": "busy", "pid": 7}]
         done = type("Done", (), {"stdout": json.dumps(rows)})
-        with mock.patch.dict(board.shared, previous=None), mock.patch.object(agents, "PLAN", root / "plan.json"):
+        with mock.patch.object(board, "shared", {"state": {}, "previous": None}), \
+                mock.patch.object(agents, "PLAN", root / "plan.json"), mock.patch.object(agents.time, "time", return_value=NOON):
             with mock.patch.object(agents, "listing", lambda: []):
                 board.refresh()
             empty = {k: v for k, v in board.shared["state"].items() if k != "now"}  # what main shows with no agents
