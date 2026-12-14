@@ -364,6 +364,7 @@ function goneNow(id, dt) {
   room.agents = room.agents.filter((a) => a.id !== id);
   fades.delete(room.project);
   if (!room.agents.length) data.rooms = data.rooms.filter((r) => r !== room);
+  if (panel.open && openId === id && shown?.team) showPanel(id);
   return true;
 }
 
