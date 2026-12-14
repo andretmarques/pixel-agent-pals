@@ -98,6 +98,12 @@ function resets(at) {
   return days >= 1 ? `resets ${when.toLocaleDateString([], { weekday: 'long' })} ${clockTime(at)}` : `resets at ${clockTime(at)}`;
 }
 const PLAN = { hours: '5-hour limit', week: 'Weekly limit' };
+const usageRows = () => (data.usage ?? []).map(({ provider, limits }) => {
+  const claude = provider === 'claude', windows = Object.keys(PLAN).filter((key) => limits?.[key]?.used != null);
+  return { provider, label: claude ? 'Claude Code' : 'Codex log limits', limits: windows.map((key) => [key, limits[key]]),
+    note: claude ? (windows.length ? '' : 'To see how much of your Claude plan is used, turn on the status line. The README says how.')
+      : 'A fork can copy an older reading. Check Codex for current limits.', tokens: claude && data.tokens?.total ? data.tokens : null };
+});
 const prName = (link) => { const [, repo, n] = link.match(/github\.com\/[^/]+\/([^/]+)\/pull\/(\d+)/) ?? []; return repo ? `${repo} #${n}` : link; };
 
 /** Places a node in art pixels, measured from the corner of a room or the lobby. */
@@ -494,29 +500,24 @@ function labels() {
   if (focused && document.activeElement?.dataset?.open !== focused) stage.querySelector(`[data-open="${CSS.escape(focused)}"]`)?.focus({ preventScroll: true });
 }
 
-function meter(label, used) {
-  const row = el('span', `row bar${used >= 80 ? ' high' : ''}`, el('span', 'to', label), el('span', 'time', `${used}%`));
-  row.style.setProperty('--fill', `${Math.max(2, used)}%`);
+function boardBar(label, value, fill, high = false) {
+  const row = el('span', `row bar${high ? ' high' : ''}`, el('span', 'to', label), el('span', 'time', value));
+  row.style.setProperty('--fill', `${fill}%`);
   return row;
 }
 
 function whiteboard() {
-  const t = data.today, board = $('.board'), top = t?.projects?.[0]?.seconds, tokens = data.tokens?.total, limits = data.plan ?? {};
-  const said = [t?.seconds ? `${worked(t.seconds)} worked` : 'no work yet', tokens ? `${count(tokens)} tokens` : '',
-    ...Object.entries(limits).map(([k, v]) => `${v.used}% of the ${PLAN[k].toLowerCase()} used`)].filter(Boolean).join(', ');
-  board.setAttribute('aria-label', `Today, ${said}. Opens the list for the day.`);
-  if (plan.compact) {
-    board.replaceChildren(el('b', '', 'Today'));
-    return;
-  }
+  const t = data.today, board = $('.board'), rows = usageRows(), claude = rows.find((row) => row.provider === 'claude');
+  const tokens = claude?.tokens?.total, limits = claude?.limits ?? [], codex = rows.some((row) => row.provider === 'codex');
+  const said = [t?.seconds ? `${worked(t.seconds)} worked` : 'no work yet', tokens ? `${count(tokens)} Claude tokens` : '',
+    ...limits.map(([key, v]) => `Claude ${PLAN[key].toLowerCase()}, ${v.used}% used`)].filter(Boolean).join(', ');
+  board.setAttribute('aria-label', `Today, ${said}. ${codex ? 'Codex log limits in Today. ' : ''}Opens the list for the day.`);
+  if (plan.compact) return board.replaceChildren(el('b', '', 'Today'));
   board.replaceChildren(el('span', 'row head', el('b', '', 'Today'), t?.seconds ? el('b', 'time', worked(t.seconds)) : ''),
-    tokens ? el('span', 'row', el('span', 'to', 'Tokens'), el('span', 'time', count(tokens))) : '',
-    ...Object.entries(limits).map(([k, v]) => meter(k === 'hours' ? 'Plan, 5 hours' : 'Plan, week', v.used)),
-    ...(t?.seconds ? t.projects.map((p) => {
-      const row = el('span', 'row bar', el('span', 'to', p.project), el('span', 'time', worked(p.seconds)));
-      row.style.setProperty('--fill', `${Math.max(4, Math.round((100 * p.seconds) / top))}%`);
-      return row;
-    }) : [el('span', 'row', 'No work yet')]));
+    tokens ? el('span', 'row', el('span', 'to', 'Claude tokens'), el('span', 'time', count(tokens))) : '',
+    ...limits.map(([key, v]) => boardBar(key === 'hours' ? 'Claude, 5 hours' : 'Claude, week', `${v.used}%`, Math.max(2, v.used), v.used >= 80)),
+    ...(t?.seconds ? t.projects.map((p) => boardBar(p.project, worked(p.seconds),
+      Math.max(4, Math.round((100 * p.seconds) / t.projects[0].seconds)))) : [el('span', 'row', 'No work yet')]));
   // Only whole rows: the ones that do not fit are left out.
   while (board.lastChild !== board.firstChild && board.scrollHeight > board.clientHeight) board.lastChild.remove();
 }
@@ -860,11 +861,12 @@ function swap(inside, close) {
 /** Each list in the dialog: the id of the button that opens it, and its title and rows. */
 const LISTS = {
   '#today': () => {
-    const t = data.today, parts = [heading('Today')], tokens = data.tokens, limits = Object.entries(data.plan ?? {});
-    parts.push(limits.length
-      ? el('section', '', el('h3', '', 'Your plan'), el('ul', '', ...limits.map(([k, v]) => el('li', 'line', el('span', 'to', `${PLAN[k]}, ${resets(v.resets)}`), el('span', 'time', `${v.used}% used`)))))
-      : el('p', 'note', 'To see how much of your Claude plan is used, turn on the status line. The README says how.'));
-    if (tokens?.total) parts.push(el('p', 'note', `${count(tokens.total)} tokens sent and received today, not counting what was reread from the cache.`));
+    const t = data.today, rows = usageRows(), tokens = rows.find((row) => row.provider === 'claude')?.tokens;
+    const parts = [heading('Today'), ...rows.map(({ provider, label, note, limits, tokens }) => el('section', '', el('h3', '', label),
+      limits.length ? el('ul', '', ...limits.map(([key, v]) => el('li', 'line',
+        el('span', 'to', `${PLAN[key]}, ${resets(v.resets)}`), el('span', 'time', `${v.used}% ${provider === 'claude' ? 'used' : 'reported'}`)))) : '',
+      note ? el('p', 'note', note) : '',
+      tokens ? el('p', 'note', `${count(tokens.total)} tokens sent and received today, not counting what was reread from the cache.`) : ''))];
     if (!t?.seconds) return [...parts, el('p', 'note', 'No work yet.')];
     const all = t.projects.flatMap((p) => p.agents.flatMap((a) => a.spans ?? [])), now = data.now ?? Date.now() / 1000;
     const from = Math.min(now - 3600, ...all.map(([start]) => start)), span = Math.max(1, now - from);
@@ -882,7 +884,7 @@ const LISTS = {
       el('p', 'line note', el('span', '', `From ${clockTime(from)}`), el('span', '', 'to now')));
     for (const p of t.projects) {
       const used = tokens?.projects?.find((x) => x.project === p.project)?.tokens;
-      parts.push(el('section', '', el('h3', 'line', el('span', 'to', p.project), el('span', 'time', used ? `${count(used)} tokens · ${worked(p.seconds)}` : worked(p.seconds))),
+      parts.push(el('section', '', el('h3', 'line', el('span', 'to', p.project), el('span', 'time', used ? `${count(used)} Claude tokens · ${worked(p.seconds)}` : worked(p.seconds))),
         el('ul', '', ...p.agents.map((a) => el('li', 'day', el('span', 'line', el('span', 'to', `${a.name} · ${familyLabel(a.family)}`), el('span', 'time', worked(a.seconds))), strip(a.spans))))));
     }
     return parts;

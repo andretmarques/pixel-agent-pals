@@ -45,7 +45,7 @@ Both tools show desks, a Today timeline, the last message and helpers when their
 | Sessions | `claude agents --json` and local transcripts | Recent session logs and the local session index |
 | Front desk | Questions and permission prompts reported as waiting | Supported command approval requests |
 | Panel details | Recent steps, context usage and pull request links when available | Latest usable assistant update or completed reply, plus context usage when reported |
-| Work and plan usage | Work timeline, tokens and optional plan limits | Work timeline |
+| Work and plan usage | Work timeline, Claude tokens and optional plan limits | Work timeline and recent rate-limit reports |
 | Project coordinator and links | Local project threads. **Open in Claude** when Remote Control supplies a link | **Open in Codex** for eligible local threads |
 
 Codex’s question form stays in the Codex session. See [optional setup](#optional-setup) for custom folders, Claude Code plan figures and Remote Control links.
@@ -91,7 +91,7 @@ Native Codex helpers follow their recorded parent, including through another hel
 
 Pick the project you want to check, then open a desk for details that may be hidden in a crowded room. If you switch among folders, Claude Code uses the project its recent tool calls touched and Codex uses the working folder in its newest log. Clones of the same Git repository share a room. If two projects have the same folder name, the second also shows its parent folder.
 
-A session keeps the name you gave it, falling back to the tool’s session title or its first request. For example, Pals shortens `a Supercalifragilisticexpialidocious breaks` to `a Supercalifragilistice…` and `================ERROR: fix the login page` to `ERROR: fix the login…`. A web address in those names usually shows just the site. `Open example.com./guide now` becomes `Open example.com now`. [Which addresses can keep the path](SECURITY.md#what-is-exposed)
+A session keeps the name you gave it, falling back to the tool’s session title or its first request. For example, Pals shortens `a Supercalifragilisticexpialidocious breaks` to `a Supercalifragilistice…` and `================ERROR: fix the login page` to `ERROR: fix the login…`. A web address in those names usually shows just the site. `Open example.com./guide now` becomes `Open example.com now`. [Which addresses can keep the path](SECURITY.md#what-is-exposed) In a custom title, `See **one.example/demo** now` becomes `See **one.example** now`. A first request gives `See one.example now`.
 
 If Claude Code’s projects folder is slow to open at login, you can still open Codex desks and read their replies. A desk can appear in No project until the studio can read its project name.
 
@@ -111,9 +111,9 @@ A Claude project coordinator stands in the room with the most of its threads on 
 
 ### Review the day and find an idle agent
 
-Tap **Today** to see how long your agents worked today and on which projects. On larger screens, when calls crowd the front desk, look for the small **Today** button above sound. The panel shows a timeline by agent, how many tokens Claude Code sent and received without cached rereads, and when each limit resets if you added the [Claude Code status line](#claude-code-plan-figures).
+Tap **Today** to see how long your agents worked today and on which projects. On larger screens, when calls crowd the front desk, look for the small **Today** button above sound. The panel labels each provider and keeps one timeline for both. Claude Code shows its token counts and gets its plan limits from the optional [status line](#claude-code-plan-figures). Codex can show five-hour and weekly percentages from recent local logs without extra setup. Today shows when each limit resets and clears the reading at that time. A fork can copy an older reading, so check Codex for your current limits.
 
-![The Today panel shows Claude Code plan limits and tokens above project totals and the timeline for each agent](docs/today.png)
+![The Today panel shows Claude Code token and plan figures and reported Codex limits above a shared project timeline](docs/today.png)
 
 *Use the timeline to see where time went earlier in the day.*
 
@@ -221,7 +221,7 @@ If another app takes the port while the demo starts, rerun the same command with
 
 ### Claude Code plan figures
 
-Add the Pals status line to `~/.claude/settings.json` to see how much of your Claude plan's 5-hour and weekly limits you have used.
+Add the Pals status line to `~/.claude/settings.json` to see how much of your Claude plan's 5-hour and weekly limits you have used. Codex limit reports come from recent local logs and need no status-line setup.
 
 ```json
 "statusLine": { "type": "command", "command": "pixel-agent-pals statusline" }
@@ -246,7 +246,7 @@ Export the same `PIXEL_AGENT_PALS_HOME` in every fresh shell that reopens, updat
 
 ## Privacy
 
-Pals reads the tools' files on your computer and serves a local read-only page. Use Claude Code or Codex to reply to questions, approve commands or change files. Add the Claude Code status line only if you want to share your plan figures with the studio.
+Pals reads the tools' files on your computer and serves a local read-only page. Use Claude Code or Codex to reply to questions, approve commands or change files. Today can show Claude Code token totals and plan figures, and the limit percentages and reset times reported by Codex logs. Pals uses Codex logs updated in the last 24 hours.
 
 The link contains a random key. Anyone who can reach your studio and has the link can see project names, agent activity and the last message shown in a panel. The studio rejects requests with the wrong key. It uses plain HTTP, so someone on an untrusted network could read the traffic and the key. Use `pixel-agent-pals start --local` on those networks. Uninstalling and reinstalling replaces the key and clears saved studio data. [Exactly what the studio reads and shares](SECURITY.md)
 

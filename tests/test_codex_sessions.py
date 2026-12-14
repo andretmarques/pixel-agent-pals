@@ -112,7 +112,7 @@ def test_studio_codex_fields():
             assert (detail["steps"], detail["pulls"]) == ([], [])
             assert "MARKER" not in json.dumps([state, detail])
             assert "Visible reply." not in json.dumps(state)
-            read.assert_called_once_with(now, studio=True)
+            read.assert_called_once_with(studio=True, snapshot_time=now)
             projects.assert_not_called()
         agents.record(agents.HISTORY, None, state, now)
         agents.record(agents.HISTORY, state, {"rooms": [], "home": []}, now + 10)
@@ -239,7 +239,7 @@ def test_no_codex_changes_nothing():
             (home / "auth.json").write_text("{}")
             (home / "sessions").mkdir()
             empty = without_now()
-            with mock.patch.object(codex, "read", return_value={}):
+            with mock.patch.object(codex, "read", return_value=codex._StudioRows(limits=None)):
                 claude_only = without_now()
             assert missing == blocked == empty == claude_only
 
@@ -405,10 +405,12 @@ def test_codex_work_reaches_the_day_recap():
             (_, working), = agents.people(agents.snapshot())
             a = {**working, "id": "cx", "family": "codex-sol", "since": NOON - 100}
             idle = {**a, "state": "Idle", "since": NOON + 10, "done": True}
-            with mock.patch.object(codex, "read", return_value={"cx": (a, "/x/app", [], [], None)}):
+            working_rows = codex._StudioRows({"cx": (a, "/x/app", [], [], None)}, limits=None)
+            idle_rows = codex._StudioRows({"cx": (idle, "/x/app", [], [], None)}, limits=None)
+            with mock.patch.object(codex, "read", return_value=working_rows):
                 first = {**agents.snapshot(), "now": NOON}
             agents.record(agents.HISTORY, None, first, NOON)
-            with mock.patch.object(codex, "read", return_value={"cx": (idle, "/x/app", [], [], None)}):
+            with mock.patch.object(codex, "read", return_value=idle_rows):
                 second = {**agents.snapshot(), "now": NOON + 20}
             agents.record(agents.HISTORY, first, second, NOON + 20)
         assert [(x["id"], x["project"], x["family"], x["seconds"]) for x in lines_of(agents.HISTORY)] == [
@@ -442,7 +444,8 @@ def test_codex_refresh_faster_than_claude():
                 state = agents.snapshot()
                 best["codex"] = min(best["codex"], time.process_time() - start)
                 assert len(agents.people(state)) == 200, "Codex snapshot must show 200 agents"
-        with mock.patch.object(agents, "listing", return_value=rows), mock.patch.object(codex, "read", return_value={}):
+        with mock.patch.object(agents, "listing", return_value=rows), \
+                mock.patch.object(codex, "read", return_value=codex._StudioRows(limits=None)):
             for _ in range(3):
                 agents._digests.clear()
                 agents._followed.clear()
