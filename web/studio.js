@@ -730,7 +730,7 @@ async function showPanel(id) {
   openId = id;
   if (lead || (again && shown?.team)) {   // keep the coordinator's link while its tag is still on screen
     panelFloor = request;
-    fillLead(shown = lead ?? shown, lead ? '' : 'All the threads it started here have closed.');
+    fillLead(shown = lead ?? shown, lead ? '' : 'Its local desks are empty.');
     if (!panel.open) panel.showModal();
     return;
   }
@@ -821,7 +821,7 @@ function fillLead(a, note) {
   face.width = portrait.width; face.height = portrait.height; face.getContext('2d').drawImage(portrait, 0, 0); face.setAttribute('aria-hidden', 'true');
   const project = projectOf(a.id), parts = [el('div', 'who', face, el('div', '', heading(a.name), el('p', '', [a.model, project].filter(Boolean).join(' · '))))];
   if (note) parts.push(el('p', 'asking', note));
-  parts.push(el('div', `facts ${stateClass(a)}`, el('span', 'state', a.activity || a.state)));
+  if (!note) parts.push(el('div', `facts ${stateClass(a)}`, el('span', 'state', a.activity || a.state)));
   const visit = visits.get(a.id), thread = visit && everyone().find((t) => t.id === visit.id);
   if (thread && !note) parts.push(el('p', 'asking', `${visit.kind === 'ask' ? 'Standing with' : visit.kind === 'ticket' ? 'Handing a ticket to' : 'Looking in on'} ${thread.name}${visit.kind === 'ask' ? ', which needs you' : ''}`));
   parts.push(el('p', 'note', 'It runs in the cloud, so this computer only sees the threads it started here. When there\'s room, it walks over to them, and waits beside one that needs you.'));
