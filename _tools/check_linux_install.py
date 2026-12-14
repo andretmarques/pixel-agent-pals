@@ -168,10 +168,6 @@ def reserve() -> Account:
     raise RuntimeError
 
 
-class CreationFailed(RuntimeError):
-    """The creator exited after it may have changed the account database."""
-
-
 def provision(account: Account) -> None:
     require(re.fullmatch(r"pals[a-f0-9]{12}", account.name)
             and 20000 <= account.uid <= 29999 and account.uid != os.getuid()
@@ -187,15 +183,12 @@ def provision(account: Account) -> None:
     except subprocess.TimeoutExpired:
         print("fail creator-unconfirmed", flush=True)
         raise
-    # Only an orderly timeout return (124) or a useradd exit can support reconciliation.
     if not 0 <= result.returncode <= 124:
         print("fail creator-unconfirmed", flush=True)
-        raise subprocess.CalledProcessError(result.returncode, result.args)
-    require(result.returncode not in (4, 9))
     if result.returncode == 124:
         print("fail creator-timeout", flush=True)
-    if result.returncode != 0:
-        raise CreationFailed
+    result.check_returncode()
+    require(lookup(account) == account)
 
 
 def fixture_env(account):
@@ -215,11 +208,16 @@ def as_fixture(account, *argv, **options):
 
 def start_manager(account: Account) -> None:
     deadline = time.monotonic() + 30
+    require(not present(account.runtime) and not present(account.linger))
     as_fixture(account, "/usr/bin/chmod", "0700", str(account.home), deadline=deadline)
     require(as_fixture(account, "/usr/bin/stat", "-c", "%a", str(account.home), deadline=deadline).stdout == b"700\n")
     require(lookup(account) == account)
+    require(manager_state(account, deadline) == b"inactive\n"
+            and not present(account.runtime) and not present(account.linger))
     admin(LOGINCTL, "enable-linger", account.name, deadline=deadline)
     require(lookup(account) == account)
+    check_linger(account)
+    runtime_present(account, private=True)
     admin(SYSTEMCTL, "start", account.manager, deadline=deadline)
     while True:
         if manager_state(account, deadline) == b"active\n":
@@ -240,13 +238,19 @@ def service_paths(home):
     return data, home / ".local/bin/pixel-agent-pals", user_units / UNIT, user_units / "default.target.wants" / UNIT
 
 
-def runtime_present(account):
+def runtime_present(account, *, private=False):
     try:
         info = account.runtime.lstat()
     except FileNotFoundError:
         return False
-    require(info.st_uid == account.uid and stat.S_ISDIR(info.st_mode))
+    require(info.st_uid == account.uid and stat.S_ISDIR(info.st_mode)
+            and (not private or stat.S_IMODE(info.st_mode) == 0o700))
     return True
+
+
+def check_linger(account: Account) -> None:
+    info = account.linger.lstat()
+    require(info.st_uid == 0 and stat.S_ISREG(info.st_mode))
 
 
 def unit_properties(*names, deadline=None):
@@ -262,8 +266,7 @@ def stop_manager(account: Account) -> None:
     require(lookup(account, home_required=False) == account)
     runtime_present(account)
     if present(account.linger):
-        info = account.linger.lstat()
-        require(info.st_uid == 0 and stat.S_ISREG(info.st_mode))
+        check_linger(account)
         try:
             admin(LOGINCTL, "disable-linger", account.name)
         except Exception as error:
@@ -330,15 +333,7 @@ def exercise(account: Account, archive: bytes) -> None:
     first = None
     try:
         with stage("provision"):
-            try:
-                provision(account)
-            except CreationFailed:
-                # The pre-creation absence checks and two passwd lookups bound adoption.
-                try:
-                    owned = records(account) != (None, None) and lookup(account, home_required=False) == account
-                except Exception:
-                    print("fail ownership", flush=True)
-                raise
+            provision(account)
             owned = True
         try:
             interrupt_deferred = False
@@ -614,6 +609,7 @@ def reopen(port: int, key: str, pid: int) -> None:
         elif row["now"] > previous:
             require(main_pid(deadline) == pid and proc_env.read_bytes() == before
                     and not any(present(path) for path in missing))
+            require(saved_link(result.stdout) == (port, key))
             return
         else:
             require(row["now"] == previous)
