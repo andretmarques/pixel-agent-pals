@@ -77,27 +77,24 @@ def _scan(path, want):
 def _pieces(path, state, limit=float("inf")):
     """Whole lines of a log from state.offset on, in pieces of at most PIECE bytes or of one longer line, each ending at a newline.
     state.offset moves past a piece before it is yielded. A half-written last line waits for its end. At most `limit` bytes are read,
-    but a line that is begun is finished."""
+    but a line that is begun is finished. File I/O errors propagate as OSError."""
     done = 0
-    try:
-        with open(path, "rb") as f:
-            while done < limit:
-                f.seek(state.offset)
-                want = min(PIECE, limit - done)
-                chunk = f.read(want)
-                cut = chunk.rfind(b"\n") + 1
-                if not cut and len(chunk) == want:
-                    chunk += f.readline(LINE_LIMIT - want)
-                    # shortcut: a line longer than LINE_LIMIT is not read, its rest is read as a broken line
-                    cut = len(chunk) if chunk.endswith(b"\n") or len(chunk) == LINE_LIMIT else 0
-                if not cut:
-                    return  # the end of the log, or a line still being written
-                done += len(chunk)
-                state.offset += cut
-                if chunk.endswith(b"\n", 0, cut):
-                    yield chunk[:cut]
-    except OSError:
-        return
+    with open(path, "rb") as f:
+        while done < limit:
+            f.seek(state.offset)
+            want = min(PIECE, limit - done)
+            chunk = f.read(want)
+            cut = chunk.rfind(b"\n") + 1
+            if not cut and len(chunk) == want:
+                chunk += f.readline(LINE_LIMIT - want)
+                # shortcut: a line longer than LINE_LIMIT is not read, its rest is read as a broken line
+                cut = len(chunk) if chunk.endswith(b"\n") or len(chunk) == LINE_LIMIT else 0
+            if not cut:
+                return  # the end of the log, or a line still being written
+            done += len(chunk)
+            state.offset += cut
+            if chunk.endswith(b"\n", 0, cut):
+                yield chunk[:cut]
 
 
 PATHS, LOOKUPS, LONGEST = 20, 256, 512  # paths read per call, folders searched per transcript, longest path searched: a transcript can hold any number
@@ -171,7 +168,6 @@ class _Followed:
         self.launched, self.finished = {}, set()  # task id -> launch time, and task ids
         self.waiting, self.newest = {}, (0, False)  # check id -> number of its call, and (number, failed) of the newest check that has a result
         self.titles = {}  # kind of title record -> its newest readable title
-        self.whole = True  # whether the last read reached the end of the log
 
 
 _followed = {}  # log -> _Followed
@@ -218,11 +214,12 @@ def _note(state, rec):
 
 
 def follow(path):
-    """What a log says about its background commands, checks and title: the launch times of the commands still running, oldest first,
-    whether the newest check that has a result failed, and the title to show: the newest custom title, else the newest AI title,
-    None when there is none. A long one is read over several calls: until its end, nothing runs and nothing failed, since a later line may
-    say so. Only what is new is read. What was read is kept until the log is rewritten, or is gone (forgotten on the next refresh), or
-    nobody has changed it for a day and it was read to its end, under READ."""
+    """Return running command launch times (oldest first), whether the newest check with a result failed, and the title.
+    Use the newest custom title, else the newest AI title, else None. On I/O interruption or at the read limit (even on the
+    last byte), return (None, False, title). A complete log with no running commands returns [] for commands.
+    A missing log returns ([], False, None). Resume at the saved offset unless the log was rewritten shorter.
+    A refresh forgets deleted logs and checkpoints below READ after KEEP_SECONDS without a change, keeping positive
+    checkpoints for listed logs whose current read is incomplete."""
     try:
         path.stat()  # a log that is gone gets no state
         state = _followed.setdefault(path, _Followed())
@@ -233,7 +230,15 @@ def follow(path):
                 with _naming:
                     _names.pop(path, None)  # read from its start: its first request may be another one now
             start, whole = state.offset, True  # whole: this read reached the end of the log
-            for piece in _pieces(path, state):
+            pieces = _pieces(path, state)
+            while True:
+                try:
+                    piece = next(pieces, None)
+                except OSError:
+                    whole = False
+                    break
+                if piece is None:
+                    break
                 for line in piece.split(b"\n"):
                     if not (FOLLOW.search(line) or state.waiting and any(i.decode(errors="replace") in state.waiting for i in RESULT_ID.findall(line))):
                         continue
@@ -247,7 +252,6 @@ def follow(path):
                     whole = False
                     break
             title = next((state.titles[k] for k in TITLES if k in state.titles), None)
-            state.whole = whole
             if not whole:
                 return None, False, title  # None: the log was not read to its end, so nothing is known about its commands
             return sorted(t for k, t in state.launched.items() if k not in state.finished and t), state.newest[1], title
@@ -564,7 +568,14 @@ USAGE_KEYS = ("input_tokens", "output_tokens", "cache_creation_input_tokens")  #
 def _read_usage(path, state, limit, day):
     """Adds the token counts of the replies of `day` written since the last read, at most `limit` bytes. Returns the bytes read."""
     start = state.offset
-    for piece in _pieces(path, state, limit):
+    pieces = _pieces(path, state, limit)
+    while True:
+        try:
+            piece = next(pieces, None)
+        except OSError:
+            break
+        if piece is None:
+            break
         for line in piece.split(b"\n"):
             if b'"usage"' not in line or b'"assistant"' not in line:
                 continue
@@ -701,10 +712,13 @@ def build_snapshot():
     listed = [(agent, transcript(agent["sessionId"])) for agent in rows]  # one search of the projects folder serves both
     gone = replaced([log for _, log in listed])
     accepted, seats, claude_roots = [], [], {}
+    retry = set()
     for agent, log in listed:
         if coordinator(log) in gone:  # its project was deleted and made again: the threads leave with their coordinator
             continue
         seen = _cached(log)
+        if log and not seen["whole"]:
+            retry.add(log)
         a = describe(agent, now, sessions, log, seen)
         accepted.append((agent.copy(), a["subagents"]))
         key = "claude:" + a["id"]
@@ -768,11 +782,10 @@ def build_snapshot():
     for sid in [k for k, v in _rooms.items() if v[1] < now - KEEP_SECONDS]:  # not on one missed listing: the agent may be back
         del _rooms[sid]
     if here:
-        # A log that is gone (modified() is 0) is forgotten now. A log nobody changed for a day is forgotten when its offset is under READ, which
-        # means it was read to its end: a longer one would be read from its start again over several refreshes if its agent came back
+        # Keep long checkpoints and short ones that this refresh can resume. Forget deleted logs immediately.
         for log, f in list(_followed.items()):
             changed = modified(log)
-            if now - changed > KEEP_SECONDS and (not changed or f.offset < READ):
+            if now - changed > KEEP_SECONDS and (not changed or (f.offset < READ and (not f.offset or log not in retry))):
                 _followed.pop(log, None)
     with_leads(rooms)
     state = {"now": now, "today": None, "tokens": None if here else tokens(now, here=False), "plan": plan(now) if here else None,

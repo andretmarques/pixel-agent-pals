@@ -1,10 +1,202 @@
 """Checks for following a log line by line. Run with the others: python3 tests/test_agents.py"""
-import json, os, tempfile, threading, time
+import io, json, os, tempfile, threading, time
+from contextlib import contextmanager, ExitStack
 from pathlib import Path
 from unittest import mock
 
-import agents
+import agents, places
 from test_agents import call, compact, finished, launch, lines_of, make_repo, text, transcript, use_root, user
+
+
+def _transcript_pieces(at):
+    prefix = [launch("fixture", at), {"type": "custom-title", "customTitle": "Fixture title"}, text("padding " * 100)]
+    suffix = [call("Bash", "check", command="pytest"), {
+        "type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "check", "content": "fixture", "is_error": True}]},
+    }]
+    return tuple(b"".join(compact(record).encode() + b"\n" for record in records) for records in (prefix, suffix))
+
+
+class _TranscriptRead:
+    def __init__(self, path, stop_at, fault=None):
+        self.path, self.stop_at, self.fault = path, stop_at, fault
+        self.seeks, self.errors = [], 0
+
+    def interrupt(self, operation):
+        if self.fault == operation:
+            self.errors += 1
+            raise OSError(f"transcript {operation} interrupted")
+
+    def open(self, path, mode):
+        if path != self.path or mode != "rb":
+            return open(path, mode)
+        self.interrupt("open")
+        probe = self
+
+        class Reader(io.BufferedReader):
+            def seek(self, offset):
+                probe.seeks.append(offset)
+                if offset == probe.stop_at:
+                    probe.interrupt("seek")
+                return super().seek(offset)
+
+            def read(self, size):
+                if self.tell() == probe.stop_at:
+                    probe.interrupt("read")
+                return super().read(size)
+
+        return Reader(io.FileIO(path))
+
+
+@contextmanager
+def _follow_fixture(reader):
+    with mock.patch.object(agents, "PIECE", reader.stop_at), \
+            mock.patch.object(agents, "open", reader.open, create=True), \
+            mock.patch.object(agents, "_scan", side_effect=lambda *args: iter(())), \
+            mock.patch.dict(agents._followed, clear=True), mock.patch.dict(agents._names, clear=True), \
+            mock.patch.dict(agents._digests, clear=True):
+        yield
+
+
+def test_follow_retries_io_errors():
+    at = 1_700_000_000
+    prefix, suffix = _transcript_pieces(at)
+    p, n = len(prefix), len(prefix) + len(suffix)
+    assert (p, n) == (1171, 1439)
+    for fault in ("read", "seek", "open"):
+        with tempfile.TemporaryDirectory() as tmp:
+            log = Path(tmp) / "fixture.jsonl"
+            log.write_bytes(prefix + suffix)
+            mtime = log.stat().st_mtime_ns
+            reader = _TranscriptRead(log, p, fault)
+            real, results = agents.follow, []
+
+            def follow(path):
+                result = real(path)
+                results.append(result)
+                return result
+
+            with _follow_fixture(reader), mock.patch.object(agents, "follow", follow):
+                incomplete = agents._cached(log)
+                opened = fault != "open"
+                assert reader.seeks == ([0, p] if opened else []) and reader.errors == 1
+                assert agents._followed[log].offset == (p if opened else 0)
+                assert log not in agents._digests, "an interrupted read cannot cache the prefix"
+                title = "Fixture title" if opened else None
+                assert results == [(None, False, title)]
+                assert (incomplete["whole"], incomplete["tasks"], incomplete["trouble"], incomplete["title"]) == (False, [], False, title)
+
+                reader.fault = None
+                reader.seeks.clear()
+                resumed = agents._cached(log)
+                assert reader.seeks == ([p, n] if opened else [0, p, n])
+                assert log.stat().st_mtime_ns == mtime
+                assert (resumed["whole"], resumed["tasks"], resumed["trouble"], resumed["title"]) == (True, [at], True, "Fixture title")
+                assert results[-1] == ([at], True, "Fixture title")
+                reader.seeks.clear()
+                assert agents._cached(log) is agents._digests[log][1] is resumed
+                assert not reader.seeks and len(results) == 2
+
+
+def test_follow_limit_boundaries():
+    at = 1_700_000_000
+    prefix, suffix = _transcript_pieces(at)
+    p = len(prefix)
+    for tail in (suffix, b""):
+        with tempfile.TemporaryDirectory() as tmp:
+            log = Path(tmp) / "fixture.jsonl"
+            log.write_bytes(prefix + tail)
+            n, mtime = len(prefix + tail), log.stat().st_mtime_ns
+            reader = _TranscriptRead(log, p)
+            real, results = agents.follow, []
+
+            def follow(path):
+                result = real(path)
+                results.append(result)
+                return result
+
+            with _follow_fixture(reader), mock.patch.object(agents, "READ", p), mock.patch.object(agents, "follow", follow):
+                incomplete = agents._cached(log)
+                assert reader.seeks == [0] and agents._followed[log].offset == p
+                assert results == [(None, False, "Fixture title")]
+                assert (incomplete["whole"], incomplete["tasks"], incomplete["trouble"], incomplete["title"]) == (False, [], False, "Fixture title")
+                assert log not in agents._digests
+
+                reader.seeks.clear()
+                resumed = agents._cached(log)
+                assert reader.seeks == ([p, n] if tail else [p])
+                assert log.stat().st_mtime_ns == mtime
+                assert (resumed["whole"], resumed["tasks"], resumed["trouble"], resumed["title"]) == (True, [at], bool(tail), "Fixture title")
+                assert agents._digests[log][1] is resumed
+
+
+def test_aged_follow_retry():
+    now = int(time.time())
+    at = now - 60
+    prefix, suffix = _transcript_pieces(at)
+    p = len(prefix)
+    old = now - 2 * agents.KEEP_SECONDS
+    for next_step in ("finish", "unlist", "delete"):
+        with tempfile.TemporaryDirectory() as tmp, ExitStack() as stack:
+            root = Path(tmp)
+            log = root / "projects" / "-x-app" / "aged.jsonl"
+            log.parent.mkdir(parents=True)
+            log.write_bytes(prefix + suffix)
+            os.utime(log, (old, old))
+            mtime = log.stat().st_mtime_ns
+            codex_home = root / "codex"
+            codex_home.mkdir()
+            reader = _TranscriptRead(log, p, "read")
+            rows = [{"sessionId": "aged", "cwd": tmp, "name": "x", "status": "idle", "pid": 1}]
+            describe = agents.describe
+
+            def describe_then_delete(agent, now, sessions, path, seen):
+                row = describe(agent, now, sessions, path, seen)
+                assert path == log and not seen["whole"]
+                assert 0 < agents._followed[log].offset < log.stat().st_size
+                log.unlink()
+                return row
+
+            stack.enter_context(_follow_fixture(reader))
+            stack.enter_context(mock.patch.multiple(
+                agents, PROJECTS=root / "projects", DATA=root, PLAN=root / "plan.json", HISTORY=root / "history.jsonl", _lookup=None,
+            ))
+            stack.enter_context(mock.patch.multiple(places, HISTORY=agents.HISTORY, _loaded=[False]))
+            stack.enter_context(mock.patch.dict(os.environ, {"CODEX_HOME": str(codex_home)}))
+            for cache in (agents._rooms, agents._labels, agents._known, agents.codex._cache):
+                stack.enter_context(mock.patch.dict(cache, clear=True))
+            stack.enter_context(mock.patch.object(agents, "listing", return_value=rows))
+            stack.enter_context(mock.patch.object(agents, "session_info", return_value={"aged": {"nameSource": "derived"}}))
+            stack.enter_context(mock.patch.object(agents, "coordinator", return_value=None))
+            stack.enter_context(mock.patch.object(agents, "replaced", return_value=set()))
+            stack.enter_context(mock.patch.object(agents, "recent_leads", return_value={}))
+            if next_step == "delete":
+                stack.enter_context(mock.patch.object(agents, "describe", describe_then_delete))
+
+            def shown():
+                state = agents.snapshot()
+                return next(row for row in state["home"] + [a for room in state["rooms"] for a in room["agents"]] if row["id"] == "aged")
+
+            first = shown()
+            assert (first["state"], first["trouble"], first["name"]) == ("Idle", False, "Fixture title")
+            assert reader.seeks == [0, p] and reader.errors == 1
+            assert log not in agents._digests
+            if next_step == "delete":
+                assert log not in agents._followed, "deletion wins even for a listed incomplete checkpoint"
+                continue
+            assert log in agents._followed and agents._followed[log].offset == p, "the current refresh keeps the aged incomplete checkpoint"
+
+            reader.fault = None
+            reader.seeks.clear()
+            if next_step == "unlist":
+                rows.clear()
+                agents.snapshot()
+                assert not reader.seeks and log not in agents._digests
+            else:
+                second = shown()
+                assert (second["state"], second["trouble"], second["name"]) == ("Waiting", True, "Fixture title")
+                assert reader.seeks == [p, len(prefix + suffix)] and log.stat().st_mtime_ns == mtime
+                assert agents._digests[log][1]["tasks"] == [at]
+            assert log not in agents._followed
 
 
 def test_an_agent_whose_command_still_runs_is_waiting():
@@ -279,15 +471,22 @@ def test_a_log_nobody_has_changed_for_a_day_is_forgotten():
 
 
 def test_a_long_whole_log_nobody_lists_for_a_day_keeps_its_place():
-    starts, pieces = [], agents._pieces
+    starts, results = [], []
+    pieces, real = agents._pieces, agents.follow
 
     def counted(path, state, *limit):
         if path == log and not state.offset:
             starts.append(path)
         yield from pieces(path, state, *limit)
 
+    def follow(path):
+        result = real(path)
+        if path == log:
+            results.append(result)
+        return result
+
     with tempfile.TemporaryDirectory() as tmp, mock.patch.object(agents, "PIECE", 1000), mock.patch.object(agents, "READ", 3000), \
-            mock.patch.object(agents, "_pieces", counted):
+            mock.patch.object(agents, "_pieces", counted), mock.patch.object(agents, "follow", follow):
         root, now = use_root(tmp), time.time()
         transcript(root, "-x-app", "long", [launch("t1", now - 60), call("Bash", "b1", command="pytest"), *[text("x" * 300) for _ in range(60)]])
         log = root / "projects" / "-x-app" / "long.jsonl"
@@ -296,7 +495,9 @@ def test_a_long_whole_log_nobody_lists_for_a_day_keeps_its_place():
         agents.listing = listed
         for _ in range(20):
             agents.snapshot()
-        assert agents._followed[log].whole and agents._followed[log].offset == log.stat().st_size >= agents.READ
+        commands, _, _ = results[-1]
+        assert commands is not None
+        assert agents._followed[log].offset == log.stat().st_size >= agents.READ
         os.utime(log, (time.time() - 2 * agents.KEEP_SECONDS,) * 2)
         agents.listing = lambda: []
         agents.snapshot()
@@ -312,8 +513,9 @@ def test_a_half_read_log_that_is_deleted_is_forgotten_on_the_next_refresh():
         root = use_root(tmp)
         transcript(root, "-x-app", "half", [text("x" * 300) for _ in range(60)])
         log = root / "projects" / "-x-app" / "half.jsonl"
-        agents.follow(log)
-        assert not agents._followed[log].whole
+        commands, _, _ = agents.follow(log)
+        assert commands is None
+        assert 0 < agents._followed[log].offset < log.stat().st_size
         log.unlink()
         agents.listing = lambda: []
         agents.snapshot()
@@ -321,19 +523,31 @@ def test_a_half_read_log_that_is_deleted_is_forgotten_on_the_next_refresh():
 
 
 def test_a_second_reader_cannot_mark_a_half_read_digest_whole():
-    with tempfile.TemporaryDirectory() as tmp, mock.patch.object(agents, "PIECE", 1000), mock.patch.object(agents, "READ", 3000):
-        root = use_root(tmp)
-        transcript(root, "-x-app", "race", [launch("t1", time.time() - 60)] + [text("x" * 300) for _ in range(60)])
-        log = root / "projects" / "-x-app" / "race.jsonl"
+    at = 1_700_000_000
+    prefix, suffix = _transcript_pieces(at)
+    with tempfile.TemporaryDirectory() as tmp:
+        log = Path(tmp) / "race.jsonl"
+        log.write_bytes(prefix + suffix)
+        reader = _TranscriptRead(log, len(prefix))
+        real = agents.follow
 
-        def another_thread_reads_on(path):  # runs inside digest, after its own follow
-            while not agents._followed[path].whole:
-                agents.follow(path)
-            return []
+        def finish_before_digest(path):
+            first = real(path)
+            assert first[0] is None
+            assert not agents._followed[path].lock.locked()
+            second = real(path)
+            assert second == ([at], True, "Fixture title")
+            return first
 
-        with mock.patch.object(agents, "recent_projects", another_thread_reads_on):
-            agents._cached(log)
-        assert len(agents._cached(log)["tasks"]) == 1, "a digest from a half read is not kept, also when the log is whole by then"
+        with _follow_fixture(reader), mock.patch.object(agents, "READ", len(prefix)):
+            with mock.patch.object(agents, "follow", side_effect=finish_before_digest) as follow:
+                incomplete = agents._cached(log)
+            follow.assert_called_once_with(log)
+            assert log not in agents._digests, "the later completion cannot cache the first incomplete digest"
+            assert (incomplete["whole"], incomplete["tasks"], incomplete["trouble"], incomplete["title"]) == (False, [], False, "Fixture title")
+            resumed = agents._cached(log)
+            assert (resumed["whole"], resumed["tasks"], resumed["trouble"], resumed["title"]) == (True, [at], True, "Fixture title")
+            assert agents._cached(log) is agents._digests[log][1] is resumed
 
 
 def test_a_notice_the_agent_quotes_does_not_finish_a_command():
