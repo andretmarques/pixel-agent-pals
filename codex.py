@@ -9,11 +9,12 @@ from collections import namedtuple
 from contextlib import suppress
 from datetime import datetime
 from decimal import Decimal
-from itertools import islice
+from itertools import chain, islice
 from pathlib import Path
 
 import agents  # looked up at call time: agents.py will import this module
 import helpers
+import shell
 from clean import INVISIBLE, PREFIX, _asked, _condense, _headline, _shorten, _title
 from common import codex_folder, parse
 from turns import describe_tool
@@ -48,7 +49,7 @@ JS_VALUE = re.compile(rf"{JS_GAP}:({JS_GAP}(?:\({JS_GAP})*)({JS_STRINGS})({JS_GA
 JS_REGEX = re.compile(r"/(?![/*])(?:[^/\\[\r\n\u2028\u2029]|\\[^\r\n\u2028\u2029]|\[(?:[^\]\\\r\n\u2028\u2029]|\\[^\r\n\u2028\u2029])*\])*/\w*")
 JS_CLOSE = {"(": ")", "[": "]", "{": "}"}
 WAITING = "Waiting for your answer"
-RootFacts = namedtuple("RootFacts", "sid ctx cwd asked life doing ask steps message context pulls calls reports")
+RootFacts = namedtuple("RootFacts", "sid ctx cwd asked life doing ask steps message context pulls calls reports trouble")
 HelperFacts = namedtuple("HelperFacts", "sid ctx parent nickname")
 
 
@@ -260,6 +261,25 @@ def _text(value):
     return value if isinstance(value, str) else ""
 
 
+def _command(item):
+    """Keep direct argv as words; only a recognized shell operand is script text."""
+    command = item.get("command")
+    if not isinstance(command, list):
+        return _text(command)
+    if not command or any(not isinstance(word, str) or "\0" in word for word in command) or not command[0].strip():
+        return ""
+    name = command[0].rsplit("/", 1)[-1]
+    if name in shell.SHELLS:
+        if len(command) >= 3 and command[1] in ("-c", "-lc") and command[2].strip():
+            return command[2]
+        return ""
+    if re.match(r"(?:ba|da|z)?sh\s", name) or (
+        len(command) > 1 and name not in shell.LOOKERS and re.fullmatch(r"-[A-Za-z]*c", command[1].strip())
+    ):
+        return ""
+    return command
+
+
 def _changes(item):
     changes = item.get("changes")
     if isinstance(changes, list):
@@ -267,9 +287,9 @@ def _changes(item):
     return iter(_dict(changes))
 
 
-def _step(kind, item):
+def _step(kind, item, command):
     if kind == "CommandExecution":
-        name, inp = "Bash", {"description": _text(item.get("command"))}
+        name, inp = "Bash", {"description": " ".join(command) if isinstance(command, list) else command}
     elif kind == "FileChange":
         path = next((p for p in _changes(item) if isinstance(p, str) and p.strip()), "")
         name, inp = "Edit", {"file_path": path}
@@ -317,12 +337,45 @@ def _windows(reading):
     return tuple((name, used, resets) for name, (used, resets) in windows.items())
 
 
-def _call_paths(kind, item):
+def _call_paths(kind, item, command):
     if kind == "CommandExecution":
-        paths = agents._paths([_text(item.get("cwd")), _text(item.get("command"))])
+        cwd = _text(item.get("cwd"))
+        if isinstance(command, list):
+            paths = (word for word in chain((cwd,), command) if word.startswith(("/", "~/")))
+        else:
+            paths = agents._paths([cwd, command])
     else:
         paths = (p for p in _changes(item) if isinstance(p, str) and p.strip())
     return tuple(p for p in islice(paths, agents.PATHS) if len(p) < agents.LONGEST)
+
+
+def _pull_made(command):
+    if isinstance(command, str):
+        return bool(agents.PULL_MADE.search(command))
+    if command[0].rsplit("/", 1)[-1] != "gh":
+        return False
+    if command[1:3] == ["pr", "create"]:
+        return bool(agents.PULL_MADE.match("gh pr create"))
+    if len(command) < 3 or command[1] != "api":
+        return False
+    endpoint = command[2]
+    if not re.fullmatch(r"/?repos/[A-Za-z0-9._-]+/[A-Za-z0-9._-]+/pulls", endpoint):
+        return False
+    words = islice(command, 3, None)
+    marker = ""
+    for option in words:
+        if option == "-XPOST":
+            marker = option
+        elif option in ("-X", "--method") and next(words, None) == "POST":
+            marker = "-X POST"
+        elif option in ("-f", "-F", "--field", "--raw-field"):
+            field = next(words, "")
+            if not 0 < field.find("=") < len(field) - 1:
+                return False
+            marker = "-f"
+        else:
+            return False
+    return bool(marker and agents.PULL_MADE.match(f"gh api {endpoint} {marker}"))
 
 
 def _safe_path(path, home):
@@ -414,7 +467,7 @@ def _parse(path, size, now):
     life = ctx = doing = ask = None
     outputs, looked, current = set(), False, True
     steps, pulls, calls, reports = [], [], [], []
-    context = message = None
+    context = message = trouble = None
     remaining = agents.LOOK_BACK
     for rec in _scan(tail, WANT):
         top, p = rec.get("type"), _payload(rec)
@@ -422,15 +475,23 @@ def _parse(path, size, now):
         item = _dict(p.get("item")) if top == "event_msg" and kind == "item_completed" else {}
         what = item.get("type")
         if isinstance(what, str) and what in DOING:
+            command = _command(item) if what == "CommandExecution" else ""
+            if what == "CommandExecution" and trouble is None:
+                code = item.get("exit_code", item.get("exitCode"))
+                if type(code) is int and command:
+                    runs_check = (shell._runs_check(command) if isinstance(command, str)
+                                  else shell._checks_words(command, direct=True))
+                    if runs_check:
+                        trouble = code != 0
             if len(steps) < 8:
-                steps.append(_step(what, item))
+                steps.append(_step(what, item, command))
             if remaining:
                 remaining -= 1
                 if what != "McpToolCall":
-                    calls.append((what == "FileChange", _call_paths(what, item)))
+                    calls.append((what == "FileChange", _call_paths(what, item, command)))
             if what == "CommandExecution" and len(pulls) < agents.PULLS:
                 output = _text(item.get("aggregated_output")) or _text(item.get("aggregatedOutput"))
-                if output and agents.PULL_MADE.search(_text(item.get("command"))):
+                if output and _pull_made(command):
                     link = agents.PULL.search(output[:20_000])
                     if link and link[0] not in pulls:
                         pulls.append(link[0])
@@ -470,7 +531,7 @@ def _parse(path, size, now):
                 if why:
                     ask = (agents._when(rec), why)
     return RootFacts(sid, _slim(ctx or first), meta.get("cwd"), asked, life, doing, ask, steps, message,
-                     context, pulls, calls, tuple(reports))
+                     context, pulls, calls, tuple(reports), bool(trouble))
 
 
 # One snapshot thread caches facts or None by path and version. I/O failures are retried.
@@ -502,7 +563,7 @@ def _root_agent(facts, size, mtime, now, names):
     return {"id": sid, "name": name or facts.asked or "Unnamed agent", "family": family(model), "model": (_title(model) if model else None) or "Unknown model",
              "effort": ctx.get("effort"), "state": state,
              "activity": "" if state == "Idle" else ask[1] if state == "Needs you" else facts.doing or "Thinking",
-             "done": state == "Idle" and ended and life[0] == "task_complete", "context": None, "trouble": False, "pulls": [],
+             "done": state == "Idle" and ended and life[0] == "task_complete", "context": None, "trouble": state != "Needs you" and facts.trouble, "pulls": [],
              "progress": None, "since": float(next(s for s in stamps if s is not None)), "link": None, "action": "codex", "subagents": [], "lead": None, "team": None}
 
 

@@ -62,7 +62,8 @@ def test_studio_codex_helpers():
         write_log(home, "root", running(ev("task_complete", -agents.HOME_SECONDS - 1)), now)
         write_log(home, "worker", running(test_codex.asked("Helper 1")), now)
         for i, parent in enumerate(("root", "helper-0", "root")):
-            write_log(home, f"helper-{i}", [ctx("gpt-6-luna", "low")], now - 120,
+            write_log(home, f"helper-{i}", [ctx("gpt-6-luna", "low"),
+                      item("CommandExecution", 2, command=["ruff", "check"], exit_code=1)], now - 120,
                       test_codex.spawned(parent, f"Helper {i + 1}"))
         write_log(home, "orphan", running(), now, test_codex.spawned("absent", "Orphan"))
         for listing, ids in ((None, ["root", "worker"]), ([claude], ["claude", "root", "worker"])):
@@ -70,6 +71,7 @@ def test_studio_codex_helpers():
                 state = agents.snapshot()
                 detail = agents.detail("root")
                 assert [h["name"] for h in detail["subagents"]] == ["Helper 1", "Helper 2", "Helper 3"]
+                assert detail["trouble"] is False and all("trouble" not in h for h in detail["subagents"])
                 desks = [a for _, a in agents.people(state)]
                 assert sorted(a["id"] for a in desks) == ids
                 assert next(a for a in desks if a["id"] == "root")["subagents"] == detail["subagents"]
@@ -99,6 +101,10 @@ def test_studio_codex_fields():
             ev("message", 10, role="assistant", content=hidden),
             ri("message", 11, role="assistant", content=[{"type": "input_text", "text": "MARKER-INPUT"}, []]),
             ri("message", 12, role="assistant", content=hidden[0]),
+            item("CommandExecution", 13, command=["/bin/zsh", "-lc", "pytest -q /srv/MARKER-TEST/path",
+                                                   "MARKER-POSITIONAL"], aggregated_output="MARKER-FAILURE", exit_code=2),
+            ev("token_count", 10, rate_limits={"limit_id": "codex", "primary": {
+                "window_minutes": 300, "used_percent": 11, "resets_at": now + 60, "account": "MARKER-ACCOUNT"}}),
         ), now)
         with mock.patch.object(agents, "listing", return_value=None), mock.patch.object(codex, "read", wraps=codex.read) as read, \
                 mock.patch.object(codex, "_projects", wraps=codex._projects) as projects, mock.patch.object(agents.time, "time", return_value=now):
@@ -110,6 +116,8 @@ def test_studio_codex_fields():
             assert detail == agents.detail("root")
             assert desk["context"] == detail["context"] == 0.25, (desk["context"], detail["context"])
             assert (detail["steps"], detail["pulls"]) == ([], [])
+            assert desk["trouble"] is detail["trouble"] is True
+            assert state["usage"] == [{"provider": "codex", "limits": {"hours": {"used": 11, "resets": now + 60}}}]
             assert "MARKER" not in json.dumps([state, detail])
             assert "Visible reply." not in json.dumps(state)
             read.assert_called_once_with(studio=True, snapshot_time=now)

@@ -45,3 +45,20 @@ def test_a_huge_command_is_read_quickly():
                 comment_runs = agents._runs_check("# make\n" + start + piece * (2_000_000 // len(piece)))
             assert runs is True, (piece, start)
             assert comment_runs is False, (piece, start)
+
+
+def test_direct_checks():
+    import shell
+
+    runs = [["python3", "-m", "pytest"], ["npm", "run", "build"], ["make", "install"],
+            ["/a b/pytest", "-q"], ["runner", "x" * 199_986, "pytest"]]
+    mentions = [["python", "-m", "pip", "install", "pytest"], ["npm", "install", "jest"],
+                ["grep", "-c", "pytest"], ["printf", "data\npytest", "data;pytest"],
+                ["pytest -q"], ["runner", " pytest "], ["runner", "data;pytest"],
+                ["env", "bash", "-nc", "pytest"], ["runner", "x" * 199_987, "pytest"],
+                ["runner", *[""] * 200_000, "pytest"]]
+    assert all(agents._runs_check(c) for c in ("bash -nc 'pytest'", "bash -o pipefail -c 'npm test'",
+                                               'bash -eo pipefail -c "npm test | tail"'))
+    for expected, commands in ((True, runs), (False, mentions)):
+        for words in commands:
+            assert shell._checks_words(words, direct=True) is expected, (expected, words[0], len(words))

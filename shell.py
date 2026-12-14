@@ -13,6 +13,8 @@ SHELL = re.compile(r"(?:^|[\s;&|(/])(?:ba|da|z)?sh(?!\S)[^;&|\n]*$")
 SHELL_C = re.compile(r"\b(?:ba|da|z)?sh(?:\s+[\w+-]+)*\s+-\w*c\s*$")
 QUOTES = re.compile(r"""'[^']*'|"[^"\\]*(?:\\.[^"\\]*)*"|\\.|\$\(\([^()]*\)\)|(?<!\S)#[^\n]*""", re.S)
 WRITTEN = re.compile(r'"[^"<$]*\$\([^"<)]*(?=<<)|' + QUOTES.pattern + r"|(?<!<)<<(?!<)-?\s*(['\"]?)([A-Za-z_]\w*)\1")  # <<EOF outside quotes or in "$(: the lines up to EOF are text, unless a shell reads them
+SHELLS = {"sh", "bash", "dash", "zsh"}
+OPAQUE_WORD = re.compile(r'''[\s;&|()<>`'"\\]''')
 COMMAND = 200_000  # characters of a command looked at
 
 
@@ -51,10 +53,33 @@ def _runs_check(command):
     for part in re.split(r"[;&|(\n`]", QUOTES.sub(plain, command)):
         if not CHECKS.search(part):
             continue
-        words = list(itertools.dropwhile(BEFORE.fullmatch, re.sub(r"[<>]+\s*\S*", " ", part).replace(")", " ").split()))
-        if words[1:2] == ["-m"] and re.fullmatch(r"(?:.*/)?python[\d.]*", words[0]):  # python3 -m pytest
-            words = words[2:]
-        name = words[0].rsplit("/", 1)[-1] if words else ""
-        if name not in LOOKERS and (name in BUILDERS or not INSTALLS.intersection(words[1:2])) and CHECKS.search(" ".join(words)):
+        words = re.sub(r"[<>]+\s*\S*", " ", part).replace(")", " ").split()
+        if _checks_words(words):
             return True
     return False
+
+
+def _checks_words(words, *, direct=False):
+    if direct:
+        remaining, bounded = COMMAND + 1, []
+        for word in words:
+            remaining -= len(word) + 1
+            if remaining < 0:
+                break
+            bounded.append(word)
+        words = bounded
+    words = list(itertools.dropwhile(BEFORE.fullmatch, words))
+    if not words:
+        return False
+
+    program = words[0].rsplit("/", 1)[-1] if direct else words[0]
+    if words[1:2] == ["-m"] and re.fullmatch(r"(?:.*/)?python[\d.]*", program):  # python3 -m pytest
+        words = words[2:]
+    name = words[0].rsplit("/", 1)[-1] if words else ""
+    if name in LOOKERS or name not in BUILDERS and INSTALLS.intersection(words[1:2]):
+        return False
+    if direct:
+        return name not in SHELLS and any(
+            not OPAQUE_WORD.search(word) and CHECKS.search(word) for word in itertools.chain((name,), words[1:])
+        )
+    return bool(CHECKS.search(" ".join(words)))
