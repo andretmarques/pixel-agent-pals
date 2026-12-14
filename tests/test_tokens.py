@@ -1,9 +1,38 @@
 """Checks for tokens counted from the logs. Run with the others: python3 tests/test_agents.py"""
 import json, os, tempfile, time
+from pathlib import Path
 from unittest import mock
 
 import agents
-from test_agents import NOON, text, transcript, use_root
+from test_agents import NOON, compact, text, transcript, use_root
+from test_follow import _TranscriptRead
+
+
+def test_usage_resumes_after_read_error():
+    at = 1_700_000_000
+    day = time.localtime(at)[:3]
+    stamp = time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime(at))
+    first, second = [(compact({"type": "assistant", "timestamp": stamp, "message": {
+        "id": key, "model": "claude-opus-5-5", "usage": {"output_tokens": count}, "content": [],
+    }}) + "\n").encode() for key, count in (("first", 42), ("second", 9))]
+    with tempfile.TemporaryDirectory() as tmp:
+        log = Path(tmp) / "usage.jsonl"
+        log.write_bytes(first + second)
+        mtime = log.stat().st_mtime_ns
+        state = agents._Usage()
+        reader = _TranscriptRead(log, len(first), "read")
+        with mock.patch.object(agents, "PIECE", len(first)), mock.patch.object(agents, "open", reader.open, create=True):
+            read = agents._read_usage(log, state, 10_000, day)
+            assert reader.seeks == [0, 153] and reader.errors == 1
+            assert read == state.offset == len(first) == 153, "usage reports the 153 bytes processed before interruption"
+            assert {key: reply[3] for key, reply in state.replies.items()} == {"first": 42}
+
+            reader.fault = None
+            reader.seeks.clear()
+            assert agents._read_usage(log, state, 10_000, day) == len(second)
+            assert reader.seeks[0] == 153 and 0 not in reader.seeks
+            assert state.offset == len(first) + len(second) and log.stat().st_mtime_ns == mtime
+            assert {key: reply[3] for key, reply in state.replies.items()} == {"first": 42, "second": 9}
 
 
 def test_tokens_today_count_each_reply_once():
