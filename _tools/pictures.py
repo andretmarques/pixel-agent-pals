@@ -188,9 +188,14 @@ def recipe_panel(browser, scene, agent_id, model, helper_model, name):
     assert panel.locator(".facts").get_by_text(model, exact=True).is_visible()
     panel.get_by_role("heading", name="Last message", exact=True).wait_for()
     assert panel.locator(".said").inner_text() == RECIPE_REPLY
+    panel.evaluate("""async node => {
+        await Promise.all(node.getAnimations().map(animation => animation.finished));
+    }""")
     box = panel.bounding_box()
-    height = 560
-    assert panel.locator(".inside").bounding_box()["height"] <= height
+    height = 600
+    inside = panel.locator(".inside").bounding_box()
+    assert box["x"] <= inside["x"] and inside["x"] + inside["width"] <= box["x"] + box["width"]
+    assert box["y"] <= inside["y"] and inside["y"] + inside["height"] <= box["y"] + height
     page.screenshot(path=OUT / name, clip={"x": box["x"], "y": box["y"], "width": box["width"], "height": height})
     page.close()
 
