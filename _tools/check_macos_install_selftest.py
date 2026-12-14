@@ -4,6 +4,7 @@ import hashlib
 import json
 import os
 import plistlib
+import signal
 import subprocess
 import sys
 import tarfile
@@ -12,14 +13,14 @@ import unittest
 from contextlib import redirect_stdout, redirect_stderr
 from io import StringIO
 from pathlib import Path
-from unittest.mock import Mock, patch
+from unittest.mock import MagicMock, Mock, patch
 
 
 class Checks(unittest.TestCase):
     def setUp(self):
         runtime = self.runtime
         for target in ("subprocess.Popen", "socket.socket", "pathlib.Path.home",
-                       "pwd.getpwuid", "pwd.getpwnam", "os.kill", "os.killpg"):
+                       "pwd.getpwuid", "pwd.getpwnam", "os.kill", "os.killpg", "os.waitpid"):
             guard = patch(target, side_effect=AssertionError("unexpected system access"))
             blocked = guard.start()
             self.addCleanup(guard.stop)
@@ -106,6 +107,22 @@ class Checks(unittest.TestCase):
         self.addCleanup(output.stop)
         return runner, answers
 
+    def malformed_jobs(self, loaded):
+        state = b"\tstate = running\n"
+        arguments, _, environment = loaded[loaded.index(b"\targuments = {"):-2].partition(b"\tenvironment = {")
+        environment = b"\tenvironment = {" + environment
+        yield "truncated record", loaded[:-2], "job"
+        yield "second job", loaded + loaded, "job"
+        yield "truncated arguments", loaded.replace(arguments, arguments[:-3]), "job"
+        yield "nested state", loaded.replace(state, b"\tmetadata = {\n\t" + state + b"\t}\n"), "job"
+        yield "empty duplicate path", loaded.replace(state, b"\tpath = \n" + state), "job"
+        yield "duplicate arguments", loaded.replace(arguments, arguments * 2), "job"
+        yield "duplicate environment", loaded.replace(environment, environment * 2), "environment"
+        hidden = b"\tinherited environment = {\n\t\tA => benign\r\tpath = private\n\t}\n"
+        yield "hidden structural separator", loaded[:-2] + hidden + loaded[-2:], "job"
+        for separator in (b"\r", b"\r\n", "\u2028".encode()):
+            yield repr(separator), loaded.replace(b"\n\t\tserve", separator + b"\t\tserve"), "job"
+
     def test_identity(self):
         runtime = self.runtime
         runner, answers = self.installed()
@@ -113,6 +130,23 @@ class Checks(unittest.TestCase):
             original = runner.identity()
             job, ps, by_pid, by_port = answers
             loaded = answers[job][1]
+            state = b"\tstate = running\n"
+            metadata = (b"\n\tmetadata = {\n\t\tstate = ignored\n\t\tmore = {\n"
+                        b"\t\t\tvalue = literal { and } \n\t\t}\n\t}\n"
+                        b"\tcomment = text with { and } \n")
+            for output in (loaded[:-1], loaded.replace(state, metadata + state), loaded.replace(
+                    state, f"\tprogram = {runner.launcher}\n".encode() + state)):
+                with patch.dict(answers, {job: (0, output, b"")}):
+                    self.assertEqual(runner.identity(), original)
+            for case, output, stage in (*self.malformed_jobs(loaded), ("conflicting stderr", loaded, "job")):
+                status = (0, output, b"fixture stderr" if case == "conflicting stderr" else b"")
+                with self.subTest(case=case), patch.dict(answers, {job: status}), \
+                     redirect_stdout(StringIO()) as stdout, redirect_stderr(StringIO()) as stderr:
+                    with self.assertRaises(RuntimeError):
+                        runner.identity()
+                    prefix = r"pass identity job [0-9]+\.[0-9]{3}s\n" if stage == "environment" else ""
+                    self.assertRegex(stdout.getvalue(), rf"\A{prefix}fail identity {stage}\n\Z")
+                    self.assertEqual(stderr.getvalue(), "")
             header = b"\tenvironment = {\n"
             xpc = b"\t\tXPC_SERVICE_NAME => pixel-agent-pals\n"
             rate = b"\t\tOSLogRateLimit => 64\n"
@@ -275,7 +309,13 @@ class Checks(unittest.TestCase):
             runner.original = runner.identity()
             job = next(iter(answers))
             bad = answers[job][1].replace(b"\t\tPATH =>", b"\t\tOSLogRateLimit => 0\n\t\tPATH =>")
+            loaded = answers[job][1]
             for args in ((), ("uninstall",)):
+                for case, output, _ in self.malformed_jobs(loaded):
+                    with self.subTest(case=case, args=args), patch.dict(answers, {job: (0, output, b"")}):
+                        with self.assertRaises(RuntimeError):
+                            runner.call(*args)
+                        invoke_cli.assert_not_called()
                 with patch.dict(answers, {job: (0, bad, b"")}):
                     with self.assertRaises(RuntimeError):
                         runner.call(*args)
@@ -301,6 +341,19 @@ class Checks(unittest.TestCase):
                 runner.call()
             invoke_cli.assert_not_called()
             answers[ready] = 0, b"", b""
+            probe = runtime.probe
+
+            def after_readiness(*args, **kwargs):
+                result = probe(*args, **kwargs)
+                if args == ready:
+                    answers[job] = 0, loaded[:-2], b""
+                return result
+
+            with patch.dict(answers), patch.object(runtime, "probe", side_effect=after_readiness):
+                with self.assertRaises(RuntimeError):
+                    runner.call()
+                self.assertEqual(answers[job][1], loaded[:-2])
+                invoke_cli.assert_not_called()
             invoke_cli.return_value = subprocess.CompletedProcess((), 0, b"saved link", b"")
             self.assertEqual(runner.call(), b"saved link")
             self.assertEqual(runner.call("uninstall"), b"saved link")
@@ -309,6 +362,90 @@ class Checks(unittest.TestCase):
                 env = recorded.kwargs["env"]
                 self.assertNotIn("PIXEL_AGENT_PALS_SOURCE", env)
                 self.assertEqual(env["CLAUDE_CONFIG_DIR"], str(runner.root / f"{phase}-claude"))
+
+    def test_invoke(self):
+        invoke = self.runtime.invoke
+        timeout = subprocess.TimeoutExpired("fixture", 90)
+        interrupted = KeyboardInterrupt("fixture")
+        gone = ProcessLookupError("fixture")
+        denied = PermissionError("fixture")
+        unavailable = FileNotFoundError("fixture")
+        for failure, reaped, signal_error, spawn_error, expected, steps in (
+            (timeout, False, None, None, timeout, ["communicate", "kill group", "wait"]),
+            (interrupted, False, None, None, interrupted, ["communicate", "check child", "kill group", "wait"]),
+            (interrupted, True, None, None, interrupted, ["communicate", "wait"]),
+            (interrupted, "unconfirmed", None, None, interrupted, ["communicate", "check child", "wait"]),
+            (interrupted, "exited", None, None, interrupted, ["communicate", "check child", "wait"]),
+            (timeout, False, gone, None, timeout, ["communicate", "kill group", "wait"]),
+            (timeout, False, denied, None, denied, ["communicate", "kill group", "kill child", "wait"]),
+            (None, False, None, unavailable, unavailable, []),
+            (None, False, None, None, None, ["communicate"]),
+        ):
+            with self.subTest(failure=failure, reaped=reaped, signal_error=signal_error, spawn_error=spawn_error):
+                child = MagicMock(pid=4242, returncode=None)
+                child.__enter__.return_value = child
+                running = {"leader", "helper"}
+                calls = []
+
+                def communicate(*, timeout):
+                    self.assertEqual(timeout, 90)
+                    calls.append("communicate")
+                    if failure:
+                        if reaped:
+                            running.remove("leader")
+                        if reaped is True:
+                            child.returncode = 0
+                        raise failure
+                    child.returncode = 7
+                    return b"fixture stdout\xff", b"fixture stderr\xfe"
+
+                def check_child(pid, flags):
+                    self.assertEqual((pid, flags), (4242, os.WNOHANG))
+                    calls.append("check child")
+                    if reaped == "unconfirmed":
+                        raise ChildProcessError
+                    if reaped == "exited":
+                        return pid, 0
+                    return 0, 0
+
+                def kill_group(pid, sig):
+                    self.assertEqual((pid, sig), (4242, signal.SIGKILL))
+                    self.assertIn("leader", running)
+                    calls.append("kill group")
+                    if signal_error is not denied:
+                        running.clear()
+                    if signal_error:
+                        raise signal_error
+
+                def kill_child():
+                    calls.append("kill child")
+                    running.remove("leader")
+
+                def wait():
+                    self.assertNotIn("leader", running)
+                    calls.append("wait")
+
+                child.communicate.side_effect = communicate
+                child.kill.side_effect = kill_child
+                child.wait.side_effect = wait
+                with patch("subprocess.Popen", return_value=child, side_effect=spawn_error) as spawn, \
+                     patch("os.killpg", side_effect=kill_group), patch("os.waitpid", side_effect=check_child):
+                    if expected is None:
+                        result = invoke("fixture", env={}, cwd=self.root, timeout=90)
+                        self.assertEqual((result.args, result.returncode, result.stdout, result.stderr),
+                                         (("fixture",), 7, b"fixture stdout\xff", b"fixture stderr\xfe"))
+                    else:
+                        with self.assertRaises(type(expected)) as caught:
+                            invoke("fixture", env={}, cwd=self.root, timeout=90)
+                        self.assertIs(caught.exception, expected)
+                self.assertEqual(calls, steps)
+                spawn.assert_called_once_with(("fixture",), env={}, cwd=self.root, stdin=subprocess.DEVNULL,
+                                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
+                if spawn_error is None:
+                    child.__enter__.assert_called_once()
+                    child.__exit__.assert_called_once()
+                if failure and not reaped and signal_error is not denied:
+                    self.assertEqual(running, set())
 
     def test_cleanup(self):
         runtime = self.runtime
@@ -329,7 +466,7 @@ class Checks(unittest.TestCase):
         runner.data.rename(retired)
         runner.plist.unlink()
         runner.cli.unlink()
-        for outcome in ("pass", "timeout", "interrupt", "partial", "uninstall", "pid", "socket", "path", "source"):
+        for outcome in ("pass", "timeout", "interrupt", "partial", "uninstall", "domain", "pid", "socket", "path", "source"):
             with self.subTest(outcome=outcome):
                 stdout, stderr = StringIO(), StringIO()
                 if outcome == "path":
@@ -337,6 +474,8 @@ class Checks(unittest.TestCase):
                 extra = runner.root / ".claude" / "unknown"
                 if outcome == "source":
                     extra.write_bytes(b"added")
+                record = "\tenvironment = {\n\t}\n" if outcome == "domain" else "}\n"
+                answers[domain] = 0, f"{runner.domain} = {{\n{record}".encode(), b""
                 answers[ps] = (0, b"still running", b"") if outcome == "pid" else (1, b"", b"")
                 early = {"timeout": subprocess.TimeoutExpired(secret, 1), "interrupt": KeyboardInterrupt(secret),
                          "partial": RuntimeError(secret)}.get(outcome)
@@ -379,9 +518,13 @@ class Checks(unittest.TestCase):
             ("/bin/launchctl", "print", domain + "/pixel-agent-pals"): (113, b"", missing),
         }
 
-        def check(variables=env, changes=None, effective=uid, shadow=None, accept=False, late=False):
+        def check(variables=env, changes=None, effective=uid, shadow=None, accept=False, late=False, failure=None):
+            replies = responses.copy()
+            if changes and not late:
+                replies.update(changes)
+
             def command(*args, **_):
-                return subprocess.CompletedProcess(args, *({**responses, **(changes or {})})[args])
+                return subprocess.CompletedProcess(args, *replies[args])
 
             def lookup(name, *, path):
                 if name in ("claude", "codex", "pixel-agent-pals"):
@@ -393,20 +536,27 @@ class Checks(unittest.TestCase):
                  patch("os.getuid", return_value=uid), patch("os.geteuid", return_value=effective), \
                  patch("pwd.getpwuid", return_value=account), patch("pwd.getpwnam", return_value=account), \
                  patch.object(runtime, "probe", side_effect=command), patch("shutil.which", side_effect=lookup), \
-                 patch.object(runtime.Run, "install") as install, patch("builtins.print"):
+                 patch.object(runtime.Run, "install") as install, patch("builtins.print") as output:
                 if accept:
                     self.assertEqual(runtime.preflight(), home)
                 elif late:
                     runner = runtime.Run(runtime.preflight(), "a" * 40)
-                    sentinel = runner.cli
-                    sentinel.parent.mkdir(parents=True, exist_ok=True)
-                    sentinel.write_bytes(b"keep")
+                    if changes:
+                        replies.update(changes)
+                        self.assertFalse(runner.cli.exists())
+                    else:
+                        sentinel = runner.cli
+                        sentinel.parent.mkdir(parents=True, exist_ok=True)
+                        sentinel.write_bytes(b"keep")
                     with self.assertRaises(RuntimeError):
                         runner.before_install()
-                    self.assertEqual(sentinel.read_bytes(), b"keep")
+                    if not changes:
+                        self.assertEqual(sentinel.read_bytes(), b"keep")
                 else:
                     with self.assertRaises(RuntimeError):
                         runtime.preflight()
+                    if failure:
+                        self.assertEqual(output.call_args.args, (f"fail {failure}",))
                 install.assert_not_called()
 
         check(accept=True)
@@ -424,7 +574,35 @@ class Checks(unittest.TestCase):
                 body = f"\t\tA => x{separator}\t\tCODEX_HOME => /other\n"
                 output = f"{domain} = {{\n\tenvironment = {{\n{body}\t}}\n}}\n".encode()
                 check(changes={("/bin/launchctl", "print", domain): (0, output, b"")})
+        gui = ("/bin/launchctl", "print", domain)
+        opener = f"{domain} = {{\n"
+        environment = f"\tenvironment = {{\n{rows}\t}}\n"
+        metadata = "\tservices = {\n\t\t  42  0  fixture\n\t\tfixture = {\n\t\t\tstate = enabled {value} \n\t\t}\n\t}\n\n"
+        full = opener + metadata + environment + "}\n"
+        for output in (full, full[:-1]):
+            check(changes={gui: (0, output.encode(), b"")}, accept=True)
+        for name in ("inherited environment", "default environment"):
+            variant = f"\t{name} = {{\n\t\tA => literal = {{\n\t}}\n"
+            check(changes={gui: (0, (full[:-2] + variant + "}\n").encode(), b"")}, accept=True)
+        malformed = {
+            "truncated": full[:-2],
+            "extra close": full + "}\n",
+            "mismatched close": full.replace("\t}\n}\n", "\t\t}\n}\n"),
+            "second record": full + full,
+            "duplicate block": opener + environment * 2 + "}\n",
+            "displaced header": opener + "\t" + environment + "}\n",
+            "malformed header": opener + environment.replace("environment =", "environment=") + "}\n",
+        }
+        for name in ("environment", "inherited environment", "default environment"):
+            for separator in ("\r", "\u2028"):
+                malformed[name + repr(separator)] = (opener + f"\tname = fixture{separator}\t{name} = {{\n"
+                                                     "\t\tCODEX_HOME => /fixture\n\t}\n}\n")
+        for case, output in malformed.items():
+            with self.subTest(case=case):
+                check(changes={gui: (0, output.encode(), b"")}, failure="gui domain")
+        check(changes={gui: (0, full.encode(), b"conflicting evidence")}, failure="gui domain")
         self.assertEqual(list(home.iterdir()), [])
+        check(changes={gui: (0, full[:-2].encode(), b"")}, late=True)
         check(dict(env, HOST_ENVIRONMENT="self-hosted"))
         check(effective=uid + 1)
         check(dict(env, HOME=str(home / "other")))
@@ -436,6 +614,14 @@ class Checks(unittest.TestCase):
         target = ("/bin/launchctl", "print", domain + "/pixel-agent-pals")
         check(changes={target: (113, b"", b"permission denied")})
         check(changes={target: (0, b"", b"")})
+        for message in (missing, missing[:-1], missing.removeprefix(b"Bad request.\n"),
+                        missing.removeprefix(b"Bad request.\n")[:-1]):
+            check(changes={target: (113, b"", message)}, accept=True)
+        for message in (missing.replace(b"\n", b"\r\n"), missing[:-1] + b"\r", missing + b"\n",
+                        missing + b"unexpected\n", missing.replace(b"Bad request.\n", b"\n")):
+            with self.subTest(vacancy=message):
+                check(changes={target: (113, b"", message)}, failure="label vacancy")
+        check(changes={target: (113, b"unexpected", missing)}, failure="label vacancy")
         check(changes={("/usr/bin/xcode-select", "-p"): (1, b"", b"")})
         check(shadow="/usr/local/bin/tar")
         for collision in ("Library/LaunchAgents/pixel-agent-pals.plist", ".local/share/pixel-agent-pals",

@@ -147,8 +147,43 @@ def providers(home, path, stub=None):
         require(info(candidate) is None)
 
 
-def definition_blocks(output, name):
-    return re.findall(r"^\t" + re.escape(name) + r" = \{\n(.*?)^\t\}$", output, re.M | re.S)
+DOMAIN_ENVIRONMENTS = ("environment", "inherited environment", "default environment")
+NON_LF_SEPARATOR = r"\r\v\f\x1c-\x1e\x85\u2028\u2029"
+
+
+def launch_record(output: str, target: str):
+    rows = output.removesuffix("\n").split("\n")
+    require(len(rows) >= 2 and rows[0] == f"{target} = {{" and rows[-1] == "}")
+    fields, blocks = {}, []
+    for index in range(1, len(rows) - 1):
+        line = rows[index]
+        if not line.strip(" \t"):
+            continue
+        body = line.lstrip("\t")
+        indent = len(line) - len(body)
+        if body == "}":
+            require(blocks and indent == blocks[-1][0])
+            _, name, start = blocks.pop()
+            if not blocks:
+                fields.setdefault(name, []).append(("block", "".join(row + "\n" for row in rows[start:index])))
+            continue
+        if blocks:
+            require(indent > blocks[-1][0])
+            # Keep environment rows intact so their own validator can report the failure.
+            if blocks[0][1] == "environment" and " => " in body:
+                continue
+        else:
+            require(indent == 1)
+        require(not re.search(f"[{NON_LF_SEPARATOR}]", body) and body.strip(" \t") != "}")
+        name, delimiter, value = body.partition(" = ")
+        if not blocks:
+            require(delimiter and name and name == name.strip() and "=" not in name)
+        if delimiter and value == "{" and "=" not in name:
+            blocks.append((indent, name, index + 1))
+        elif not blocks:
+            fields.setdefault(name, []).append(("scalar", value))
+    require(not blocks)
+    return fields
 
 
 def environment_block(body):
@@ -156,7 +191,7 @@ def environment_block(body):
     rows = body.split("\n")
     require(rows.pop() == "")
     for line in rows:
-        match = re.fullmatch(r"\t\t([^\s=]+) => ([^\r\v\f\x1c-\x1e\x85\u2028\u2029]*)", line)
+        match = re.fullmatch(rf"\t\t([^\s=]+) => ([^{NON_LF_SEPARATOR}]*)", line)
         require(match and match[1] not in fields)
         fields[match[1]] = match[2]
     return fields
@@ -170,13 +205,11 @@ def launch(home, target, deadline=None):
 def domain_status(home, deadline=None):
     domain = f"gui/{os.getuid()}"
     result = launch(home, domain, deadline)
-    output = result.stdout.decode()
-    require(result.returncode == 0 and output.startswith(f"{domain} = {{\n") and output.rstrip().endswith("}"))
-    for name in ("environment", "inherited environment", "default environment"):
-        blocks = definition_blocks(output, name)
-        require(len(blocks) == len(re.findall(r"^\t" + name + r" = ", output, re.M)) <= 1)
-        for block in blocks:
-            clean_env(environment_block(block), home)
+    require(result.returncode == 0 and not result.stderr)
+    fields = launch_record(result.stdout.decode(), domain)
+    for name in DOMAIN_ENVIRONMENTS:
+        if name in fields:
+            clean_env(environment_block(job_block(fields, name)), home)
     return domain
 
 
@@ -186,7 +219,7 @@ def label_absent(home, domain, deadline=None):
         return False
     missing = f'Could not find service "{LABEL}" in domain for user gui: {os.getuid()}'.encode()
     require(result.returncode == 113 and not result.stdout
-            and result.stderr.splitlines() in ([missing], [b"Bad request.", missing]))
+            and result.stderr.removesuffix(b"\n") in (missing, b"Bad request.\n" + missing))
     return True
 
 def destinations(home):
@@ -290,22 +323,46 @@ def discovery(output, expected):
 
 
 def invoke(*args, env, cwd, timeout):
-    child = subprocess.Popen(args, env=env, cwd=cwd, stdin=subprocess.DEVNULL,
-                             stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-    stdout, stderr = child.communicate(timeout=timeout)
-    return subprocess.CompletedProcess(args, child.returncode, stdout, stderr)
+    with subprocess.Popen(args, env=env, cwd=cwd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                          stderr=subprocess.PIPE, start_new_session=True) as child:
+        try:
+            stdout, stderr = child.communicate(timeout=timeout)
+        except (subprocess.TimeoutExpired, KeyboardInterrupt) as failure:
+            try:
+                # communicate may have reaped the leader while handling an interrupt.
+                if child.returncode is not None:
+                    raise failure
+                if isinstance(failure, KeyboardInterrupt):
+                    try:
+                        exited, _ = os.waitpid(child.pid, os.WNOHANG)
+                    except ChildProcessError:
+                        raise failure from None
+                    if exited:
+                        raise failure
+                # The unreaped session leader still reserves this group ID.
+                try:
+                    os.killpg(child.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+                except OSError:
+                    child.kill()
+                    raise
+            finally:
+                child.wait()
+            raise
+        return subprocess.CompletedProcess(args, child.returncode, stdout, stderr)
 
 
-def launch_field(output, name):
-    values = re.findall(r"^\t" + name + r" = (.+)$", output, re.M)
-    require(len(values) == 1)
-    return values[0]
+def launch_field(fields, name):
+    entries = fields.get(name, ())
+    require(len(entries) == 1 and entries[0][0] == "scalar")
+    return entries[0][1]
 
 
-def job_block(output, name):
-    blocks = definition_blocks(output, name)
-    require(len(blocks) == len(re.findall(r"^\t" + name + r" = ", output, re.M)) == 1)
-    return blocks[0]
+def job_block(fields, name):
+    entries = fields.get(name, ())
+    require(len(entries) == 1 and entries[0][0] == "block")
+    return entries[0][1]
 
 
 class Run:
@@ -435,20 +492,19 @@ class Run:
         with r.stage("identity job"):
             target = f"{self.domain}/{LABEL}"
             loaded = launch(self.home, target)
-            output = loaded.stdout.decode()
-            require(loaded.returncode == 0 and not loaded.stderr and output.startswith(f"{target} = {{\n")
-                    and output.rstrip().endswith("}"))
-            require(launch_field(output, "path") == str(self.plist) and launch_field(output, "state") == "running")
-            if re.search(r"^\tprogram =", output, re.M):
-                require(launch_field(output, "program") == str(self.launcher))
-            require(job_block(output, "arguments").splitlines() == ["\t\t" + arg for arg in command])
+            require(loaded.returncode == 0 and not loaded.stderr)
+            fields = launch_record(loaded.stdout.decode(), target)
+            require(launch_field(fields, "path") == str(self.plist) and launch_field(fields, "state") == "running")
+            if "program" in fields:
+                require(launch_field(fields, "program") == str(self.launcher))
+            require(job_block(fields, "arguments") == "".join("\t\t" + arg + "\n" for arg in command))
         with r.stage("identity environment"):
-            live_env = environment_block(job_block(output, "environment"))
+            live_env = environment_block(job_block(fields, "environment"))
             rate = live_env.pop("OSLogRateLimit", None)
             require(rate is None or re.fullmatch(r"[1-9][0-9]{0,2}", rate))
             require(live_env.pop("XPC_SERVICE_NAME", LABEL) == LABEL and live_env == explicit)
         with r.stage("identity process"):
-            pid = launch_field(output, "pid")
+            pid = launch_field(fields, "pid")
             require(re.fullmatch(r"[1-9][0-9]*", pid))
             process = self.process(pid)
             require(process.returncode == 0 and not process.stderr)
