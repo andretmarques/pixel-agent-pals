@@ -12,6 +12,11 @@ MOVE = 5  # calls in another project before an agent leaves the room it started 
 UNPLACED = ("No project", "Home folder")  # a Claude project's coordinator runs in the cloud: only the threads it started run here
 
 
+class Registered(str):
+    """A room name backed by a saved folder identity."""
+    __slots__ = ()
+
+
 class _Scope:
     def __init__(self, seconds):
         self.seconds, self.end = seconds, None
@@ -139,6 +144,7 @@ def _load():
         if _loaded[0]:  # another lookup loaded first, and rooms may already be named from it
             return
         for where, name, key, remote in found:
+            name = Registered(name)
             _labels[name], _known[where] = where, name
             if key:
                 _known[key] = name
@@ -185,6 +191,8 @@ def label(folder, remote=None):
         parts = Path(path).parts[1:] or (Path(path).name,)
         name = next((n for n in map("/".join, (parts[-d:] for d in range(1, len(parts) + 1))) if n not in labels), "/".join(parts))
         if key:
+            if names is None:
+                name = Registered(name)
             labels[name], known[path], known[key] = path, name, name
             if remote:
                 known[("remote", remote)] = name
@@ -242,6 +250,9 @@ def room(sid, cwd, projects, lead=None, *, lead_room=None):
     here = previous[0] if previous else project(cwd)
     if best * 2 > len(projects) and (best >= MOVE or lead and project(cwd) in UNPLACED):
         here = here if here in tied else tied[0]
+        if not isinstance(here, Registered):
+            # Equal text shares a vote, but the winning call can supply registration.
+            here = next((p for names in projects for p in names if p == here and isinstance(p, Registered)), here)
     if here in UNPLACED and lead_room:
         if lead_room is Pending:
             raise Pending
