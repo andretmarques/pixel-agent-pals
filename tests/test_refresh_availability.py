@@ -283,6 +283,87 @@ def test_history_neighbour():
         assert rooms(board.shared["state"]) == rooms(state)
 
 
+def test_history_recovery():
+    import io
+
+    for fail_recap in (False, True):
+        err = io.StringIO()
+        with studio() as (root, home, _, get), contextlib.redirect_stderr(err):
+            start = test_codex.BASE
+            orchard = test_agents.make_repo(root / "old", "orchard")
+            alpha = test_agents.make_repo(root.resolve() / "alpha", "garden")
+            beta = test_agents.make_repo(root.resolve() / "beta", "garden")
+            agents.HISTORY.write_text(json.dumps({"folder": str(orchard), "project": "orchard"}) + "\n")
+
+            def working_log(sid, cwd, offset):
+                return test_codex.write_log(home, sid, [
+                    test_codex.ev("task_started", offset),
+                    test_codex.rec("turn_context", offset + 1, cwd=str(cwd), model="gpt-6"),
+                    test_codex.asked("Tend the garden.", offset + 1),
+                ], mtime=start + offset + 2)
+
+            def check_page(sid=None, error=None):
+                deadline = time.monotonic() + 5
+                state = keyed(get, "state.json", deadline)
+                assert rooms(state) == ({sid: "garden"} if sid else {})
+                assert state.get("error") == error
+                replies = [state]
+                for desk in ("alpha", "beta"):
+                    route = f"agent/{desk}.json"
+                    if desk == sid:
+                        replies.append(keyed(get, route, deadline))
+                    else:
+                        assert get(route, deadline)[0] == 404
+                payload = json.dumps(replies)
+                assert '"folder"' not in payload and '"previous_folders"' not in payload
+                assert root.name not in payload
+                return state
+
+            alpha_log = working_log("alpha", alpha, 0)
+            gate = Gate()
+            with mock.patch.object(time, "time", return_value=start + 10) as clock:
+                with gates(files={orchard / ".git/config": gate}):
+                    board.refresh()
+                    assert gate.entered.is_set() and not gate.release.is_set()
+                    state = check_page("alpha")
+                    assert rooms(state) == {"alpha": "garden"} and not agents._labels
+                    desk, = state["rooms"][0]["agents"]
+                    assert (desk["state"], desk["since"]) == ("Working", start)
+                    alpha_folders = board.shared.get("previous_folders")
+
+                alpha_log.unlink()
+                beta_log = working_log("beta", beta, 10)
+                clock.return_value = start + 20
+                with mock.patch.object(agents, "recap", wraps=agents.recap,
+                                       side_effect=RuntimeError("recap failed") if fail_recap else None), \
+                        mock.patch.object(agents, "record", wraps=agents.record) as record:
+                    board.refresh()
+                assert agents._labels["garden"] == str(beta)
+                rows = [row for row in test_agents.lines_of(agents.HISTORY) if "id" in row]
+                first, = rows
+                assert (first["id"], first["project"], first["seconds"]) == ("alpha", "garden", 20)
+                assert "folder" not in first, f"alpha's provisional history points to beta: {first['folder'] == str(beta)}"
+                if fail_recap:
+                    record.assert_called_once()
+                    assert board.shared["previous"] is record.call_args.args[2]
+                    assert rooms(board.shared["previous"]) == {"beta": "garden"}
+                    check_page("alpha", board.UNREADABLE)
+                else:
+                    check_page("beta")
+                beta_folders = board.shared["previous_folders"]
+
+                beta_log.unlink()
+                clock.return_value = start + 30
+                board.refresh()
+                first_after, second = [row for row in test_agents.lines_of(agents.HISTORY) if "id" in row]
+                assert first_after == first
+                assert (second["id"], second["seconds"], second.get("folder")) == ("beta", 20, str(beta)), second
+                assert alpha_folders == {}
+                assert beta_folders == {"garden": str(beta)}
+                check_page()
+                assert root.name not in err.getvalue()
+
+
 def test_late_reads():
     with studio() as (root, home, run, get):
         old = test_agents.make_repo(root, "old")
