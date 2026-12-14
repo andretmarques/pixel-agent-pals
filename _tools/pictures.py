@@ -104,6 +104,7 @@ def hero(browser):
         page.locator("#hero").screenshot(path=frames / f"{n:04}.png")
     subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-framerate", str(fps), "-i", frames / "%04d.png", "-filter_complex",
                     "split[a][b];[a]palettegen=max_colors=256:stats_mode=full[p];[b][p]paletteuse=dither=none:diff_mode=rectangle", OUT / "hero.gif"], check=True)
+    subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-i", frames / "0084.png", "-vf", "scale=1280:-1", OUT / "hero.png"], check=True)
     subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-i", frames / "0084.png", "-vf", "crop=iw:iw/2:0:0,scale=1280:-1", OUT / "social.png"], check=True)
 
 
