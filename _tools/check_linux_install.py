@@ -1,11 +1,13 @@
 """Check the first Codex-only install on a dedicated hosted Ubuntu account."""
 import errno
+import hashlib
 import http.client
 import json
 import math
 import os
 import pwd
 import re
+import runpy
 import secrets
 import shutil
 import signal
@@ -329,6 +331,7 @@ def check_interruption():
 
 def exercise(account: Account, archive: bytes) -> None:
     global interrupt_deferred
+    archive_digest = hashlib.sha256(archive).hexdigest()
     interrupt_deferred = True
     owned = False
     first = None
@@ -344,6 +347,7 @@ def exercise(account: Account, archive: bytes) -> None:
                 start_manager(account)
             with stage("fixture"):
                 run_fixture(account, archive)
+            run_mixed(account, archive_digest)
         finally:
             interrupt_deferred = True
     except BaseException as error:
@@ -364,11 +368,15 @@ def exercise(account: Account, archive: bytes) -> None:
             interrupt_deferred = False
 
 
-def run_fixture(account, archive):
+def write_fixture(account, name, content):
     write = ('import os,sys,pathlib; os.umask(0o077); '
              'f=(pathlib.Path.home()/sys.argv[1]).open("xb"); f.write(sys.stdin.buffer.read()); f.close()')
-    for name, content in (("check.py", Path(__file__).read_bytes()), ("source.tar.gz", archive)):
-        as_fixture(account, PYTHON, "-IB", "-c", write, name, data=content)
+    as_fixture(account, PYTHON, "-IB", "-c", write, name, data=content)
+
+
+def run_fixture(account, archive):
+    write_fixture(account, "check.py", Path(__file__).read_bytes())
+    write_fixture(account, "source.tar.gz", archive)
     result = as_fixture(account, PYTHON, "-IB", str(account.home / "check.py"),
                         "--fixture", str(account.uid), timeout=240, check=False)
     passed = 0
@@ -386,6 +394,36 @@ def run_fixture(account, archive):
             break
     require(result.returncode == 0 and passed == len(FIXTURE_STAGES)
             and len(result.stdout.splitlines()) == passed)
+
+
+def mixed_timings(output):
+    lines = output.splitlines()
+    require(len(lines) == 2)
+    timings = []
+    for label, line in zip(("pointer", "combined"), lines):
+        match = re.fullmatch(rb"pass " + label.encode() + rb" ([0-9]{1,3}\.[0-9]{3})s", line)
+        require(match)
+        timings.append(match[1].decode())
+    return tuple(timings)
+
+
+def run_mixed(account: Account, archive_digest: str) -> None:
+    try:
+        cwd = Path(__file__).resolve().parents[1]
+        sha = os.environ["EXPECTED_SHA"]
+        require(run("git", "rev-parse", "HEAD", cwd=cwd).stdout == sha.encode() + b"\n")
+        script = run("git", "show", f"{sha}:_tools/check_mixed_startup.py", cwd=cwd).stdout
+        write_fixture(account, "mixed.py", script)
+        result = as_fixture(account, PYTHON, "-IB", str(account.home / "check.py"),
+                            "--mixed", str(account.uid), data=f"{sha} {archive_digest}".encode(),
+                            timeout=120, check=False)
+        require(result.returncode == 0)
+        timings = mixed_timings(result.stdout)
+    except BaseException:
+        print("fail mixed", flush=True)
+        raise
+    for label, elapsed in zip(("pointer", "combined"), timings):
+        print(f"pass {label} {elapsed}s", flush=True)
 
 
 def archive_member(archive, name):
@@ -663,10 +701,11 @@ def fixture() -> None:
         uninstall(port, pid, inputs)
 
 
-def main():
-    def request_timeout(*_):
-        raise TimeoutError
+def request_timeout(*_):
+    raise TimeoutError
 
+
+def main():
     try:
         for sig in SIGNALS:
             signal.signal(sig, interrupt)
@@ -675,7 +714,7 @@ def main():
                 archive = preflight()
             exercise(reserve(), archive)
         else:
-            require(sys.platform == "linux" and len(sys.argv) == 3 and sys.argv[1] == "--fixture")
+            require(sys.platform == "linux" and len(sys.argv) == 3 and sys.argv[1] in ("--fixture", "--mixed"))
             uid = int(sys.argv[2])
             require(20000 <= uid <= 29999 and os.getuid() == os.geteuid() == uid)
             record = pwd.getpwuid(uid)
@@ -687,7 +726,13 @@ def main():
             command_env.update(env)
             signal.signal(signal.SIGALRM, request_timeout)
             os.chdir(record.pw_dir)
-            fixture()
+            if sys.argv[1] == "--fixture":
+                fixture()
+            else:
+                run(SYSTEMCTL, "--user", "show-environment")
+                script = Path.home() / "mixed.py"
+                sha, archive_digest = sys.stdin.read(106).split(" ")
+                runpy.run_path(str(script))["mixed"](sys.modules["__main__"], sha, archive_digest)
         check_interruption()
     except BaseException:
         print("fail check", flush=True)

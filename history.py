@@ -34,6 +34,7 @@ def record(history, before, after, now, folders=None):
     new, lines = index(after), []
     private = "observed" in after
     prior = before or {}
+    registered, current_registered = prior.get("registered"), after.get("registered")
     interrupted = private and after["status"] in ("pending", "blocked")
     prior_claude = {key for key in prior.get("observed", ()) if key.startswith("claude:")}
     gap = interrupted and (bool(prior_claude) or prior.get("gap", False))
@@ -55,12 +56,15 @@ def record(history, before, after, now, folders=None):
             continue
         slept = now - before["now"] > SLEEP_SECONDS or gap and _key(a) in prior_claude
         moved = cur and (cur["since"] or 0) > (a["since"] or 0)
-        if not slept and cur and cur["state"] == "Working" and not moved and there == where:  # another room ends the stretch
+        changed_registration = (registered is not None and current_registered is not None
+                                and (_key(a) in registered) != (_key(a) in current_registered))
+        if not slept and cur and cur["state"] == "Working" and not moved and there == where and not changed_registration:
             continue
         end = before["now"] if slept else min(max(cur["since"], before["now"]), now) if moved and cur["since"] > start else now
         if end - start >= 1:
+            has_folder = where in folders and (registered is None or _key(a) in registered)
             lines.append({"at": end, "id": sid, "name": a["name"], "project": where, "family": a["family"], "seconds": int(end - start),
-                          **({"folder": folders[where]} if where in folders else {})})  # so a restart finds the names again
+                          **({"folder": folders[where]} if has_folder else {})})  # so a restart finds the names again
         _counted[sid] = now if slept else end
     for sid, (a, _) in new.items():
         if private:

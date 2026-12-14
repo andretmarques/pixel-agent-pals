@@ -13,7 +13,7 @@ from common import DATA, SYNTHETIC, Pending, Reads, _items, _message, _number, _
 from clean import LOCATIONS, PATH, QUOTED, _asked, _condense, _headline, _location, _shorten, _title
 from shell import _runs_check
 from turns import PLAN_TOOLS, activity, context, describe_tool, finished, progress, question
-from places import HISTORY, UNPLACED, _known, _labels, _loaded, _rooms, bounded, label, observe, origin, project, provisional, repository, room
+from places import HISTORY, UNPLACED, Registered, _known, _labels, _loaded, _rooms, bounded, label, observe, origin, project, provisional, repository, room
 from history import KEEP_SECONDS, _counted, people, recap, record
 from leads import LEAD, _leads, coordinator, lead_names, replaced, with_leads
 import codex, helpers
@@ -820,7 +820,7 @@ def build_snapshot():
         a["subagents"].sort(key=lambda h: (h["name"], h["id"]))
         if parent in claude_roots:
             _wait_for(a, *claude_roots[parent][1])
-    observed_rows = set()
+    observed_rows, registered = set(), set()
     observed_keys = {key for key, *_ in seats if here or key.startswith("codex:")}
     accepted.panels = {}
     for seat, (key, a, _, _) in zip(accepted.seats, seats):
@@ -838,6 +838,8 @@ def build_snapshot():
             rooms.setdefault(where, []).append(a)
         if key in observed_keys:
             observed_rows.add(id(a))
+            if isinstance(where, Registered):
+                registered.add(key)
     found = {sid: row for sid, row in found.items() if "codex:" + sid not in transfers}
     for sid in [k for k, v in _rooms.items() if v[1] < now - KEEP_SECONDS]:  # not on one missed listing: the agent may be back
         del _rooms[sid]
@@ -854,6 +856,7 @@ def build_snapshot():
     observed_rooms = [{"project": room["project"], "agents": [a for a in room["agents"] if id(a) in observed_rows]}
                       for room in state["rooms"]]
     accepted.observed = {"now": now, "status": status, "observed": observed_keys, "attached": observed_keys & transfers.keys(),
+                         "registered": registered,
                          "rooms": [room for room in observed_rooms if room["agents"]],
                          "home": [a for a in state["home"] if id(a) in observed_rows]}
     if interrupted:
