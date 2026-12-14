@@ -252,7 +252,7 @@ The link contains a random key. Anyone who can reach your studio and has the lin
 
 ## Troubleshooting
 
-- **An empty studio.** Start a local session in Claude Code or Codex and send a task. Check the install output to see what the CLI found. Pals refreshes every 10 seconds. While catching up with long Claude Code transcripts, it reads 64 MB of a log per refresh at most. A desk may look idle during that pass.
+- **An empty studio.** Start a Claude Code agent or a Codex session and send it a task. Check the install output to see what the CLI found. Pals refreshes every 10 seconds. While catching up with long Claude Code transcripts, it reads 64 MB of a log per refresh at most. A desk may look idle during that pass.
 - **Claude Code is missing.** If the studio says it cannot find Claude Code, check that `claude` is available on the computer running Pals, then run `pixel-agent-pals start`. If Codex is available, the studio can show those sessions on their own.
 - **A busy port at login.** The studio waits for you to start it again. Run `pixel-agent-pals start` to find an available port. Use the new link it prints if the port changes.
 - **A phone cannot reach the studio.** Check that both devices are on the same network and that it allows devices to talk to each other. On a Mac, try the numbered link if the `.local` name fails. The installer or reopen command prints both when the network address is available. A Wi-Fi link looks like `http://my-mac.local:7257/example-key/`. The Mac firewall may need to allow Python to accept incoming connections.
