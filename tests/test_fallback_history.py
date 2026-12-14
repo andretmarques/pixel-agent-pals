@@ -39,7 +39,8 @@ def test_fallback_history():
         tree = f.test_agents.make_repo(root, "working-copy", main)
         pointer = tree / ".git"
         messages = {"claude-desk": "Garden reply", "registered": "Registered reply", "fallback": "Fallback reply"}
-        f.claude_log(root, run, garden, [f.test_agents.text(messages["claude-desk"])], status="idle")
+        claude = f.claude_log(root, run, garden, [f.test_agents.text(messages["claude-desk"])], status="idle")
+        os.utime(claude, (start + 2, start + 2))
         registered = working_log(home, "registered", real, messages["registered"], start + 2)
         reads = []
         read_text = Path.read_text
@@ -57,7 +58,8 @@ def test_fallback_history():
                 time.sleep(.01)
             else:
                 raise AssertionError("fresh keyed state did not publish within five seconds")
-            assert f.rooms(state) == expected
+            actual = f.rooms(state)
+            assert actual == expected, (actual, expected)
             desks = [desk for room in state["rooms"] for desk in room["agents"]] + state["home"]
             assert len(desks) == len(expected)
             payloads = [state]
