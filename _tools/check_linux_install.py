@@ -176,7 +176,8 @@ def provision(account: Account) -> None:
         present(path) for path in (account.home, account.linger, account.runtime)
     ) and manager_state(account) == b"inactive\n")
     argv = ("/usr/bin/timeout", "--foreground", "--kill-after=1s", "30s",
-            "/usr/sbin/useradd", "--uid", str(account.uid), "--home-dir", str(account.home),
+            "/usr/sbin/useradd", "--no-log-init", "--uid", str(account.uid),
+            "--home-dir", str(account.home),
             "--create-home", "--gid", "users", "--password", "!", "--", account.name)
     try:
         result = admin(*argv, timeout=35, check=False)
