@@ -162,7 +162,7 @@ def _condense(said):
     if rest != said and any(c.isalnum() for c in rest):
         rest = rest.rstrip("?？")
         first = rest.split(" ", 1)[0].rstrip(",!.:;")
-        said = rest[0].upper() + rest[1:] if first.isalpha() and first.islower() else rest
+        said = rest[0].upper() + rest[1:] if first.islower() and all(part.isalpha() for part in re.split("['’]", first)) else rest
     if len(said) > SHORT:
         space = said.rfind(" ", 0, SHORT)
         words = said[:space].split(" ") if space > 0 else [said]
