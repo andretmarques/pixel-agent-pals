@@ -17,7 +17,7 @@ def test_a_login_before_a_site_never_shows_in_a_name():
                         ("title", agents._title(said)),
                         ("request", agents._condense(agents._headline(agents._asked(said)))),
                 ):
-                    assert "SECRETPW" not in name and "USRNM" not in name, (at, form, said, name)
+                    assert name is not None and "SECRETPW" not in name and "USRNM" not in name, (at, form, said, name)
     for pw in ("PW?x", "PW#x", "a?b#c"):
         assert agents._shorten(f"Use USRNM:{pw}@host.example now") == "Use host.example now", pw
     for site in ("host.example-x", "host.ex4", "host.example_x", "localhost", "10.0.0.1"):
