@@ -710,9 +710,11 @@ function spotlight(id) {
 
 /* ---------- Details panel ---------- */
 
-let openId = null, shown = null, opener = null;
+let openId = null, shown = null, opener = null, panelRequest = 0;
 
 async function showPanel(id) {
+  const request = ++panelRequest;
+  const current = () => request === panelRequest && openId === id && panel.open;
   if (id.startsWith('#')) {
     openId = id;
     frame(...LISTS[id]());
@@ -726,24 +728,28 @@ async function showPanel(id) {
     if (!panel.open) panel.showModal();
     return;
   }
+  if (again && !known) {
+    const parent = everyone().find((a) => a.subagents.some((h) => h.id === id && art.isRobot(a.family) !== art.isRobot(h.family)));
+    if (parent) {
+      fillPanel({ name: shown.name, family: shown.family }, `This agent is helping ${parent.name}.`);
+      return;
+    }
+  }
   if (!again) { shown = known; fillPanel(known); }
   if (!panel.open) panel.showModal();
   try {
     const reply = await get(`agent/${encodeURIComponent(id)}.json`);
-    if (openId !== id) return;
+    if (!current()) return;
     if (reply.status === 404) {
-      const roots = everyone();
-      const parent = roots.find((a) => a.subagents.some((h) => h.id === id && art.isRobot(a.family) !== art.isRobot(h.family)));
-      const current = roots.find((a) => a.id === id && !a.leaving && !missed.has(id)) ?? data.home.find((a) => a.id === id);
-      if (parent) fillPanel({ name: shown.name, family: shown.family }, `This agent is helping ${parent.name}.`);
-      else if (current) fillPanel(current);
+      const desk = everyone().find((a) => a.id === id && !a.leaving && !missed.has(id)) ?? data.home.find((a) => a.id === id);
+      if (desk) fillPanel(desk);
       else fillPanel({ name: shown.name, family: shown.family }, 'This agent has closed.');
     } else if (reply.ok) {
       const full = await reply.json();
-      if (openId === id) fillPanel(shown = full);
+      if (current()) fillPanel(shown = full);
     }
   } catch {
-    if (openId === id && !again) fillPanel(known, "Can't reach your computer, so the details are missing.");
+    if (current() && !again) fillPanel(known, "Can't reach your computer, so the details are missing.");
   }
 }
 
@@ -870,6 +876,7 @@ document.addEventListener('click', (e) => {
 });
 panel.addEventListener('click', (e) => { if (e.target === panel) panel.close(); });
 panel.addEventListener('close', () => {
+  panelRequest++;
   openId = null;
   if (opener) stage.querySelector(`[data-open="${CSS.escape(opener)}"]`)?.focus({ preventScroll: true });
   opener = null;
