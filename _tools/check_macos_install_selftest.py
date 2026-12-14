@@ -443,23 +443,26 @@ class Checks(unittest.TestCase):
             ("observer stderr", install, 90, RuntimeError, "read read group wait ps"),
             ("observer timed out", install, 90, subprocess.TimeoutExpired, "read read group wait ps"),
             ("helper persists", install, 90, TimeoutError, "read read group wait ps pause ps pause"),
-            ("retry success", (str(runner.cli),), 15, None, "read read"),
-            ("native success", (str(runner.cli),), 15, None, "read"),
-            ("uninstall", (str(runner.cli), "uninstall"), 15, None, "read"),
+            ("completed helper", install, 90, None, "read ps pause ps"),
+            ("observe int", install, 90, KeyboardInterrupt, "read ps pause ps"),
+            ("retry success", (str(runner.cli),), 15, None, "read read ps"),
+            ("native success", (str(runner.cli),), 15, None, "read ps"),
+            ("uninstall", (str(runner.cli), "uninstall"), 15, None, "read ps"),
             ("native install failure", install, 90, 1, "read read group child wait"),
             ("native uninstall failure", (str(runner.cli), "uninstall"), 15, 1, "read read group child wait"),
-            ("probe", probe_args, 6, None, "read"),
+            ("probe", probe_args, 6, None, "read ps"),
         ):
             with self.subTest(case=case):
                 handler = {
                     "int": signal.SIGINT, "exited term": signal.SIGTERM, "spawn hup": signal.SIGHUP,
-                    "completed int": signal.SIGINT, "close int": signal.SIGINT, "before spawn": signal.SIGINT,
+                    "completed int": signal.SIGINT, "close int": signal.SIGINT, "observe int": signal.SIGINT,
+                    "before spawn": signal.SIGINT,
                     "deadline repeated term": signal.SIGTERM,
                 }.get(case)
                 previous = {sig: Mock() for sig in signals}
                 handlers = {**previous, signal.SIGCHLD: signal.SIG_IGN if case == "auto reap" else signal.SIG_DFL}
                 leader = "exited" if case == "exited term" else "running"
-                helper = True
+                helper = case not in ("retry success", "native success", "uninstall", "probe")
                 clock = 0.0
                 slices = []
                 observations = 0
@@ -492,7 +495,7 @@ class Checks(unittest.TestCase):
                         raise lost
                     if case == "unknown completion":
                         return stdout, stderr
-                    if handler and case not in ("close int", "deadline repeated term"):
+                    if handler and case not in ("close int", "deadline repeated term", "observe int"):
                         try:
                             handlers[handler](handler, None)
                         except KeyboardInterrupt:
@@ -503,7 +506,7 @@ class Checks(unittest.TestCase):
                             return complete()
                     elif case == "already reaped":
                         complete()
-                    elif case in ("uninstall", "probe", "close int", "native success") or (case == "retry success" and len(slices) == 2):
+                    elif case in ("uninstall", "probe", "close int", "native success", "completed helper", "observe int") or (case == "retry success" and len(slices) == 2):
                         return complete()
                     if case in deadline_cases or native_failure:
                         clock = budget - 0.125 if len(slices) == 1 else clock + timeout
@@ -671,7 +674,7 @@ class Checks(unittest.TestCase):
                 if case in deadline_cases or native_failure:
                     expected_slices[1] = 0.125
                 self.assertEqual(slices, expected_slices)
-                if case in ("int", "exited term", "spawn hup", "completed int", "close int",
+                if case in ("int", "exited term", "spawn hup", "completed int", "close int", "completed helper", "observe int",
                             "deadline", "deadline repeated term", "group gone"):
                     self.assertFalse(helper)
 

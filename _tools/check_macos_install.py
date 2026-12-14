@@ -398,15 +398,12 @@ def invoke(*args, env, cwd, timeout):
                 child.stdout.close()
             finally:
                 child.stderr.close()
+        # A helper may outlive the pipes and the completed leader. Retire our
+        # read-only observation before handing cancellation back to the caller.
+        group_absent(child.pid, time.monotonic() + 5)
     finally:
         active_command = None
     if command.cancelled:
-        # Normal completion already reaped the leader. Observe the group without signalling it.
-        active_command = command
-        try:
-            group_absent(child.pid, time.monotonic() + 5)
-        finally:
-            active_command = None
         raise KeyboardInterrupt
     return subprocess.CompletedProcess(args, child.returncode, stdout, stderr)
 
