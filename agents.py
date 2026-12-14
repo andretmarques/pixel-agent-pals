@@ -6,6 +6,7 @@ Claude Code's files under ~/.claude are undocumented, so every read tolerates mi
 """
 import calendar, collections, itertools, json, mmap, os, re, shutil, subprocess, threading, time
 from contextlib import suppress
+from contextvars import ContextVar
 from pathlib import Path
 
 from common import DATA, HISTORY_BYTES, SYNTHETIC, Pending, Reads, _items, _message, _number, _synthetic, _uses, codex_folder, codex_installed, modified, parse, plural
@@ -489,9 +490,12 @@ class _ProjectsBlocked(PermissionError):
     pass
 
 
-def present(home=None):
+_discovery_home = ContextVar("discovery_home")
+
+
+def present():
     """Return the command, or None without a config folder. Raise if the folder exists but the command is missing."""
-    if not (HOME if home is None else home).exists():
+    if not _discovery_home.get(HOME).exists():
         return None
     command = claude()
     if not command:
@@ -503,7 +507,11 @@ _discovery_reads = Reads(1)
 
 
 def _discovery(home, projects):
-    command = present(home)
+    token = _discovery_home.set(home)
+    try:
+        command = present()
+    finally:
+        _discovery_home.reset(token)
     if command is None:
         return None
     if projects.exists():
