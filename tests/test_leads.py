@@ -176,6 +176,85 @@ def test_a_project_replaced_by_one_of_its_name_leaves_with_its_threads():
             assert lines_of(agents.HISTORY) == saved
 
 
+def test_coordinator_name_evidence():
+    now = 1700000000
+    a, b = "chan_01A", "chan_01B"
+    literal, encoded = "Release 1", "Release &#49;"
+
+    def stamp(path, offset):
+        os.utime(path, (now + offset,) * 2)
+
+    def write_log(root, sid, project, name, offset, sender="session_01Demo"):
+        records = [spawned(sender)]
+        if name is not None:
+            records.append(named(name, project))
+        transcript(root, "-x-app", sid, records)
+        path = root / "projects" / "-x-app" / f"{sid}.jsonl"
+        stamp(path, offset)
+        return path
+
+    with tempfile.TemporaryDirectory() as tmp:
+        root = use_root(tmp)
+        sibling = write_log(root, "sibling", a, "Old", -60)
+        older = write_log(root, "older", a, literal, -40)
+        newer = write_log(root, "newer", b, literal, -20)
+        agents.recent_leads(now)
+        listed = [sibling, older, newer]
+        assert leads.replaced(listed) == {a}, "the selected label has one listed source"
+        stamp(sibling, -20)
+        assert leads.replaced(listed) == set(), "a differently named sibling counts at the boundary"
+        stamp(sibling, -10)
+        assert leads.replaced(listed) == set(), "a differently named sibling also counts in an overlap"
+        stamp(older, -20)
+        assert leads.replaced([older, newer]) == set(), "identical sources with equal endpoints stay"
+
+    with tempfile.TemporaryDirectory() as tmp:
+        root = use_root(tmp)
+        exact = write_log(root, "exact", a, literal, -50)
+        conflict = write_log(root, "conflict", a, encoded, -40)
+        for spelling, name in (("literal", literal), ("encoded", encoded)):
+            for offset, replaced in ((-60, {b}), (-30, {a})):
+                peer = write_log(root, f"peer-{spelling}{offset}", b, name, offset)
+                agents.recent_leads(now)
+                listed = [exact, conflict, peer]
+                assert leads.replaced(listed) == set(), "an ambiguous ID can neither replace nor be replaced"
+                assert leads.replaced(listed[::-1]) == set(), "reversing a warm listing retains the ambiguity"
+                match = exact if name == literal else conflict
+                assert leads.replaced([match, peer]) == replaced, "an omitted log supplies no evidence even while cached"
+
+    with tempfile.TemporaryDirectory() as tmp:
+        root = use_root(tmp)
+        ended = write_log(root, "ended", a, encoded, -7201)
+        older = write_log(root, "older", a, encoded, -40)
+        newer = write_log(root, "newer", b, encoded, -20)
+        agents.recent_leads(now)
+        assert leads.replaced([ended, older, newer]) == {a}, "repeated identical spellings qualify"
+        assert leads.replaced([ended, newer]) == {a}, "a listed log outside the room lookup window still counts"
+        write_log(root, "unlisted", a, "Other", -10)
+        agents.recent_leads(now)
+        assert leads.replaced([ended, older, newer]) == set(), "the selected label needs a listed source"
+
+    with tempfile.TemporaryDirectory() as tmp:
+        root = use_root(tmp)
+        older = write_log(root, "older", a, literal, -60)
+        newer = write_log(root, "newer", b, literal, -30)
+        blank1 = write_log(root, "blank1", "chan_01Blank1", "\u200b", -50)
+        blank2 = write_log(root, "blank2", "chan_01Blank2", "\u200b", -40)
+        cloud1 = write_log(root, "cloud1", None, None, -45, "session_01Cloud1")
+        cloud2 = write_log(root, "cloud2", None, None, -25, "session_01Cloud2")
+        invalid = write_log(root, "invalid", "chan_01Bad/../x", literal, -20)
+        assert leads.replaced([older, blank1, blank2, cloud1, cloud2, invalid, None]) == set()
+        assert leads.replaced([older, newer]) == {a}
+        with mock.patch.object(leads, "open", side_effect=AssertionError, create=True):
+            assert leads.replaced([newer, older]) == {a}, "final observations are returned without reopening"
+        newer.unlink()
+        assert leads.replaced([older, newer]) == set(), "a failed stat cannot reuse a final observation"
+        unreadable = write_log(root, "unreadable", b, literal, -10)
+        with mock.patch.object(leads, "open", side_effect=PermissionError, create=True) as read:
+            assert leads.replaced([older, unreadable]) == set()
+        read.assert_called_once_with(unreadable, "rb")
+
+
 def test_a_login_in_a_project_name_never_shows():
     with tempfile.TemporaryDirectory() as tmp:
         root = use_root(tmp)
@@ -188,6 +267,58 @@ def test_a_login_in_a_project_name_never_shows():
                 assert not any(secret in shown for secret in SECRETS), (name, shown)
         transcript(root, "-x-app", "enc", [spawned("session_01New"), named("Board USRNM:SECRETPW&#64;host.example now", "chan_01Enc")])
         assert agents.coordinator(agents.transcript("enc")) == "chan_01Enc" and agents.lead_names["chan_01Enc"] == "Board host.example now"
+
+
+def test_distinct_coordinator_names():
+    from test_refresh_availability import board, keyed, studio
+
+    start = 1700000000
+    cases = (
+        ("older", "chan_01Old", "Release &#49;", "Release 1", -60),
+        ("newer", "chan_01New", "Release 1", "Release 1", -30),
+        ("board", "chan_01Board", "Board USRNM:SECRETPW&#64;host.example now", "Board host.example now", -20),
+    )
+    private = ("&#49;", "&#64;", "USRNM", "SECRETPW")
+    with studio() as (root, _, run, get), mock.patch.object(time, "time", return_value=start) as clock:
+        rows = []
+        cwd = make_repo(root, "app")
+        for sid, project, source, _, offset in cases:
+            transcript(root, "-x-app", sid, [spawned("session_01Demo"), named(source, project), text("On it")])
+            os.utime(agents.transcript(sid), (start + offset,) * 2)
+            (root / "sessions" / f"{sid}.json").write_text(json.dumps({"sessionId": sid, "statusUpdatedAt": start * 1000}))
+            rows.append({"sessionId": sid, "cwd": str(cwd), "name": sid.title(), "status": "busy", "pid": 1})
+        run.return_value.stdout = json.dumps(rows)
+
+        responses = []
+        for offset in (0, 10, 20):
+            if offset == 20:
+                for cache in (agents._leads, agents.lead_names, agents._rooms, agents._places):
+                    cache.clear()
+            clock.return_value = start + offset
+            board.refresh()
+            deadline = time.monotonic() + 5
+            state = keyed(get, "state.json", deadline)
+            assert state["now"] == start + offset, state["now"]
+            desks = {a["id"]: a for room in state["rooms"] for a in room["agents"] if a["team"] is not None}
+            responses.append(state)
+            for sid, project, _, label, _ in cases:
+                assert desks[project]["team"] == [sid]
+                assert desks[project]["model"] == label
+                assert desks[project]["link"] == f"https://claude.ai/code/project/{project}"
+                panel = keyed(get, f"agent/{sid}.json", deadline)
+                assert (panel["id"], panel["lead"], panel["state"], panel["since"], panel["message"]) == (
+                    sid, project, "Working", start, "On it")
+                responses.append(panel)
+
+        run.return_value.stdout = "[]"
+        clock.return_value = start + 30
+        board.refresh()
+        state = keyed(get, "state.json", time.monotonic() + 5)
+        assert state["now"] == start + 30
+        history = lines_of(agents.HISTORY)
+        assert {row["id"] for row in history} == {sid for sid, *_ in cases}
+        published = json.dumps([*responses, state, history])
+        assert all(value not in published for value in private)
 
 
 def test_pending_lead_history():
