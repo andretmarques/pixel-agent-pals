@@ -1,4 +1,4 @@
-"""Check the first Codex-only install on a dedicated hosted Ubuntu account."""
+"""Check the first single-tool install on a dedicated hosted Ubuntu account."""
 import errno
 import hashlib
 import http.client
@@ -23,18 +23,34 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 SYSTEM_PATH = "/usr/bin:/bin"
+CLAUDE_FIXTURE_BIN = ".fixture-bin"
 SYSTEMCTL = "/usr/bin/systemctl"
 LOGINCTL = "/usr/bin/loginctl"
 PYTHON = "/usr/bin/python3"
 UNIT = "pixel-agent-pals.service"
 PREFIX = "pixel-agent-pals/"
 FIXTURE_STAGES = ("install", "service", "assets", "empty", "desk", "reply", "denials", "reopen", "uninstall")
-REPLY = "The tide is rising."
+FIXTURE_SWITCHES = {"codex": "--fixture", "claude": "--claude"}
 SIGNALS = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
 retirement_deadline = None
 command_env = {"PATH": SYSTEM_PATH}
 interrupt_pending = False
 interrupt_deferred = False
+
+
+@dataclass(frozen=True)
+class Case:
+    banner: bytes
+    sid: str
+    name: str
+    family: str
+    reply: str
+
+
+CASES = {
+    "codex": Case(b"It shows your Codex sessions.", "tide", "Tide", "codex-sol", "The tide is rising."),
+    "claude": Case(b"It shows your Claude Code agents.", "claude-desk", "Garden", "opus", "Garden reply"),
+}
 
 
 @dataclass(frozen=True)
@@ -194,19 +210,22 @@ def provision(account: Account) -> None:
     require(lookup(account) == account)
 
 
-def fixture_env(account):
+def fixture_env(account, mode=None):
+    path = f"{account.home}/.local/bin:{SYSTEM_PATH}"
+    if mode == "claude":
+        path = f"{account.home / CLAUDE_FIXTURE_BIN}:{path}"
     return {
         "HOME": str(account.home), "USER": account.name, "LOGNAME": account.name,
-        "PATH": f"{account.home}/.local/bin:{SYSTEM_PATH}",
+        "PATH": path,
         "XDG_RUNTIME_DIR": str(account.runtime),
         "DBUS_SESSION_BUS_ADDRESS": f"unix:path={account.runtime}/bus",
     }
 
 
-def as_fixture(account, *argv, **options):
+def as_fixture(account, *argv, mode=None, **options):
     require(lookup(account) == account)
     return run("/usr/bin/sudo", "-n", "-u", f"#{account.uid}", "--", "/usr/bin/env", "-i",
-               *(f"{name}={value}" for name, value in fixture_env(account).items()), *argv, **options)
+               *(f"{name}={value}" for name, value in fixture_env(account, mode).items()), *argv, **options)
 
 
 def start_manager(account: Account) -> None:
@@ -329,7 +348,7 @@ def check_interruption():
         raise KeyboardInterrupt
 
 
-def exercise(account: Account, archive: bytes) -> None:
+def exercise(account: Account, archive: bytes, mode: str) -> None:
     global interrupt_deferred
     archive_digest = hashlib.sha256(archive).hexdigest()
     interrupt_deferred = True
@@ -346,8 +365,9 @@ def exercise(account: Account, archive: bytes) -> None:
                 require(lookup(account) == account)
                 start_manager(account)
             with stage("fixture"):
-                run_fixture(account, archive)
-            run_mixed(account, archive_digest)
+                run_fixture(account, archive, mode)
+            if mode == "codex":
+                run_mixed(account, archive_digest)
         finally:
             interrupt_deferred = True
     except BaseException as error:
@@ -374,11 +394,11 @@ def write_fixture(account, name, content):
     as_fixture(account, PYTHON, "-IB", "-c", write, name, data=content)
 
 
-def run_fixture(account, archive):
+def run_fixture(account, archive, mode):
     write_fixture(account, "check.py", Path(__file__).read_bytes())
     write_fixture(account, "source.tar.gz", archive)
     result = as_fixture(account, PYTHON, "-IB", str(account.home / "check.py"),
-                        "--fixture", str(account.uid), timeout=240, check=False)
+                        FIXTURE_SWITCHES[mode], str(account.uid), mode=mode, timeout=240, check=False)
     passed = 0
     for line in result.stdout.splitlines():
         if passed == len(FIXTURE_STAGES):
@@ -450,7 +470,7 @@ def saved_link(output):
     return port, key
 
 
-def install(archive: Path) -> tuple[int, str]:
+def install(archive: Path, case: Case) -> tuple[int, str]:
     script = Path.home() / "install.sh"
     with script.open("xb") as file:
         file.write(archive_member(archive, "install.sh"))
@@ -458,7 +478,7 @@ def install(archive: Path) -> tuple[int, str]:
                  env={**command_env, "PIXEL_AGENT_PALS_SOURCE": archive.as_uri()}, timeout=90)
     discovery = [line for line in result.stdout.splitlines()
                  if line.startswith((b"It shows your ", b"Neither Claude Code nor Codex"))]
-    require(discovery == [b"It shows your Codex sessions."])
+    require(discovery == [case.banner])
     return saved_link(result.stdout)
 
 
@@ -530,14 +550,34 @@ def fetch(port, key, path, deadline, status=200):
         peer.close()
 
 
-def state(port, key, deadline):
+def state(port, key, deadline, case):
     _, body = fetch(port, key, "state.json", deadline)
     row = json.loads(body)
     require(isinstance(row, dict) and "error" not in row and isinstance(row["rooms"], list)
             and isinstance(row["home"], list))
+    if case is CASES["claude"]:
+        require(row.get("claudePending", False) is False)
     now = row["now"]
     require(now is None or (type(now) in (int, float) and math.isfinite(now) and now > 0))
     return row
+
+
+def prepare_claude(home):
+    claude = home / ".claude"
+    (claude / "projects").mkdir(parents=True)
+    (claude / "listing.json").write_bytes(b"[]")
+    # Keep the stub outside Claude discovery's fallback paths.
+    stub = home / CLAUDE_FIXTURE_BIN / "claude"
+    stub.parent.mkdir(parents=True, exist_ok=True)
+    body = (b'#!/bin/sh\n'
+            b'[ "$#" = 2 ] && [ "$1" = agents ] && [ "$2" = --json ] || exit 64\n'
+            b'cd "$HOME/.claude" || exit 1\n'
+            b'/bin/cat listing.json || exit 1\n'
+            b'printf "called\\n" >> listing-called\n')
+    stub.write_bytes(body)
+    stub.chmod(0o700)
+    require(shutil.which("claude") == str(stub))
+    return {stub: body}
 
 
 def seed(home):
@@ -553,7 +593,7 @@ def seed(home):
         ("event_msg", dict(type="task_complete", last_agent_message="The tide is low.")),
         ("event_msg", dict(type="task_started")),
         ("turn_context", dict(model="gpt-6.2-sol", cwd=cwd)),
-        ("response_item", dict(type="message", role="assistant", content=[dict(type="output_text", text=REPLY)])),
+        ("response_item", dict(type="message", role="assistant", content=[dict(type="output_text", text=CASES["codex"].reply)])),
         ("event_msg", dict(type="task_complete")),
     ]
     log = codex / end.strftime("sessions/%Y/%m/%d/rollout-%Y-%m-%dT%H-%M-%S-tide.jsonl")
@@ -565,31 +605,64 @@ def seed(home):
         index: (json.dumps(dict(id="tide", thread_name="Tide", updated_at=end.isoformat())) + "\n").encode(),
         log: "".join(json.dumps(line) + "\n" for line in lines).encode(),
     }
+    write_inputs(inputs)
+    return inputs
+
+
+def seed_claude(home):
+    case = CASES["claude"]
+    garden = home / "garden"
+    garden.mkdir()
+    claude = home / ".claude"
+    transcript = claude / "projects/invented" / f"{case.sid}.jsonl"
+    transcript.parent.mkdir()
+    end = datetime.now(timezone.utc)
+    turns = (("user", "Draft a garden plan"), ("assistant", "Garden draft"),
+             ("user", "Finish the garden plan"), ("assistant", case.reply))
+    lines = []
+    for i, (role, text) in enumerate(turns):
+        message = {"role": role, "content": [{"type": "text", "text": text}]}
+        if role == "assistant":
+            message["model"] = "claude-opus-5-5"
+        lines.append(dict(type=role, timestamp=(end - timedelta(seconds=3 - i)).isoformat(), message=message))
+    listing = [dict(sessionId=case.sid, name=case.name, cwd=str(garden), status="idle", pid=1)]
+    inputs = {
+        transcript: "".join(json.dumps(line, separators=(",", ":")) + "\n" for line in lines).encode(),
+        claude / "listing.json": json.dumps(listing).encode(),
+    }
+    write_inputs(inputs)
+    return inputs
+
+
+def write_inputs(inputs):
     for path, body in inputs.items():
         new = path.with_suffix(".new")
         with new.open("xb") as file:
             file.write(body)
         new.replace(path)
-    return inputs
 
 
-def desk_matches(row):
+def desk_matches(row, case):
     desks = [desk for room in row["rooms"] for desk in room["agents"]]
     return (len(desks) == 1 and not row["home"] and
-            (desks[0]["id"], desks[0]["name"], desks[0]["family"]) == ("tide", "Tide", "codex-sol"))
+            (desks[0]["id"], desks[0]["name"], desks[0]["family"]) == (case.sid, case.name, case.family))
 
 
-def check_detail(detail: dict) -> None:
-    if not isinstance(detail, dict) or (detail.get("id"), detail.get("family"), detail.get("message")) != ("tide", "codex-sol", REPLY):
+def check_detail(detail: dict, case: Case) -> None:
+    if (not isinstance(detail, dict)
+            or (detail.get("id"), detail.get("family"), detail.get("message")) != (case.sid, case.family, case.reply)):
         raise ValueError
 
 
-def read_detail(port, key, deadline):
-    _, body = fetch(port, key, "agent/tide.json", deadline)
-    check_detail(json.loads(body))
+def read_detail(port, key, deadline, case):
+    _, body = fetch(port, key, f"agent/{case.sid}.json", deadline)
+    check_detail(json.loads(body), case)
 
 
-def observe(port: int, key: str, archive: Path) -> dict[Path, bytes]:
+def observe(port: int, key: str, archive: Path, case: Case) -> dict[Path, bytes]:
+    home = Path.home()
+    claude_only = case is CASES["claude"]
+    detail_path = f"agent/{case.sid}.json"
     with stage("assets"):
         deadline = time.monotonic() + 12
         for path in ("", "scan"):
@@ -600,36 +673,44 @@ def observe(port: int, key: str, archive: Path) -> dict[Path, bytes]:
     with stage("empty"):
         deadline = time.monotonic() + 25
         while True:
-            empty = state(port, key, deadline)
+            empty = state(port, key, deadline, case)
             require(empty["rooms"] == empty["home"] == [])
             if empty["now"] is not None:
                 break
             pause(deadline)
+        if claude_only:
+            claude = home / ".claude"
+            marker = claude / "listing-called"
+            require(present(marker) and marker.read_bytes().startswith(b"called\n"))
+            require((claude / "listing.json").read_bytes() == b"[]" and not any((claude / "projects").iterdir())
+                    and not present(home / ".codex"))
+            fetch(port, key, detail_path, deadline, status=404)
     with stage("desk"):
-        inputs = seed(Path.home())
+        inputs = seed_claude(home) if claude_only else seed(home)
         deadline = time.monotonic() + 25
         while True:
-            row = state(port, key, deadline)
+            row = state(port, key, deadline, case)
             require(row["now"] is not None and row["now"] >= empty["now"] and not row["home"])
             if row["rooms"]:
-                require(row["now"] > empty["now"] and desk_matches(row))
+                require(row["now"] > empty["now"] and desk_matches(row, case))
                 break
             pause(deadline)
     with stage("reply"):
-        read_detail(port, key, deadline)
+        read_detail(port, key, deadline, case)
     with stage("denials"):
         wrong = ("B" if key[0] == "A" else "A") + key[1:]
         deadline = time.monotonic() + 10
-        for path in ("", "scan", "state.json", "agent/tide.json"):
+        for path in ("", "scan", "state.json", detail_path):
             fetch(port, wrong, path, deadline, status=404)
     return inputs
 
 
-def reopen(port: int, key: str, pid: int) -> None:
+def reopen(port: int, key: str, pid: int, case: Case) -> None:
     home = Path.home()
     _, cli, _, _ = service_paths(home)
     missing = (home / "absent-codex", home / "absent-claude")
-    require(not any(present(path) for path in missing))
+    absent = (*missing, home / ".codex") if case is CASES["claude"] else missing
+    require(not any(present(path) for path in absent))
     proc_env = Path(f"/proc/{pid}/environ")
     before = proc_env.read_bytes()
     require(before and not any(entry.startswith((b"CODEX_HOME=", b"CLAUDE_CONFIG_DIR="))
@@ -640,14 +721,14 @@ def reopen(port: int, key: str, pid: int) -> None:
     previous = None
     while True:
         require(main_pid(deadline) == pid)
-        row = state(port, key, deadline)
-        require(row["now"] is not None and desk_matches(row))
-        read_detail(port, key, deadline)
+        row = state(port, key, deadline, case)
+        require(row["now"] is not None and desk_matches(row, case))
+        read_detail(port, key, deadline, case)
         if previous is None:
             previous = row["now"]
         elif row["now"] > previous:
             require(main_pid(deadline) == pid and proc_env.read_bytes() == before
-                    and not any(present(path) for path in missing))
+                    and not any(present(path) for path in absent))
             require(saved_link(result.stdout) == (port, key))
             return
         else:
@@ -680,9 +761,11 @@ def uninstall(port: int, pid: int, inputs: dict[Path, bytes]) -> None:
         pause(deadline)
 
 
-def fixture() -> None:
+def fixture(mode) -> None:
     home = Path.home()
     archive = home / "source.tar.gz"
+    case = CASES[mode]
+    inputs = {}
     with stage("install"):
         require(not any(present(path) for path in (*service_paths(home), home / ".codex", home / ".claude", home / ".claude.json")))
         require(not shutil.which("claude") and not any(path.exists() for path in (
@@ -690,15 +773,31 @@ def fixture() -> None:
             Path("/opt/homebrew/bin/claude"), Path("/usr/local/bin/claude"))))
         unit = unit_properties("LoadState", "ActiveState")
         require(unit == {"LoadState": "not-found", "ActiveState": "inactive"})
-        (home / ".codex").mkdir(mode=0o700)
-        port, key = install(archive)
+        if mode == "claude":
+            require(all(name not in os.environ for name in ("CLAUDE_CONFIG_DIR", "CODEX_HOME")))
+            inputs = prepare_claude(home)
+        else:
+            (home / ".codex").mkdir(mode=0o700)
+        port, key = install(archive, case)
     with stage("service"):
         pid = service(port)
-    inputs = observe(port, key, archive)
+        if mode == "claude":
+            unit_env = [line for line in service_paths(home)[2].read_bytes().splitlines()
+                        if line.startswith(b"Environment=")]
+            expected_path = b"PATH=" + os.fsencode(command_env["PATH"])
+            require(unit_env == [b'Environment="' + expected_path + b'"'])
+            proc_env = Path(f"/proc/{pid}/environ").read_bytes().split(b"\0")
+            require([entry for entry in proc_env if entry.startswith(b"PATH=")] == [expected_path]
+                    and not any(entry.startswith((b"CODEX_HOME=", b"CLAUDE_CONFIG_DIR=")) for entry in proc_env))
+        require(main_pid(None) == pid)
+    inputs.update(observe(port, key, archive, case))
     with stage("reopen"):
-        reopen(port, key, pid)
+        require(main_pid(None) == pid)
+        reopen(port, key, pid, case)
     with stage("uninstall"):
         uninstall(port, pid, inputs)
+        if mode == "claude":
+            require(not present(home / ".codex"))
 
 
 def request_timeout(*_):
@@ -711,28 +810,33 @@ def main():
             signal.signal(sig, interrupt)
         if len(sys.argv) == 1:
             with stage("preflight"):
+                mode = os.environ.get("INSTALL_MODE")
+                require(mode in FIXTURE_SWITCHES)
                 archive = preflight()
-            exercise(reserve(), archive)
+            exercise(reserve(), archive, mode)
         else:
-            require(sys.platform == "linux" and len(sys.argv) == 3 and sys.argv[1] in ("--fixture", "--mixed"))
+            require(sys.platform == "linux" and len(sys.argv) == 3)
+            switch = sys.argv[1]
+            require(switch in (*FIXTURE_SWITCHES.values(), "--mixed"))
             uid = int(sys.argv[2])
             require(20000 <= uid <= 29999 and os.getuid() == os.geteuid() == uid)
             record = pwd.getpwuid(uid)
             require(re.fullmatch(r"pals[a-f0-9]{12}", record.pw_name)
                     and Path.home() == Path(record.pw_dir) == Path("/home") / record.pw_name)
             account = Account(record.pw_name, uid, Path(record.pw_dir))
-            env = fixture_env(account)
+            mode = "claude" if switch == FIXTURE_SWITCHES["claude"] else "codex"
+            env = fixture_env(account, mode)
             require(all(os.environ.get(name) == value for name, value in env.items()))
             command_env.update(env)
             signal.signal(signal.SIGALRM, request_timeout)
             os.chdir(record.pw_dir)
-            if sys.argv[1] == "--fixture":
-                fixture()
-            else:
+            if switch == "--mixed":
                 run(SYSTEMCTL, "--user", "show-environment")
                 script = Path.home() / "mixed.py"
                 sha, archive_digest = sys.stdin.read(106).split(" ")
                 runpy.run_path(str(script))["mixed"](sys.modules["__main__"], sha, archive_digest)
+            else:
+                fixture(mode)
         check_interruption()
     except BaseException:
         print("fail check", flush=True)
