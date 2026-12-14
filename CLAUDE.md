@@ -20,7 +20,7 @@ Shows Claude Code and Codex sessions in a pixel studio on any screen on the loca
 - [qr.py](qr.py): the QR code for the link.
 - `web/`: the page. `studio.css` holds the color and size tokens, `studio.js` layout, movement and refresh. Today uses one timeline for both tools and labels each provider's limit rows. Claude tokens and project totals remain separate. `panel-action.js` renders the action in both panels and checks the URL against the explicit action kind (`claude` or `codex`). If a current detail response has the wrong desk ID or action kind, the panel uses the published row and discards older responses. The warning uses the refresh error. Claude desk updates are silent while `claudePending` is true. The first fresh Claude desks establish an alert baseline after any intervening empty frames. Codex alerts continue throughout. `art.js` all pixel art and canvas colors, `scan.html` the page that opens after installing.
 - [install.sh](install.sh): install and update. `.gitattributes` keeps `docs/`, `tests/`, `_tools/` and `.github/` out of the download.
-- `tests/`: `test_agents.py` holds the shared helpers and runs every `tests/test_*.py` beside it, including `test_readme.py`, which checks README coverage of page fields and verifies picture links and freshness. Each other file covers one part: `test_turns`, `test_history`, `test_labels` (`modelMark` and `familyLabel` in `web/studio.js`), `test_follow` (`follow` in agents.py), `test_tokens` (`tokens` in agents.py and Today usage publication), `test_shell`, `test_codex`, `test_codex_mtime` (Codex log ordering and cache precision), `test_codex_sessions` (Codex sessions in the snapshot, the detail and the recap), `test_leads`, `test_logins` (logins in names), `test_places`, `test_server`, `test_pals` (CLI, status line, readiness, serve and login), `test_startup_ports` (port selection, restart, demo and Wi-Fi links), `test_helpers` (local reports and cross-tool seating), and `test_names` (clean.py, room names, `snapshot` and `recent_projects`). `test_refresh_availability` holds filesystem reads and checks keyed publication, recovery and alerts. `test_refresh_outage` checks later interruptions, retained replies, helper expiry and observation gaps through keyed routes. `test_refresh_budget` checks combined refresh deadlines and reader clock isolation. No packages.
+- `tests/`: `test_agents.py` holds the shared helpers and runs every `tests/test_*.py` beside it, including `test_readme.py`, which checks README coverage of page fields and verifies picture links and freshness. Each other file covers one part: `test_turns`, `test_history`, `test_labels` (`modelMark` and `familyLabel` in `web/studio.js`), `test_follow` (`follow` in agents.py), `test_tokens` (`tokens` in agents.py and Today usage publication), `test_shell`, `test_codex`, `test_codex_mtime` (Codex log ordering and cache precision), `test_codex_sessions` (Codex sessions in the snapshot, the detail and the recap), `test_leads`, `test_logins` (logins in names), `test_places`, `test_server`, `test_pals` (CLI, status line, readiness, serve and login), `test_startup_ports` (port selection, restart, demo and Wi-Fi links), `test_helpers` (local reports and cross-tool seating), and `test_names` (clean.py, room names, `snapshot` and `recent_projects`). `test_refresh_availability` holds filesystem reads and checks keyed publication, recovery and alerts. `test_refresh_outage` checks later interruptions, retained replies, helper expiry and observation gaps through keyed routes. `test_refresh_budget` checks combined refresh deadlines and reader clock isolation. [test_studio_layout.py](tests/test_studio_layout.py) opts into [check_studio_layout.py](tests/check_studio_layout.py) for browser plate checks. The default suite uses only the standard library.
 - `_tools/`: `pictures.py` makes every picture in `docs/` and records what they were made from in `docs/pictures.json`; `stamp.py` computes that record. Never edit those by hand.
 
 At login, a one-second Claude discovery timeout lets Codex publish by itself when the logs are readable. The timed fixtures require a keyed state and reply within five seconds of refresh start. The Claude command keeps its 20-second timeout, and log reads have their own limits.
@@ -28,6 +28,17 @@ At login, a one-second Claude discovery timeout lets Codex publish by itself whe
 ## Run and check
 
 - `python3 tests/test_agents.py` prints `ok`. It never reads the real `~/.claude` or `~/.codex`, and installs nothing.
+- The optional Studio plate check uses Playwright 1.65.3 in an isolated Python environment. Run these commands from the repository root.
+
+  ```sh
+  layout_env=$(mktemp -d)
+  python3 -m venv "$layout_env"
+  . "$layout_env/bin/activate"
+  python3 -m pip install 'playwright==1.65.3'
+  python3 -m playwright install chromium firefox webkit
+  PALS_STUDIO_LAYOUT=1 python3 tests/test_agents.py
+  ```
+
 - `python3 pals.py demo --local` opens the demo without installing.
 - `uv run --no-project --with playwright python _tools/pictures.py` remakes the pictures. Run it when the look changes, and commit the pictures it changes with that change: it leaves unchanged pictures alone.
 - `PIXEL_AGENT_PALS_HOME`, `PIXEL_AGENT_PALS_BIN` and `PIXEL_AGENT_PALS_SOURCE` point an install at other folders or a local archive, for testing.
