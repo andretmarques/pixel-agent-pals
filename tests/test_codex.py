@@ -801,6 +801,136 @@ def test_codex_cache_dedupe_and_home():
         assert [a["id"] for a, _ in codex.sessions(now)] == ["tilde"]
 
 
+def test_codex_cached_parse_failure():
+    now = int(time.time())
+    mtime = now - 60
+    with tempfile.TemporaryDirectory() as tmp, codex_home(tmp) as home:
+        path = write_log(home, "content-error", running(), mtime)
+        write_log(home, "healthy", running(), mtime)
+        write_log(home, "older", [ev("task_started", 0), ctx(), asked("Older desk.")],
+                  mtime - 30, meta={"id": "content-error"})
+        damaged = path.read_bytes()
+        real_head = codex._head
+
+        def decode(head):
+            if head == damaged:
+                raise ValueError("invented decoding failure")
+            return real_head(head)
+
+        with mock.patch.object(codex, "_head", side_effect=decode), \
+                mock.patch.object(codex, "open", create=True, wraps=open) as spy:
+            for _ in range(2):
+                found = codex.sessions(now)
+                assert len(found) == 2 and set(by_id(found)) == {"healthy", "content-error"}
+                assert by_id(found)["content-error"]["name"] == "Older desk."
+            opens = sum(call.args[0] == path for call in spy.call_args_list)
+            assert opens == 1, opens
+
+            write_log(home, "content-error", running(), mtime, meta={"repaired": True})
+            repaired = path.stat()
+            assert repaired.st_mtime == mtime and repaired.st_size != len(damaged)
+            found = codex.sessions(now)
+            assert len(found) == 2 and set(by_id(found)) == {"healthy", "content-error"}
+            assert by_id(found)["content-error"]["name"] == "Fix the login page."
+            opens = sum(call.args[0] == path for call in spy.call_args_list)
+            assert opens == 2, opens
+
+
+def test_codex_retries_open():
+    now = int(time.time())
+    mtime = now - 60
+    with tempfile.TemporaryDirectory() as tmp, codex_home(tmp) as home:
+        path = write_log(home, "transient", running(), mtime)
+        data = path.read_bytes()
+        before, cap = path.stat(), agents.CAP
+        first = PermissionError()
+        with mock.patch.object(codex, "open", create=True, side_effect=[first, io.BytesIO(data)]) as spy:
+            assert codex.sessions(now) == []
+            assert list(by_id(codex.sessions(now))) == ["transient"]
+            assert spy.call_count == 2
+        after = path.stat()
+        assert (after.st_size, after.st_mtime, agents.CAP) == (before.st_size, before.st_mtime, cap)
+
+
+def test_codex_retries_read():
+    now = int(time.time())
+    mtime = now - 60
+    with tempfile.TemporaryDirectory() as tmp, codex_home(tmp) as home:
+        path = write_log(home, "transient", running(), mtime)
+        data = path.read_bytes()
+        before, cap = path.stat(), agents.CAP
+        first = mock.MagicMock()
+        first.__enter__.return_value = first
+        first.read.side_effect = OSError()
+        with mock.patch.object(codex, "open", create=True, side_effect=[first, io.BytesIO(data)]) as spy:
+            assert codex.sessions(now) == []
+            assert list(by_id(codex.sessions(now))) == ["transient"]
+            assert spy.call_count == 2
+        first.read.assert_called_once()
+        first.__exit__.assert_called_once()
+        after = path.stat()
+        assert (after.st_size, after.st_mtime, agents.CAP) == (before.st_size, before.st_mtime, cap)
+
+
+def test_codex_equal_mtime():
+    now = int(time.time())
+    mtime = now - 60
+    with tempfile.TemporaryDirectory() as tmp, codex_home(tmp) as home:
+        z = write_log(home, "z", [ev("task_started", 0), ctx(), asked("North desk.")], mtime, meta={"id": "same"})
+        a = write_log(home, "a", [ev("task_started", 0), ctx(), asked("South desk.")], mtime, meta={"id": "same"})
+        (a.parent.parent / "14").mkdir()
+        a = a.rename(a.parent.parent / "14" / a.name)
+        assert str(z) < str(a) and z.name > a.name
+        assert z.stat().st_mtime == a.stat().st_mtime
+        titles = []
+        for order in ((z, a), (a, z)):
+            with mock.patch.object(Path, "glob", return_value=iter(order)):
+                (winner, _), = codex.sessions(now)
+                titles.append(winner["name"])
+        assert titles == ["North desk.", "North desk."], titles
+
+
+def test_codex_compact_completion():
+    now = int(time.time())
+    mtime = now - 60
+    with tempfile.TemporaryDirectory() as tmp, codex_home(tmp) as home:
+        msg = "Review complete. " + "x" * 50_000 + " invented-tail-sentinel"
+        life = write_log(home, "life", running(ev("task_complete", 5, last_agent_message=msg)), mtime)
+        fallback = write_log(home, "fallback", running(
+            ev("task_complete", 3, last_agent_message="Fallback."), ev("task_started", 4),
+            ev("task_complete", 5, last_agent_message=" " * 4000 + "x" * 600),
+        ), mtime)
+        rows = codex.read(now, studio=True)
+        for log, sid, expected in ((life, "life", msg[:600]), (fallback, "fallback", "Fallback.")):
+            _, facts = codex._cache[log]
+            assert facts.life == ("task_complete", BASE + 5)
+            assert facts.message == rows[sid][4] == expected
+
+
+def test_codex_failed_listing():
+    now = int(time.time())
+    mtime = now - 60
+    with tempfile.TemporaryDirectory() as tmp, codex_home(tmp) as home:
+        path = write_log(home, "cached", running(), mtime)
+        assert codex.sessions(now) and path in codex._cache
+        with mock.patch.object(Path, "glob", side_effect=PermissionError()) as glob:
+            assert codex.sessions(now) == []
+            glob.assert_called_once()
+        assert path not in codex._cache
+
+
+def test_codex_policy_only_context():
+    now = int(time.time())
+    mtime = now - 60
+    with tempfile.TemporaryDirectory() as tmp, codex_home(tmp) as home:
+        write_log(home, "no-model", running(rec("turn_context", 7, approval_policy="on-request")), mtime)
+        a = by_id(codex.sessions(now))["no-model"]
+        s = codex.read(now, studio=True)["no-model"][0]
+        assert (a["model"], a["effort"], s["model"], s["family"], s["effort"]) == (
+            "Unknown model", None, "Codex", "codex", None,
+        )
+
+
 def test_codex_faster_than_claude():
     now = time.time()
     with tempfile.TemporaryDirectory() as tmp, codex_home(tmp) as home, within(30):
