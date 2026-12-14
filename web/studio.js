@@ -13,7 +13,7 @@ const EFFORTS = { low: 'Low', medium: 'Medium', high: 'High', xhigh: 'Extra high
 const $ = (selector) => document.querySelector(selector);
 const still = matchMedia('(prefers-reduced-motion: reduce)');
 const standalone = navigator.standalone === true;   // a home-screen app on an iPad or iPhone, where the system's gradient covers the top of the page
-const stage = $('.studio'), canvas = $('.studio > canvas'), ctx = canvas.getContext('2d'), panel = $('.panel');
+const stage = $('.studio'), canvas = $('.studio > canvas'), ctx = canvas.getContext('2d'), panel = $('.panel'), lost = $('.lost');
 
 let data = { rooms: [], home: [], today: null }, clockSkew = 0, seen = '';
 let plan = null, last = 0;
@@ -153,10 +153,10 @@ function pack(scale, [desk, wall, , , plate = PLATE] = FITS[0], counted) {
   const note = phone && data.home.length ? Math.ceil((3 * rem) / scale) : 0;   // the "gone home" sign takes a line of its own on a phone
   const callH = phone ? 32 : Math.max(34, Math.ceil((ASK * rem) / scale));   // the front desk grows with the call, waiting or not, so the rooms don't jump
   const lobbyH = phone ? 20 + note + 36 * Math.max(1, waiting) + Math.ceil((7 * rem) / scale) : LOBBY + callH - 34;
-  const compact = phone ? (band + lobbyH - BOARD_INSET) * scale > innerHeight : compactDesk;
-  return { scale, w, wall, phone, callH, front, lineH, rows, board, compact, from, calls, note, lobbyH, band, min: (counted ? band : 0) + lobbyH + rows.reduce((sum, r) => sum + r.min, 0) };
+  return { scale, w, wall, phone, callH, front, lineH, rows, board, compact: compactDesk, from, calls, note, lobbyH, band, min: (counted ? band : 0) + lobbyH + rows.reduce((sum, r) => sum + r.min, 0) };
 }
 
+const phoneBoardOverflows = () => stage.offsetTop + (plan.band + plan.lobbyH - BOARD_INSET) * plan.scale > innerHeight;
 function layout() {
   // The roomiest fit, with the largest pixels that leave each row some air, or else its smallest pixels if they fit at all.
   // Nothing fits: the tightest, and the page scrolls. A phone always scrolls, at the smallest roomy pixels.
@@ -179,6 +179,8 @@ function layout() {
   }
   if (!counted && plan.min <= full()) plan.band = 0;
   const { scale, w, front, lineH, rows, lobbyH, phone, band } = plan;
+  stage.classList.toggle('phone', phone);
+  if (phone) plan.compact = phoneBoardOverflows();
   const scrolls = phone || plan.min > full();
   const spare = scrolls ? (phone ? 44 : 20) : Math.floor((full() - plan.min) / Math.max(1, rows.length));
   let y = band + (scrolls ? lobbyH : 0);
@@ -957,6 +959,7 @@ async function refresh() {
     const reply = await get('state.json');
     if (!reply.ok) throw new Error(reply.status);
     const next = await reply.json();
+    lost.textContent = next.error ?? '';
     if (next.now) {
       clockSkew = next.now - Date.now() / 1000;
       const pending = next.claudePending === true;
@@ -977,10 +980,10 @@ async function refresh() {
       seen = 'yes';
       labels();
       if (openId) showPanel(openId);
-    }
-    $('.lost').textContent = next.error ?? '';
+    } else if (plan.phone && plan.compact !== phoneBoardOverflows()) render();
   } catch {
-    $('.lost').textContent = "Can't reach your computer. This may be out of date, and will update when it's back.";
+    lost.textContent = "Can't reach your computer. This may be out of date, and will update when it's back.";
+    if (plan.phone && plan.compact !== phoneBoardOverflows()) render();
   } finally {
     busy = false;
   }

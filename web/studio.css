@@ -18,13 +18,14 @@ ul, ol { list-style: none; }
 button { font: inherit; color: inherit; text-align: inherit; border: 0; border-radius: 0; cursor: pointer; -webkit-tap-highlight-color: transparent; touch-action: manipulation; }
 :focus-visible { outline: 3px solid var(--alert); outline-offset: 2px; }
 ::selection { background: var(--working); color: var(--paper); }
-.hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+.hidden, .lost:empty { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 
 .studio { position: relative; overflow: hidden; }
 canvas { display: block; image-rendering: pixelated; }
 .sign, .plate, .tag, .bubble, .call, .helper, .more, .quiet, .corner, .lost, .gone { position: absolute; }
 .lost { z-index: 2; top: var(--s2); left: 50%; transform: translateX(-50%); width: max-content; max-width: calc(100% - 2 * var(--s4)); padding: var(--s2) var(--s4); background: var(--alert); color: var(--alert-ink); font-weight: 700; }
-.lost:empty { display: none; }
+.lost:empty { padding: 0; }
+.lost:not(:empty):has(+ .studio.phone) { position: static; transform: none; margin-inline: auto; padding-top: max(var(--s2), env(safe-area-inset-top)); }
 
 .sign, .name, .bubble, .call, .helper b, .gone, .to, .panel h2, .said, .asking { unicode-bidi: plaintext; }  /* text from outside reads in its own direction */
 .sign { transform: translateX(-50%); width: max-content; padding: 3px var(--s3); background: var(--wood); color: var(--sign-text); box-shadow: 0 0 0 3px var(--wood-light), 0 4px 0 3px var(--shade); font-size: var(--text-sign); line-height: 1.15; font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
