@@ -91,14 +91,75 @@ SENTENCE = re.compile(r"(?<!\.[^\W\d_])[.!?]+(?=\s|$)|[。！？।॥۔؟]+")  
 PLAIN_CONTINUATION = re.compile(r"(?: [A-Za-z ]*\.?)?")
 PREFIX, SENTENCE_MIN = 4000, 8  # characters of a request read; shortest sentence
 OPENS = {")": "(", "]": "[", "}": "{", ">": "<"}  # a closing bracket and the one that opens it
+ADDRESS_MARKS = ("*", "**", "__")
 
 
 def _shorten(said):
     """Web addresses cut to their site and folder paths to their last part: those with a scheme, www. or a slash first, then bare ones."""
-    return BARE.sub(lambda m: _location(m, said), LOCATIONS.sub(_location, said))
+    def scan(pattern, text, original):
+        records = []
+        shift = 0
+
+        def replace(m):
+            nonlocal shift
+            pending = []
+            replacement = _location(m, original, pending)
+            delta = len(replacement) - (m.end() - m.start())
+            start, width, mark = pending[0] if pending else (m.start(), None, "")
+            if pattern is LOCATIONS:
+                # Both lists use coordinates in the output of this scan.
+                left = start + shift
+                right = m.start() + shift + len(replacement)
+                insertion = m.start() + shift + width if width is not None else None
+                records.append((left, right, 0, insertion, mark))
+                shift += delta
+            else:
+                insertion = m.start() + width if width is not None else None
+                records.append((start, m.end(), delta, insertion, mark))
+            return replacement
+
+        return pattern.sub(replace, text), records
+
+    first, first_records = scan(LOCATIONS, said, None)
+    plain, second_records = scan(BARE, first, said)
+    return _display(plain, first_records, second_records)
 
 
-def _location(m, original=None):
+def _display(plain, first, second):
+    edits = []
+    i = j = end = shift = 0
+    while i < len(first) or j < len(second):
+        if j == len(second) or (i < len(first) and first[i][0] <= second[j][0]):
+            left, right, delta, insertion, mark = first[i]
+            i += 1
+        else:
+            left, right, delta, insertion, mark = second[j]
+            j += 1
+        if left < end or right <= left:
+            return plain
+        if insertion is not None or mark:
+            if insertion is None or mark not in ADDRESS_MARKS:
+                return plain
+            position = insertion + shift
+            if (not 0 <= left + shift < position <= right + shift + delta <= len(plain)
+                    or (edits and position <= edits[-1][0])):
+                return plain
+            edits.append((position, mark))
+        end = right
+        shift += delta
+
+    if not edits:
+        return plain
+    parts = []
+    start = 0
+    for position, mark in edits:
+        parts.extend((plain[start:position], mark))
+        start = position
+    parts.append(plain[start:])
+    return "".join(parts)
+
+
+def _location(m, original=None, pending=None):
     if m["address"]:  # only the site: the rest can hold a key
         body = m["address"]
         address = body.rstrip(")]}>\"'`.,;:!?*_")
@@ -115,7 +176,20 @@ def _location(m, original=None):
             site = site[:-1]
         tail = body[len(address):]
         if len(parts) > 1:  # after a path the key can end in _ or *, or close a bracket it opened
+            marks = tail.rstrip(",.!?")
             tail = "".join(c for c in tail if c not in "_*" and OPENS.get(c, "\n") not in address)
+            if (pending is not None and marks in ADDRESS_MARKS and site
+                    and address[len(parts[0])] == "/" and address[-1].isalnum()
+                    and m[0][:5].lower() != "file:" and not any(c in address for c in "?#\\" + AT)
+                    and "*" not in parts[1] and "__" not in parts[1]
+                    and (m.re is not BARE or m[0] == body)):
+                start = m.start() - len(marks)
+                if m.re is BARE and body.startswith("_"):
+                    # The bare match can start inside the opening marks.
+                    start = m.start() if marks == "__" and body[2:3].isalnum() else -1
+                if (start >= 0 and (start == 0 or m.string[start - 1].isspace())
+                        and m.string[start:start + len(marks)] == marks):
+                    pending.append((start, len(site), next(mark for mark in ADDRESS_MARKS if mark == marks)))
         return (site or (m[0][:5].lower() == "file:" and re.split(r"[?#]", address)[0].rstrip("/").rsplit("/", 1)[-1]) or "link") + tail
     if m["quoted"]:
         return m["q"] + m["quoted"].rstrip("/").rsplit("/", 1)[-1] + m["q"]

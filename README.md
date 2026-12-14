@@ -91,7 +91,7 @@ Native Codex helpers follow their recorded parent, including through another hel
 
 Pick the project you want to check, then open a desk for details that may be hidden in a crowded room. If you switch among folders, Claude Code uses the project its recent tool calls touched and Codex uses the working folder in its newest log. Clones of the same Git repository share a room. If two projects have the same folder name, the second also shows its parent folder.
 
-A session keeps the name you gave it, falling back to the tool’s session title or its first request. For example, Pals shortens `a Supercalifragilisticexpialidocious breaks` to `a Supercalifragilistice…` and `================ERROR: fix the login page` to `ERROR: fix the login…`. A web address in those names usually shows just the site. `Open example.com./guide now` becomes `Open example.com now`. [Which addresses can keep the path](SECURITY.md#what-is-exposed)
+A session keeps the name you gave it, falling back to the tool’s session title or its first request. For example, Pals shortens `a Supercalifragilisticexpialidocious breaks` to `a Supercalifragilistice…` and `================ERROR: fix the login page` to `ERROR: fix the login…`. A web address in those names usually shows just the site. `Open example.com./guide now` becomes `Open example.com now`. [Which addresses can keep the path](SECURITY.md#what-is-exposed) In a custom title, `See **one.example/demo** now` becomes `See **one.example** now`. A first request gives `See one.example now`.
 
 If Claude Code’s projects folder is slow to open at login, you can still open Codex desks and read their replies. A desk can appear in No project until the studio can read its project name.
 

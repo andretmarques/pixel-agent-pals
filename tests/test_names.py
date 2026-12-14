@@ -3,7 +3,7 @@ import json, os, random, re, shutil, sys, tempfile, threading, time
 from pathlib import Path
 from unittest import mock
 
-import agents, leads, places
+import agents, clean, leads, places
 from test_agents import NOON, call, compact, make_repo, row, snap, text, use_root, transcript, user, within
 from test_codex import asked as codex_asked, codex_home, ctx as codex_ctx, ev as codex_event, write_log as write_codex_log
 
@@ -160,6 +160,8 @@ def test_name_cut_boundaries():
 
 
 HEADLINES = [
+    ("See **one.example/demo** now", "See one.example now"),
+    ("See __https://one.example/demo__ now", "See __one.example__ now"),
     ("1. Fix the login page", "Fix the login page"),
     ("Dr. Silva's site needs a map. Then rest.", "Dr. Silva's site needs a map."),
     ("修复登录页面的布局。然后停止", "修复登录页面的布局。"),
@@ -309,6 +311,107 @@ def test_bare_host_display():
 
     p = "words " * 12
     assert agents._shorten(p + "a.co./rose now") == p + "a.co now", "long _shorten"
+
+
+def test_address_scan_text():
+    raw = "See **https://one.example/demo** now"
+    first = clean.LOCATIONS.sub(clean._location, raw)
+    assert first == "See **one.example now"
+    assert clean._shorten(raw) == "See **one.example** now"
+
+
+def test_address_display_edits():
+    mark = (0, 5, 0, 5, "**")
+    assert clean._display("**abc", [mark], []) == "**abc**"
+    for overlap in [(2, 6, -1, None, ""), (0, 5, 0, None, ""), (2, 4, 0, None, "")]:
+        assert clean._display("**abc", [mark], [overlap]) == "**abc"
+    for pos, literal in [(6, "*"), (-1, "*"), (None, "*"), (5, "_"), (5, "x"), (5, "")]:
+        assert clean._display("**abc", [(0, 5, 0, pos, literal)], []) == "**abc"
+
+    adjacent = (5, 8, 0, 8, "*")
+    assert clean._display("**abc*de", [mark], [adjacent]) == "**abc***de*"
+    late = (6, 11, 0, 11, "__")
+    assert clean._display("**abc __def", [mark, late], [(9, 11, 0, None, "")]) == "**abc __def"
+    cut = (0, 5, -4, None, "")
+    shifted = (2, 7, 0, 7, "**")
+    assert clean._display("x **abc", [shifted], [cut]) == "x **abc"
+    shifted = (6, 11, 0, 11, "**")
+    assert clean._display("x **abc", [shifted], [cut]) == "x **abc**"
+    assert clean._display("*abc", [], [(0, 8, -4, 5, "*")]) == "*abc"
+
+
+def test_address_output_invariant():
+    positives = [
+        ("See **https://one.example/demo**, __two.example/demo__ now",
+         "See **one.example**, __two.example__ now"),
+        ("See __two.example/demo__, **https://one.example/demo** now",
+         "See __two.example__, **one.example** now"),
+        ("See *one.example/demo*, **https://one.example/demo** now",
+         "See *one.example*, **one.example** now"),
+    ]
+    negatives = ["", "See one.example/demo__ now", "See *__one.example/demo* now",
+                 "See __one.example/demo** now", "See __one.example/demo___ now",
+                 "See **https://one.example/demo_** now", "See " + "a" * 64 + ".example/demo"]
+
+    raw = positives[0][0]
+    first = clean.LOCATIONS.sub(clean._location, raw)
+    assert clean.BARE.sub(lambda m: clean._location(m, raw), first) == "See **one.example, __two.example now"
+
+    for raw, expected in positives + [(raw, None) for raw in negatives]:
+        first = clean.LOCATIONS.sub(clean._location, raw)
+        plain = clean.BARE.sub(lambda m: clean._location(m, raw), first)
+        got = clean._shorten(raw)
+        assert re.sub(r"[*_]", "", got) == re.sub(r"[*_]", "", plain)
+        assert got == (plain if expected is None else expected)
+
+    for raw, expected in positives[:2]:
+        unit = raw + " "
+        count, padding = divmod(100_000, len(unit))
+        with within(1):
+            assert clean._shorten(unit * count + " " * padding) == (expected + " ") * count + " " * padding
+
+
+def test_address_wrappers():
+    for raw, title, request in [
+        ("See **one.example/demo** now", "See **one.example** now", "See one.example now"),
+        ("See **https://one.example/demo** now", "See **one.example** now", "See one.example now"),
+        ("See **one.example/demo_** now", "See **one.example now", "See one.example now"),
+        ("See **_one.example/demo** now", "See **_one.example now", "See _one.example now"),
+        ("https://a.test/x **b.test/y**", "a.test **b.test**", "a.test b.test"),
+    ]:
+        assert agents._shorten(raw) == title, (raw, "_shorten")
+        assert agents._title(raw) == title, (raw, "_title")
+        assert agents._title(raw, True) == title, (raw, "_title derived")
+        assert agents._headline(raw) == request, (raw, "_headline")
+
+    for raw, want in [
+        ("See *__one.example/demo* now", "See *__one.example now"),
+        ("See _*one.example/demo* now", "See _*one.example now"),
+        ("See *one.example/demo* now", "See *one.example* now"),
+        ("See __one.example/demo__, now", "See __one.example__, now"),
+        ("See __https://one.example/demo__ now", "See __one.example__ now"),
+        ("See one.example/demo__ now", "See one.example now"),
+        ("See one.example/demo** now", "See one.example now"),
+        ("See __one.example/demo___ now", "See __one.example now"),
+        ("See __one.example/demo** now", "See __one.example now"),
+        ("See **u:p@one.example/demo** now", "See one.example now"),
+        ("See __one.example/demo__，go", "See __one.example__，go"),
+        ("See __one.example/demo(group)__ now", "See __one.example now"),
+    ]:
+        assert agents._shorten(raw) == want, (raw, "_shorten")
+        assert agents._title(raw) == want, (raw, "_title")
+        assert agents._title(raw, True) == want, (raw, "_title derived")
+        assert agents._headline(raw) == want, (raw, "_headline")
+
+
+def test_address_wrapper_stars_in_readers():
+    got = derived_names("See **one.example/demo** now", "wrap-stars")
+    assert got == ["See one.example now", "See **one.example** now"] * 2, got
+
+
+def test_address_wrapper_underscores_in_readers():
+    got = derived_names("See __https://one.example/demo__ now", "wrap-under")
+    assert got == ["See __one.example__ now"] * 4, got
 
 
 def test_bare_host_boundaries():
