@@ -9,7 +9,7 @@ from contextlib import suppress
 from contextvars import ContextVar
 from pathlib import Path
 
-from common import DATA, HISTORY_BYTES, SYNTHETIC, Pending, Reads, _items, _message, _number, _synthetic, _uses, codex_folder, codex_installed, modified, parse, plural
+from common import DATA, SYNTHETIC, Pending, Reads, _items, _message, _number, _synthetic, _uses, codex_folder, codex_installed, modified, parse, plural
 from clean import LOCATIONS, PATH, QUOTED, _asked, _condense, _headline, _location, _shorten, _title
 from shell import _runs_check
 from turns import PLAN_TOOLS, activity, context, describe_tool, finished, progress, question
