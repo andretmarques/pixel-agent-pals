@@ -323,7 +323,19 @@ def main():
             save(page, "question")
             few = demo.CAST
             demo.CAST = few + CROWD
-            save(studio(browser, 1180, 820, 25), "crowd")
+            questions = {
+                0: "Run the launch countdown tests?",
+                2: "Keep the old sound format?",
+                3: "Replace the preset names in saved projects?",
+                5: "Keep both versions of this recipe?",
+            }
+            for i, question in questions.items():
+                demo.CAST[i] = (*few[i][:7], [(0, "Needs you", question)])
+            crowd = studio(browser, 1180, 820, 25)
+            state = crowd.request.get(URL + "state.json").json()
+            assert sum(a["state"] == "Needs you" for room in state["rooms"] for a in room["agents"]) == 6
+            assert crowd.locator(".corner.compact .board").is_visible()
+            save(crowd, "crowd")
             demo.CAST = few + TEAM
             team = studio(browser, 1180, 820, 6)
             team.click('[data-open="chan_01DemoLibrary"]')
