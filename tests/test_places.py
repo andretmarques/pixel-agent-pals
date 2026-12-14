@@ -74,9 +74,10 @@ def test_a_reused_inode_does_not_give_a_new_folder_the_old_name():
         old, new = Path(tmp) / "old", Path(tmp) / "new"
         old.mkdir(), new.mkdir()
         key, name = places._identity(old), agents.project(str(old))
+        assert name == "old", "the original folder has its own room name"
         old.rmdir()  # the inode now belongs to a folder that has another path
         with mock.patch.object(places, "_identity", lambda f: key if str(f) == str(new) else None):
-            assert agents.project(str(new)) != name, "a deleted folder's room name stays with it"
+            assert agents.project(str(new)) == "new", "a deleted folder's room name stays with it"
 
 
 def seen(tmp, cwd, picks):
