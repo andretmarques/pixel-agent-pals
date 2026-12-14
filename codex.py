@@ -522,7 +522,7 @@ def _collect(now, mode, snapshot_time=None):
     for gone in set(_cache) - {p for p, _ in logs}:
         _cache.pop(gone, None)
     names = _names(home) if logs else {}
-    children, seen, report = {}, set(), None
+    children, seen, reports = {}, set(), []
     for p, st in sorted(logs, key=lambda x: (-x[1].st_mtime_ns, str(x[0]))):
         try:
             facts = _read(p, st, now)
@@ -544,10 +544,8 @@ def _collect(now, mode, snapshot_time=None):
             elif mode == "studio":
                 agent.update(model=model_name(facts.ctx.get("model")), context=facts.context)
                 roots[sid] = (agent, cwd, [], [], facts.message)
-                reading = facts.report
-                if (reading is not None and (report is None or reading[0] > report[0])
-                        and reading[0] <= divmod(clock(), 1)):
-                    report = reading
+                if facts.report is not None:
+                    reports.append(facts.report)
             else:
                 roots[sid] = (agent, cwd)
         elif mode != "sessions":
@@ -557,9 +555,11 @@ def _collect(now, mode, snapshot_time=None):
             children[sid] = (facts.parent, st.st_mtime, helper)
     if children:
         _attach(roots, children, seated_at)
-    if report is not None:
+    if reports:
         usage_now = clock()
-        if report[0] <= divmod(usage_now, 1):
+        cutoff = divmod(usage_now, 1)
+        report = max((r for r in reports if r[0] <= cutoff), key=lambda r: r[0], default=None)
+        if report is not None:
             roots.limits = {name: window.copy() for name, window in report[1].items()
                             if window["resets"] > usage_now} or None
     return roots

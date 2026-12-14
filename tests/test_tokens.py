@@ -273,6 +273,46 @@ def test_codex_usage_shared_live_cache():
             assert limits == {"week": {"used": 0, "resets": x.BASE + 20}}, (read.__name__, limits)
 
 
+def test_codex_usage_rollback(start=9, end=6):
+    with tempfile.TemporaryDirectory() as tmp, x.codex_home(tmp) as home, mock.patch.object(codex, "time") as clock:
+        logs = [x.write_log(home, str(t), [_limit_reading(t, _limit_window(10080, used))], x.BASE + t)
+                for t, used in ((8, 80), (4, 20))]
+        logs.append(x.write_log(home, "bee", [], x.BASE, meta=x.spawned("4", "Bee")))
+        frame = x.BASE + 5
+        expected = {9: {"week": {"used": 80, "resets": x.BASE + 20}},
+                    6: {"week": {"used": 20, "resets": x.BASE + 20}}}
+        clock.time.return_value = x.BASE + 9
+        with mock.patch.object(codex, "_parts", wraps=codex._parts) as parts, x.count_reads() as cold:
+            assert codex.read(studio=True, snapshot_time=frame).limits == expected[9]
+        assert [call.args[0] for call in parts.call_args_list] == logs
+        assert cold == {p: p.stat().st_size for p in logs}
+        attach = codex._attach
+
+        def move_clock(*args):
+            attach(*args)
+            clock.time.return_value = x.BASE + end
+
+        with x.count_reads() as warm, mock.patch.object(codex, "_parts", wraps=codex._parts) as parts:
+            for t in (6, 9):
+                clock.time.return_value = x.BASE + t
+                assert codex.read(studio=True, snapshot_time=frame).limits == expected[t]
+            clock.time.return_value = x.BASE + start
+            clock.time.reset_mock()
+            with mock.patch.object(codex, "_attach", side_effect=move_clock) as attached:
+                rows = codex.read(studio=True, snapshot_time=frame)
+        parts.assert_not_called()
+        attached.assert_called_once()
+        assert list(rows) == ["8", "4"]
+        assert [h["name"] for h in rows["4"][0]["subagents"]] == ["Bee"]
+        assert warm == {}
+        assert rows.limits == expected[end], (start, end, rows.limits, expected[end])
+        clock.time.assert_called_once_with()
+
+
+def test_codex_usage_advance():
+    test_codex_usage_rollback(6, 9)
+
+
 def test_codex_usage_windows():
     with tempfile.TemporaryDirectory() as tmp, x.codex_home(tmp) as home:
         now = x.BASE + 6
@@ -318,6 +358,29 @@ def test_codex_usage_windows():
                                 _limit_reading(6, _limit_window(300, 2, resets_at=now + 1), hours)], now)
         assert codex.read(now, studio=True).limits == {"hours": {"used": 2, "resets": now + 1}}
         assert codex.read(now + 1, studio=True).limits is None, "An expired primary cannot revive either older slot"
+
+    hours = _limit_window(300, 12, resets_at=x.BASE + 9)
+    active = {"hours": {"used": 12, "resets": x.BASE + 9}}
+    week = {"week": {"used": 0, "resets": x.BASE + 20}}
+    for slots, arrival, expiry in [((), None, None), ((hours,), active, None),
+                                   ((hours, _limit_window(10080, 0)), {**active, **week}, week)]:
+        with tempfile.TemporaryDirectory() as tmp, x.codex_home(tmp) as home, mock.patch.object(codex, "time") as clock:
+            x.write_log(home, "4", [_limit_reading(4, _limit_window(10080, 20))], x.BASE + 4)
+            x.write_log(home, "8", [_limit_reading(8, *slots)], x.BASE + 8)
+            clock.time.return_value = x.BASE + 8
+            frame = x.BASE + 5
+            assert codex.read(studio=True, snapshot_time=frame).limits == arrival
+            with x.count_reads() as warm:
+                clock.time.reset_mock()
+                clock.time.side_effect = [x.BASE + 9, x.BASE + 20]
+                assert codex.read(studio=True, snapshot_time=frame).limits == expiry
+                clock.time.assert_called_once_with()
+                clock.time.side_effect = None
+                clock.time.return_value = x.BASE + 3
+                assert codex.read(studio=True, snapshot_time=frame).limits is None
+                clock.time.return_value = x.BASE + 8
+                assert codex.read(studio=True, snapshot_time=frame).limits == arrival
+            assert warm == {}
 
 
 def test_codex_usage_budget():
