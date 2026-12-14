@@ -255,6 +255,59 @@ def test_coordinator_name_evidence():
         read.assert_called_once_with(unreadable, "rb")
 
 
+def test_warm_unreadable_log_cannot_change_replacement():
+    with tempfile.TemporaryDirectory() as tmp:
+        root = use_root(tmp)
+        older, newer = "chan_01Old", "chan_01New"
+        logs = []
+        for stamp, project in enumerate((older, newer), start=1700000000):
+            transcript(root, "-x-app", project, [spawned("session_01Demo"), named("Release 1", project)])
+            log = agents.transcript(project)
+            os.utime(log, (stamp, stamp))
+            assert agents.coordinator(log) == project
+            logs.append(log)
+
+        assert leads.replaced(logs) == {older}
+        for unreadable, project in zip(reversed(logs), (newer, older)):
+            with mock.patch.object(os, "access", side_effect=lambda path, mode: path != unreadable):
+                assert leads.replaced(logs) == set(), f"unreadable {project} cannot participate in replacement"
+                assert agents.coordinator(unreadable) == project, "warm coordinator consumers keep their team"
+
+
+def test_replacement_uses_successful_log_stat_including_epoch():
+    with tempfile.TemporaryDirectory() as tmp:
+        root = use_root(tmp)
+        older, newer = "chan_01Old", "chan_01New"
+        logs = []
+        for stamp, project in enumerate((older, newer)):
+            transcript(root, "-x-app", project, [spawned("session_01Demo"), named("Release 1", project)])
+            log = agents.transcript(project)
+            os.utime(log, (stamp, stamp))
+            assert agents.coordinator(log) == project
+            logs.append(log)
+        newer_log = logs[1]
+        assert leads.replaced(logs) == {older}, "epoch is a real modification time"
+
+        os.utime(logs[0], (1, 1))
+        os.utime(newer_log, (2, 2))
+        stat = Path.stat
+
+        def stat_until_denied(path, *args, **kwargs):
+            nonlocal remaining
+            if path == newer_log:
+                if remaining == 0:
+                    raise PermissionError(path)
+                remaining -= 1
+            return stat(path, *args, **kwargs)
+
+        with mock.patch.object(Path, "stat", stat_until_denied):
+            remaining = 0
+            assert leads.replaced(logs) == set(), "missing metadata supplies no timestamp"
+            remaining = 1
+            replaced = leads.replaced(logs)
+            assert replaced == {older}, replaced
+
+
 def test_a_login_in_a_project_name_never_shows():
     with tempfile.TemporaryDirectory() as tmp:
         root = use_root(tmp)

@@ -1,7 +1,7 @@
 """Claude project coordinators stand in the strip with a name tag. Their threads keep their rooms and use desks."""
-import html, re
+import html, os, re
 
-from common import _items, modified, parse, plural
+from common import _items, parse, plural
 from clean import INVISIBLE, _shorten
 
 
@@ -35,14 +35,15 @@ def coordinator(path):
 
 def _observation(path):
     try:
-        size = path.stat().st_size
+        stat = path.stat()
+        size = stat.st_size
         kept = _leads.get(path)
         if kept and (kept[2] or kept[0] == size):
-            return kept[1], kept[3]
+            return kept[1], kept[3], stat.st_mtime
         with open(path, "rb") as f:
             lines = f.read(1_000_000).split(b"\n")
     except (OSError, AttributeError):
-        return None, None
+        return None, None, None
     sender, project, decided, seen = None, None, False, 0
     for line in lines:
         if b'"type":"attachment"' in line and b"chan_" in line:
@@ -74,7 +75,7 @@ def _observation(path):
     final = (decided and (not sender or project is not None)) or size >= 1_000_000
     project = project if sender else None
     _leads[path] = (size, found, final, project)
-    return found, project
+    return found, project, stat.st_mtime
 
 
 def replaced(logs):
@@ -86,11 +87,11 @@ def replaced(logs):
     there is no stretch to close."""
     spans, spellings = {}, {}
     for log in logs:
-        lead, project = _observation(log)
-        if project is None:
+        lead, project, mtime = _observation(log)
+        # A cached parse can still seat its coordinator after the log loses read access.
+        if project is None or not os.access(log, os.R_OK):
             continue
         label, _, source = project
-        mtime = modified(log)
         first, last = spans.get(lead, (mtime, mtime))
         spans[lead] = min(first, mtime), max(last, mtime)
         if label:
