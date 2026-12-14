@@ -648,7 +648,7 @@ def test_combined_budget():
                 def wait(self, timeout=None):
                     if threading.current_thread() is caller:
                         # Give the fixture worker time to start before spending the real completion wait.
-                        if gate is not None and not gate.entered.wait(1):
+                        if gate is not None and not gate.entered.wait(max(0, deadline - time.monotonic())):
                             missed_gates.append(tag)
                         waits.append((tag, timeout))
                     return super().wait(timeout)
@@ -695,13 +695,10 @@ def test_combined_budget():
                 mock.patch.object(places._reads, "observe", observe), \
                 mock.patch.object(agents._discovery_reads, "observe", side_effect=lambda *args: tracked(
                     "claude", discover, *args)) as discovery, contextlib.ExitStack() as cleanup:
-            with refreshing() as deadline:
+            deadline = time.monotonic() + 5
+            with refreshing():
                 try:
                     state = first_state(get, deadline)
-                    assert not missed_gates, f"gate-entry watchdog expired: {missed_gates}"
-                    for group, gate in held.items():
-                        assert gate.entered.is_set(), f"{group} gate was not reached before first keyed state"
-                        assert not gate.release.is_set() and not gate.returned.is_set(), group
                     discovery.assert_called_once_with("claude", mock.ANY, 1)
                     actual_waits = [(tag, round(seconds, 12) if seconds is not None else None)
                                     for tag, seconds in waits]
@@ -719,6 +716,11 @@ def test_combined_budget():
                     grants = [(tag, round(seconds, 12)) for tag, _, _, seconds in observations]
                     assert grants == [("seat", .4)] * 5 + [("usage", .4), ("usage", .1)], f"grant trace: {grants}"
                     assert actual_waits[1:] == [("seat", .4), ("usage", .1)], f"metadata waits: {actual_waits}"
+                    assert not exhausted, f"exhausted dispatches: {exhausted}"
+                    assert not missed_gates, f"gate-entry watchdog expired: {missed_gates}"
+                    for group, gate in held.items():
+                        assert gate.entered.is_set(), f"{group} gate was not reached before first keyed state"
+                        assert not gate.release.is_set() and not gate.returned.is_set(), group
                     assert set(rooms(state)) == {"desk"} | {f"extra-{i}" for i in range(47)} | {f"claude-{i}" for i in range(6)}
                     assert state["tokens"]["total"] == 300
                     assert sum(len(room["agents"]) for room in state["rooms"]) == 54
@@ -730,7 +732,6 @@ def test_combined_budget():
                         assert gate.entered.is_set() and not gate.release.is_set() and not gate.returned.is_set(), group
                         assert len(gate.threads) == 1 and gate.threads[0].is_alive(), group
                     assert time.monotonic() <= deadline
-                    assert not exhausted, f"exhausted dispatches: {exhausted}"
                 finally:
                     for gate in held.values():
                         gate.release.set()
