@@ -1,10 +1,11 @@
 """Checks for tokens counted from the logs. Run with the others: python3 tests/test_agents.py"""
-import json, os, tempfile, time
+import contextlib, io, json, os, tempfile, time
 from pathlib import Path
 from unittest import mock
 
 import agents, codex
 import test_codex as x
+import test_refresh_availability as f
 from test_agents import NOON, compact, text, transcript, use_root
 from test_follow import _TranscriptRead
 
@@ -291,3 +292,142 @@ def test_codex_usage_budget():
                 rows = codex.read(now, studio=True)
                 assert rows == {} and rows.limits is None
             assert missing == {}
+
+
+def test_first_usage_publication():
+    with f.studio() as (root, home, run, get):
+        cwd = f.test_agents.make_repo(root, "garden")
+        x.write_log(home, "desk", [
+            x.rec("turn_context", 1, cwd=str(cwd), model="gpt-6"),
+            _limit_reading(2, _limit_window(10080, 0)),
+            x.ev("task_complete", 3, last_agent_message="First reply"),
+        ], x.BASE + 3)
+        gate = f.Gate()
+        path = "agent/desk.json"
+        with f.gates(directory=gate), f.refreshing(gate) as deadline:
+            state = f.first_state(get, deadline)
+            assert state["claudePending"] is True
+            assert state["usage"] == [{"provider": "codex", "limits": {"week": {"used": 0, "resets": x.BASE + 20}}}]
+            assert f.keyed(get, path, deadline)["message"] == "First reply"
+            for endpoint in ("state.json", path):
+                assert get(endpoint, deadline, "wrong-key") == (404, b"Not found")
+            assert time.monotonic() <= deadline and not gate.release.is_set()
+            run.assert_not_called()
+        f.board.refresh()
+        recovered = f.keyed(get, "state.json", time.monotonic() + 2)
+        assert "claudePending" not in recovered
+        assert recovered["usage"] == [{"provider": "claude", "limits": None}, *state["usage"]]
+
+
+def test_usage_publication():
+    with f.studio() as (root, home, run, get), contextlib.redirect_stderr(io.StringIO()) as err, \
+            mock.patch.object(time, "time", return_value=NOON) as clock, mock.patch.object(x, "BASE", int(NOON) - 10):
+        cwd = f.test_agents.make_repo(root, "garden")
+        sid = "shared-desk"
+        reply = text("Claude reply")
+        reply.update(type="assistant", sessionId=sid, cwd=str(cwd), timestamp=x.iso(1))
+        reply["message"].update(id="reply", usage={"input_tokens": 40, "output_tokens": 2})
+        claude_log = f.claude_log(root, run, cwd, [reply], sid=sid)
+        os.utime(claude_log, (NOON, NOON))
+        agents.PLAN.write_text(json.dumps({"five_hour": {"used_percentage": 5, "resets_at": x.BASE + 20}}))
+        hours = {"hours": {"used": 5, "resets": x.BASE + 20}}
+        claude = {"provider": "claude", "limits": hours}
+        week = {"week": {"used": 0, "resets": x.BASE + 20}}
+        codex_provider = {"provider": "codex", "limits": week}
+        private_count = 981765432
+        samples = []
+
+        def read(path="state.json"):
+            value = f.keyed(get, path, time.monotonic() + 2)
+            samples.append(value)
+            return value
+
+        f.board.refresh()
+        assert read()["usage"] == [claude]
+
+        reading = _limit_reading(2, _limit_window(10080, 0, account="MARKER-ACCOUNT"),
+                                 credits={"balance": "MARKER-CREDITS"}, path="MARKER-PATH")
+        reading["payload"]["info"] = {"total_token_usage": {"total_tokens": private_count}}
+        rollout = x.write_log(home, sid, [
+            x.rec("turn_context", 1, cwd=str(cwd), model="gpt-6"),
+            x.ri("reasoning", 1, encrypted_content="MARKER-PROMPT"),
+            reading, x.ev("task_complete", 3, last_agent_message="Codex reply"),
+        ], x.BASE + 3)
+        path = f"agent/{sid}.json"
+        with mock.patch.object(agents, "claude", return_value=None), \
+                mock.patch.object(agents, "plan", wraps=agents.plan) as plan:
+            clock.return_value += 1
+            f.board.refresh()
+            state = read()
+            assert state["usage"] == [codex_provider]
+            assert state["plan"] is None and state["tokens"] == {"total": 0, "projects": []}
+            assert f.rooms(state) == {sid: "garden"}
+            assert read(path)["message"] == "Codex reply"
+            plan.assert_not_called()
+
+        control = "control"
+        control_path = f"agent/{control}.json"
+        f.log(home, control, cwd, "Prior reply")
+        clock.return_value += 1
+        f.board.refresh()
+        state = read()
+        desks = [a for room in state["rooms"] for a in room["agents"] if a["id"] == sid]
+        assert [a["action"] for a in desks] == ["claude"]
+        assert state["usage"] == [claude, codex_provider]
+        assert state["tokens"]["total"] == 42 and state["plan"] == hours
+        assert read(path)["message"] == "Claude reply"
+
+        with mock.patch.object(agents, "listing", side_effect=agents.Pending):
+            clock.return_value += 1
+            f.board.refresh()
+            pending = read()
+            assert pending["claudePending"] is True and pending["usage"] == [codex_provider]
+            assert f.rooms(pending) == {sid: "garden", control: "garden"}
+        with mock.patch.object(agents, "tokens", side_effect=OSError("fixture token read")):
+            clock.return_value += 1
+            f.board.refresh()
+            recovered = read()
+            assert "claudePending" not in recovered and "error" not in recovered
+            assert recovered["usage"] == [claude, codex_provider]
+            assert recovered["tokens"] is None and recovered["plan"] == hours
+
+        prior_panel = read(control_path)
+        control_log = x.write_log(home, control, [
+            x.rec("turn_context", 1, cwd=str(cwd), model="gpt-6"),
+            _limit_reading(5, _limit_window(10080, 9)),
+            x.ev("task_complete", 6, last_agent_message="New reply"),
+        ], x.BASE + 6)
+        clock.return_value += 1
+        with mock.patch.object(agents, "recap", side_effect=ValueError("fixture recap")):
+            f.board.refresh()
+        assert read() == {**recovered, "error": f.board.UNREADABLE}
+        assert read(control_path) == prior_panel
+
+        f.board.refresh()
+        assert read()["usage"] == [claude, {"provider": "codex", "limits": {"week": {"used": 9, "resets": x.BASE + 20}}}]
+        assert read(control_path)["message"] == "New reply"
+        rollout.unlink()
+        control_log.unlink()
+        f.board.refresh()
+        assert read()["usage"] == [claude]
+        agents.PLAN.unlink()
+        f.board.refresh()
+        assert read()["usage"] == [{"provider": "claude", "limits": None}]
+        with mock.patch.object(agents, "claude", return_value=None):
+            f.board.refresh()
+            assert read()["usage"] == []
+
+        deadline = time.monotonic() + 2
+        for endpoint in ("state.json", path, control_path):
+            for key in ("wrong-key", ""):
+                assert get(endpoint, deadline, key) == (404, b"Not found")
+        history = agents.HISTORY.read_text()
+        assert history
+        responses_and_errors = json.dumps(samples) + err.getvalue()
+        assert str(cwd) not in responses_and_errors
+        exposed = responses_and_errors + history
+        for secret in ("MARKER-", str(private_count), '"rate_limits"', '"limit_id"'):
+            assert secret not in exposed, secret
+        assert '"limits"' not in history and '"usage"' not in history
+        for panel in (value for value in samples if "id" in value):
+            assert {"usage", "limits", "plan", "tokens"}.isdisjoint(panel)

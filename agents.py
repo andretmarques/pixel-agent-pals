@@ -784,6 +784,7 @@ def build_snapshot():
     codex_home = codex_folder()
     # The live poll thread collects Codex rows. HTTP details use the published rows.
     codex_rows = codex.read(now, studio=True)
+    codex_limits = getattr(codex_rows, "limits", None)
     for sid, row in codex_rows.items():
         base, cwd, *detail = row
         if sid in shown:
@@ -853,6 +854,11 @@ def build_snapshot():
     state = {"now": now, "today": None, "tokens": None if here else tokens(now, here=False), "plan": plan(now) if here else None,
              "home": sorted(home, key=lambda a: a["name"].lower()),
              "rooms": [{"project": name, "agents": people} for name, people in sorted(rooms.items(), key=lambda r: r[0].lower())]}
+    state["usage"] = []
+    if here:
+        state["usage"].append({"provider": "claude", "limits": state["plan"]})
+    if codex_limits:
+        state["usage"].append({"provider": "codex", "limits": codex_limits})
     observed_rooms = [{"project": room["project"], "agents": [a for a in room["agents"] if id(a) in observed_rows]}
                       for room in state["rooms"]]
     accepted.observed = {"now": now, "status": status, "observed": observed_keys, "attached": observed_keys & transfers.keys(),

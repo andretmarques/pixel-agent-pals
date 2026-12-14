@@ -728,6 +728,10 @@ def test_demo_matches_the_real_shape():
         transcript(root, "-x-app", "s1", [text("hi")])
         agents.listing = lambda: [{"sessionId": "s1", "cwd": "/x/app", "name": "Alpha", "status": "busy"}]
         real, made_up = agents.snapshot(), demo.snapshot()
+        assert made_up["usage"] == [
+            {"provider": "claude", "limits": made_up["plan"]},
+            {"provider": "codex", "limits": {"week": {"used": 0, "resets": made_up["now"] + 86400}}},
+        ]
         today = made_up["today"]
         assert made_up["home"] and made_up["home"][0].keys() == {**real_home(), "project": 0}.keys(), "an agent at home has the same fields"
         assert real.keys() == made_up.keys() and agents.recap(agents.HISTORY, 0).keys() == today.keys()
