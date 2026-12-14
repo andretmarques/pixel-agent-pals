@@ -161,7 +161,7 @@ def test_snapshot_shape_and_fields():
             {"sessionId": "s2", "cwd": "/x/app", "name": "Beta", "status": "idle"},
         ]
         s = agents.snapshot()
-        assert set(s) == {"now", "rooms", "home", "today", "tokens", "plan"}
+        assert set(s) == {"now", "rooms", "home", "today", "tokens", "plan", "usage"}
         alpha, beta = s["rooms"][0]["agents"]
         assert s["rooms"][0]["project"] == "app"
         assert set(alpha) == {"id", "name", "family", "model", "effort", "state", "activity", "done", "context", "trouble", "pulls", "progress", "since", "link", "action", "subagents", "lead", "team"}
