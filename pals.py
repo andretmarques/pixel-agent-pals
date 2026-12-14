@@ -1,5 +1,5 @@
 """pixel-agent-pals: your Claude Code agents as a pixel studio, on any screen on your network."""
-import argparse, errno, json, os, plistlib, re, shutil, socket, subprocess, sys, threading, time, webbrowser
+import argparse, errno, fcntl, json, math, os, plistlib, re, shutil, socket, stat, subprocess, sys, threading, time, webbrowser
 from pathlib import Path
 
 import agents
@@ -254,27 +254,109 @@ def serve(chosen):
     server.serve(bind_host(chosen["wifi"]), chosen["port"])
 
 
+_REPORT_BYTES = 1_000_000
+_PLAN_BYTES = 8 * _REPORT_BYTES + 128  # allow for the old writer escaping and reserializing the input
+_PLAN_SECONDS = {"five_hour": 18_000, "seven_day": 604_800}
+
+
+def _plan_int(token):
+    return int(token) if len(token) <= 19 else float("inf")
+
+
+def _plan_json(raw):
+    try:
+        value = json.loads(raw, parse_int=_plan_int)
+    except (ValueError, RecursionError):
+        return {}
+    return value if isinstance(value, dict) else {}
+
+
+def _plan_rows(limits, now):
+    printable, saved = {}, {}
+    if not isinstance(limits, dict):
+        return printable, saved
+    for key, reading in limits.items():
+        if key not in _PLAN_SECONDS or not isinstance(reading, dict):
+            continue
+        percent, reset = reading.get("used_percentage"), reading.get("resets_at")
+        if not agents._number(percent) or not 0 <= percent <= 100:
+            continue
+        if agents._number(reset) and now < reset <= now + _PLAN_SECONDS[key] + 60:
+            saved[key] = {"used_percentage": percent, "resets_at": reset}
+        elif not (reset is None or isinstance(reset, str) or (isinstance(reset, float) and math.isnan(reset))):
+            continue
+        printable[key] = reading
+    return printable, saved
+
+
+def _read_plan(path):
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
+    except FileNotFoundError:
+        return {}
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise OSError(errno.EINVAL, "plan store is not a regular file")
+        with os.fdopen(fd, "rb", closefd=False) as stream:
+            raw = stream.read(_PLAN_BYTES + 1)
+    finally:
+        os.close(fd)
+    return _plan_json(raw) if len(raw) <= _PLAN_BYTES else {}
+
+
+def _save_plan(rows):
+    path = agents.PLAN
+    try:
+        fd = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            for attempt in range(51):
+                try:
+                    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    break
+                except OSError as error:
+                    if error.errno not in (errno.EAGAIN, errno.EACCES) or attempt == 50:
+                        return
+                    time.sleep(0.01)
+            if not os.path.samestat(os.fstat(fd), path.parent.stat()):
+                return
+            previous = _read_plan(path)
+            now = time.time()
+            _, incoming = _plan_rows(rows, now)
+            if not incoming:
+                return
+            _, saved = _plan_rows(previous, now)
+            new = path.with_suffix(f".{os.getpid()}.new")  # one per session, so two at once never share a file
+            created = False
+            temp_fd = None
+            try:
+                temp_fd = os.open(new, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+                created = True
+                with os.fdopen(temp_fd, "w") as stream:
+                    temp_fd = None  # fdopen owns the descriptor from here
+                    stream.write(json.dumps({**saved, **incoming}))
+                new.replace(path)  # in one step, so the studio never reads half a file
+            except OSError:
+                if created:
+                    new.unlink(missing_ok=True)
+            finally:
+                if temp_fd is not None:
+                    os.close(temp_fd)
+        finally:
+            os.close(fd)
+    except OSError:  # a failed save must not stop the status line
+        pass
+
+
 def statusline(rest):
     """Claude Code runs this as its status line, if the person sets it up, and passes the plan's limits on standard input.
     It keeps them for the studio and prints a short line, or the output of the person's own status line command given after it."""
-    raw = sys.stdin.buffer.read(1_000_000)
-    try:
-        seen = json.loads(raw)
-    except ValueError:
-        seen = {}
-    limits = seen.get("rate_limits") if isinstance(seen, dict) else None
-    windows = {k: v for k, v in limits.items() if k in agents.WINDOWS and isinstance(v, dict) and agents._number(v.get("used_percentage"))} if isinstance(limits, dict) else {}
-    saved = {k: v for k, v in windows.items() if agents._number(v.get("resets_at"))}  # the studio needs the reset time too
+    raw = sys.stdin.buffer.read(_REPORT_BYTES + 1)
+    now = time.time()
+    seen = _plan_json(raw) if len(raw) <= _REPORT_BYTES else {}
+    windows, saved = _plan_rows(seen.get("rate_limits"), now)
     if saved:
-        new = agents.PLAN.with_suffix(f".{os.getpid()}.new")  # one per session, so two at once never share a file
-        try:
-            new.write_text(json.dumps({"at": time.time(), **saved}))
-            new.replace(agents.PLAN)  # in one step, so the studio never reads half a file
-        except OSError:  # a failed save must not stop the status line
-            try:
-                new.unlink(missing_ok=True)
-            except OSError:
-                pass
+        _save_plan(saved)
+    raw = raw[:_REPORT_BYTES]
     if rest:
         try:
             done = subprocess.run(rest[0] if len(rest) == 1 else rest, shell=len(rest) == 1, input=raw, capture_output=True)

@@ -221,7 +221,7 @@ If another app takes the port while the demo starts, rerun the same command with
 
 ### Claude Code plan figures
 
-Add the Pals status line to `~/.claude/settings.json` to see how much of your Claude plan's 5-hour and weekly limits you have used. Codex limit reports come from recent local logs and need no status-line setup.
+Add the Pals status line to `~/.claude/settings.json` to see how much of your Claude plan's 5-hour and weekly limits you have used. Codex limit reports come from recent local logs and need no status-line setup. Today keeps the last valid reading for each Claude Code limit until that limit resets.
 
 ```json
 "statusLine": { "type": "command", "command": "pixel-agent-pals statusline" }
