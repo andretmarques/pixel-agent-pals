@@ -499,6 +499,7 @@ def test_combined_budget():
 
         listdir, read_text = os.listdir, Path.read_text
         discovery, stages, timings, held, timers = [], [[], []], [], [], []
+        drain = threading.Event()
 
         def listing(path):
             if path == agents.PROJECTS:
@@ -518,6 +519,8 @@ def test_combined_budget():
                     timer = threading.Timer(.45, gate.release.set)
                     timers.append(timer)
                     timer.start()
+                if drain.is_set():
+                    gate.release.set()
                 gate.hold()
             return read_text(path, *args, **kwargs)
 
@@ -545,6 +548,9 @@ def test_combined_budget():
                     assert keyed(get, "agent/desk.json", deadline)["message"] == "Ready"
                     assert time.monotonic() <= deadline
                 finally:
+                    drain.set()
+                    for gate in held:
+                        gate.release.set()
                     for gate in held:
                         gate.finish()
                     for timer in timers:
