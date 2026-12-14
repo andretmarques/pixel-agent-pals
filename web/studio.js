@@ -710,20 +710,23 @@ function spotlight(id) {
 
 /* ---------- Details panel ---------- */
 
-let openId = null, shown = null, opener = null, panelRequest = 0;
+let openId = null, shown = null, opener = null, panelRequest = 0, panelFloor = 0;
 
 async function showPanel(id) {
   const request = ++panelRequest;
-  const current = () => request === panelRequest && openId === id && panel.open;
+  const current = () => request >= panelFloor && openId === id && panel.open;
   if (id.startsWith('#')) {
+    panelFloor = request;
     openId = id;
     frame(...LISTS[id]());
     if (!panel.open) panel.showModal();
     return;
   }
-  const again = panel.open && openId === id, known = everyone().find((a) => a.id === id) ?? data.home.find((a) => a.id === id);
+  const row = () => everyone().find((a) => a.id === id) ?? data.home.find((a) => a.id === id);
+  const again = panel.open && openId === id, known = row();
   openId = id;
   if (known?.team || (again && shown?.team)) {   // a coordinator runs in the cloud: the computer has no more to say about it
+    panelFloor = request;
     fillLead(known ?? shown, known ? '' : 'All the threads it started here have closed.');
     if (!panel.open) panel.showModal();
     return;
@@ -731,25 +734,35 @@ async function showPanel(id) {
   if (again && !known) {
     const parent = everyone().find((a) => a.subagents.some((h) => h.id === id && art.isRobot(a.family) !== art.isRobot(h.family)));
     if (parent) {
+      panelFloor = request;
       fillPanel({ name: shown.name, family: shown.family }, `This agent is helping ${parent.name}.`);
       return;
     }
   }
-  if (!again) { shown = known; fillPanel(known); }
+  if (!again) { panelFloor = request; shown = known; fillPanel(known); }
   if (!panel.open) panel.showModal();
   try {
     const reply = await get(`agent/${encodeURIComponent(id)}.json`);
     if (!current()) return;
     if (reply.status === 404) {
+      panelFloor = request;
       const desk = everyone().find((a) => a.id === id && !a.leaving && !missed.has(id)) ?? data.home.find((a) => a.id === id);
       if (desk) fillPanel(desk);
       else fillPanel({ name: shown.name, family: shown.family }, 'This agent has closed.');
     } else if (reply.ok) {
       const full = await reply.json();
-      if (current()) fillPanel(shown = full);
+      if (!current()) return;
+      panelFloor = request;
+      // A newer room refresh may have moved helpers while the body was loading.
+      const latest = row();
+      if (latest) full.subagents = latest.subagents;
+      fillPanel(shown = full);
     }
   } catch {
-    if (current() && !again) fillPanel(known, "Can't reach your computer, so the details are missing.");
+    if (current() && !again) {
+      panelFloor = request;
+      fillPanel(row() ?? known, "Can't reach your computer, so the details are missing.");
+    }
   }
 }
 
@@ -876,7 +889,7 @@ document.addEventListener('click', (e) => {
 });
 panel.addEventListener('click', (e) => { if (e.target === panel) panel.close(); });
 panel.addEventListener('close', () => {
-  panelRequest++;
+  panelFloor = ++panelRequest;
   openId = null;
   if (opener) stage.querySelector(`[data-open="${CSS.escape(opener)}"]`)?.focus({ preventScroll: true });
   opener = null;
