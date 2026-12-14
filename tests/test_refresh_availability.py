@@ -550,6 +550,27 @@ const send = async (codex = {}, claude = [], extra = {}) => {
       assert.deepEqual(spotlights.slice(-1), ['waiting']);
     }
   }
+  waitingBefore = doneBefore = null;
+  alerts.length = spotlights.length = 0;
+  const pending = {claudePending: true};
+  const parent = {id: 'retained', family: 'opus'};
+  const helper = {id: 'helper', family: 'codex-sol', state: 'Working'};
+  const attached = {...parent, state: 'Waiting', subagents: [helper]};
+  await send({state: 'Working'}, [attached]);
+  await send({state: 'Working'}, [attached], pending);
+  await send({state: 'Working'}, [{...parent, state: 'Idle', done: true, subagents: []}, helper], pending);
+  const expiry = {alerts: alerts.splice(0), spotlights: spotlights.splice(0)};
+
+  await send({state: 'Working'}); // An empty Claude frame still leaves recovery pending.
+  const returner = {id: 'returner', family: 'sonnet'};
+  await send({state: 'Idle', done: true}, [{...returner, state: 'Needs you'}]);
+  assert.deepEqual({alerts, spotlights}, {alerts: ['done'], spotlights: ['desk']}, 'same-frame recovery');
+  await send({state: 'Idle', done: true}, [{...returner, state: 'Working'}]);
+  assert.deepEqual({alerts, spotlights}, {alerts: ['done'], spotlights: ['desk']}, 'working again');
+  await send({state: 'Idle', done: true}, [{...returner, state: 'Needs you'}]);
+  assert.deepEqual({alerts, spotlights}, {alerts: ['done', 'waiting'], spotlights: ['desk', 'returner']},
+                   'fresh Claude question');
+  assert.deepEqual(expiry, {alerts: [], spotlights: []}, 'retained Claude helper expiry');
 })().catch((error) => { console.error(error); process.exitCode = 1; });
 """
     result = subprocess.run([node, "-e", script], capture_output=True, text=True, timeout=10)

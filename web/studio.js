@@ -949,15 +949,15 @@ async function refresh() {
       clockSkew = next.now - Date.now() / 1000;
       const pending = next.claudePending === true;
       if (pending) claudeReturning = true;
-      const returned = new Set(claudeReturning && !pending
+      const suppressedClaude = new Set(claudeReturning
         ? next.rooms.flatMap((r) => r.agents.filter((a) => !a.team && !art.isRobot(a.family)).map((a) => a.id))
         : []);
-      if (returned.size) claudeReturning = false;
+      if (!pending && suppressedClaude.size) claudeReturning = false;
       data = withLeavers(next);
       direct();
       const waiting = new Set(queue().map((a) => a.id)), done = new Set(everyone().filter((a) => a.done).map((a) => a.id));
-      const asked = waitingBefore ? [...waiting].filter((id) => !waitingBefore.has(id) && !returned.has(id)) : [];
-      const ended = doneBefore ? [...done].filter((id) => !doneBefore.has(id) && !returned.has(id)) : [];
+      const asked = waitingBefore ? [...waiting].filter((id) => !waitingBefore.has(id) && !suppressedClaude.has(id)) : [];
+      const ended = doneBefore ? [...done].filter((id) => !doneBefore.has(id) && !suppressedClaude.has(id)) : [];
       if (asked.length) chime(); else if (ended.length) chime(FINISHED);
       waitingBefore = waiting; doneBefore = done;
       render();
