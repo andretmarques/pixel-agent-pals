@@ -214,7 +214,7 @@ for (const [a, label, target, rel] of [
   [{ ...claudeDesk, team: [], link: 'https://claude.ai/code/session_01Bare' }, 'Open in Claude', '_blank', 'noopener'],
   [{ ...claudeDesk, link: 'https://claude.ai/code' }, 'Open in Claude', '_blank', 'noopener'],
 ]) {
-  const [link, note] = panelAction(a);
+  const [link, note] = panelAction(el, a);
   assert.strictEqual(link.tag, 'a');
   assert.strictEqual(link.href, a.link);
   assert.strictEqual(link.target, target);
@@ -226,7 +226,7 @@ for (const [a, label, target, rel] of [
 }
 
 const remoteOff = { ...claudeDesk, link: null };
-assert.deepStrictEqual(panelAction(remoteOff).map((part) => part.children[0]), [
+assert.deepStrictEqual(panelAction(el, remoteOff).map((part) => part.children[0]), [
   'Remote Control is off for this session, so it can only be opened on your computer.',
 ]);
 for (const [a, note] of [
@@ -242,7 +242,7 @@ for (const [a, note] of [
   ...['CODEX://threads/' + threadId, native + '/', native + String.fromCharCode(10),
       'codex://threads/019abcd0-1234-7123-89ab-0123456789ac'].map((link) => [{ ...localDesk, link }]),
 ]) {
-  assert.deepStrictEqual(panelAction(a, note), [], JSON.stringify(a));
+  assert.deepStrictEqual(panelAction(el, a, note), [], JSON.stringify(a));
 }
 
 panel.showModal = () => { panel.open = true; };
@@ -251,9 +251,8 @@ const requests = [];
 globalThis.fetch = () => new Promise((resolve, reject) => requests.push({ resolve, reject }));
 const desk = (...agents) => { data.rooms = [{ project: 'Kitchen', agents }]; };
 const parts = () => panel.children[0].children;
-const href = (expected) => assert.deepStrictEqual(
-  parts().filter((part) => part.tag === 'a').map((part) => part.href), expected ? [expected] : [],
-);
+const links = () => parts().filter((part) => part.tag === 'a').map((part) => part.href);
+const href = (expected) => assert.deepStrictEqual(links(), expected ? [expected] : []);
 const body = (json) => requests.shift().resolve({ ok: true, json });
 const send = (detail) => body(async () => detail);
 const localDetail = { ...localDesk, link: native, message: 'Previous reply' };
@@ -295,6 +294,29 @@ send({ ...localDetail, id: 'wrong', link: 'codex://threads/wrong' });
 await showing;
 href();
 assert.strictEqual(shown.id, threadId);
+
+const otherId = '019abcd0-1234-7123-89ab-0123456789ac';
+const invalidLinks = {};
+for (const [mismatch, detail] of [
+  ['provider', claudeDesk],
+  ['ID', { ...localDetail, id: otherId, link: 'codex://threads/' + otherId }],
+]) {
+  await openLocal();
+  complete = delayedDetail();
+  await Promise.resolve();
+  showing = showPanel(threadId);
+  send(detail);
+  await showing;
+  const afterMismatch = links();
+  const publishedName = parts()[1].children[1].children[0].children[0];
+  const showsOldReply = JSON.stringify(parts()).includes('Previous reply');
+  await complete(localDetail);
+  invalidLinks[mismatch] = { afterMismatch, afterOlderBody: links(), publishedName, showsOldReply };
+}
+assert.deepStrictEqual(invalidLinks, {
+  provider: { afterMismatch: [], afterOlderBody: [], publishedName: 'Recipe import', showsOldReply: false },
+  ID: { afterMismatch: [], afterOlderBody: [], publishedName: 'Recipe import', showsOldReply: false },
+}, 'An invalid detail must clear the panel and bar the held older success');
 
 for (const failure of [404, 500, 'network']) {
   await openLocal();
@@ -457,7 +479,8 @@ console.log('ok');
     with tempfile.TemporaryDirectory() as directory:
         root = Path(directory)
         (root / "package.json").write_text('{"type":"module"}', encoding="utf-8")
-        shutil.copyfile(web / "art.js", root / "art.js")
+        for name in ("art.js", "panel-action.js"):
+            shutil.copyfile(web / name, root / name)
         source = (web / "studio.js").read_text(encoding="utf-8")
         (root / "check.mjs").write_text("\n".join((browser, source, assertions)), encoding="utf-8")
         result = subprocess.run(

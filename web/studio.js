@@ -1,4 +1,5 @@
 import * as art from './art.js';
+import { panelAction } from './panel-action.js';
 
 const REFRESH = 10000, FPS = 12, WALK = 46, WAVE = 1.6, DARK = 0.8, VISIT = 6, STROLL = 4;   // seconds: the goodbye wave, the lights going out, a coordinator's stop at a desk, and its pause between steps in its spot
 const LOBBY = 52, HIGH_WALL = 100, BOARD_INSET = 4;      // art pixels
@@ -771,8 +772,12 @@ async function showPanel(id) {
       if (!current()) return;
       // A newer room refresh may have moved helpers while the body was loading.
       const latest = row();
-      if (!latest || latest.action !== known.action || full.id !== id || full.action !== latest.action) return;
+      if (!latest || latest.action !== known.action) return;
       panelFloor = request;
+      if (full?.id !== id || full.action !== latest.action) {
+        fillPanel(shown = latest);
+        return;
+      }
       full.subagents = latest.subagents;
       fillPanel(shown = full);
     }
@@ -792,28 +797,6 @@ function frame(...parts) {
 }
 const heading = (text) => Object.assign(el('h2', '', text), { id: 'panel-name' });
 
-function panelAction(a, note) {
-  if (a.action === 'claude') {
-    if (a.link === null && !a.team && !note) {
-      return [el('p', 'note', 'Remote Control is off for this session, so it can only be opened on your computer.')];
-    }
-    const route = /^https:\/\/claude\.ai\/code(?:\/(?:session_[A-Za-z0-9_-]+|project\/chan_[A-Za-z0-9_-]+))?$/;
-    if (typeof a.link !== 'string' || a.link !== a.link.trim() || !route.test(a.link)) return [];
-    const open = el('a', 'open', 'Open in Claude');
-    open.href = a.link;
-    open.target = '_blank';
-    open.rel = 'noopener';
-    return [open];
-  }
-  const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
-  if (a.action !== 'codex' || typeof a.id !== 'string' || a.id.length !== 36 ||
-      !uuid.test(a.id) || a.link !== `codex://threads/${a.id}`) return [];
-  const open = el('a', 'open', 'Open in Codex');
-  open.href = a.link;
-  open.rel = 'noreferrer noopener';
-  return [open, el('p', 'note', 'Opens in ChatGPT desktop on this device. If nothing opens, find this thread in Codex on the original computer.')];
-}
-
 function fillPanel(a, note) {
   const portrait = art.mascot(a.family ?? 'unknown', a.state === 'Needs you' ? 'wave' : a.state === 'Idle' ? 'sleep' : 'stand'), face = document.createElement('canvas');
   face.width = portrait.width; face.height = portrait.height; face.getContext('2d').drawImage(portrait, 0, 0); face.setAttribute('aria-hidden', 'true');
@@ -826,7 +809,7 @@ function fillPanel(a, note) {
     if (a.state === 'Needs you') parts.push(el('p', 'asking', a.activity));
     if (a.done) parts.push(el('p', 'note', said ? 'It finished its turn. Its last message is below.' : 'It finished its turn.'));
     if (a.trouble) parts.push(el('p', 'asking', 'The last test or build it ran failed.'));
-    parts.push(...panelAction(a, note));
+    parts.push(...panelAction(el, a, note));
     const lead = a.lead && everyone().find((x) => x.id === a.lead);
     if (lead) parts.push(el('section', '', el('h3', '', 'Started by'), el('ul', '', pick(lead, 'Runs in the cloud'))));
     if (a.pulls?.length) parts.push(el('section', '', el('h3', '', 'Pull requests it opened'), el('ul', '', ...a.pulls.map((link) => {
@@ -860,7 +843,7 @@ function fillLead(a, note) {
   const visit = visits.get(a.id), thread = visit && everyone().find((t) => t.id === visit.id);
   if (thread && !note) parts.push(el('p', 'asking', `${visit.kind === 'ask' ? 'Standing with' : visit.kind === 'ticket' ? 'Handing a ticket to' : 'Looking in on'} ${thread.name}${visit.kind === 'ask' ? ', which needs you' : ''}`));
   parts.push(el('p', 'note', 'It runs in the cloud, so this computer only sees the threads it started here. When there\'s room, it walks over to them, and waits beside one that needs you.'));
-  parts.push(...panelAction(a, note));
+  parts.push(...panelAction(el, a, note));
   const team = a.team.map((id) => everyone().find((x) => x.id === id && !x.leaving) ?? data.home.find((x) => x.id === id)).filter(Boolean);
   if (team.length) parts.push(el('section', '', el('h3', '', 'Its threads'), el('ul', '', ...team.map((t) => pick(t, `${data.home.includes(t) ? 'Gone home' : t.state} · ${projectOf(t.id) ?? ''}`)))));
   frame(...parts);
