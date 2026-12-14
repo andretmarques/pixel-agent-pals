@@ -65,18 +65,16 @@ def event():
             else:
                 require(kind == "push" and ref == payload["ref"] == "refs/heads/main")
                 require(payload["deleted"] is False and payload["after"] == sha)
-        global event_git_active
-        event_git_active = True
-        try:
+        with r.stage("event git head"):
             require(sha == env["GITHUB_SHA"] == git("rev-parse", "HEAD").decode().strip())
+        with r.stage("event git status"):
             require(not git("status", "--porcelain", "--untracked-files=all"))
-            if kind == "pull_request":
+        if kind == "pull_request":
+            with r.stage("event git parents"):
                 require(git("rev-list", "--parents", "-n", "1", "HEAD").decode().split() == [sha, base_sha, head_sha])
-        except BaseException:
-            print("fail event git", flush=True)
-            raise
-        finally:
-            event_git_active = False
+    except GroupObservationError:
+        print("fail process group observation", flush=True)
+        raise
     except (KeyError, TypeError, ValueError):
         raise RuntimeError from None
     print("event " + json.dumps(evidence), flush=True)
@@ -334,7 +332,10 @@ def discovery(output, expected):
 
 
 active_command = None
-event_git_active = False
+
+
+class GroupObservationError(RuntimeError):
+    pass
 
 
 def group_absent(pid, deadline):
@@ -355,10 +356,8 @@ def group_absent(pid, deadline):
                 r.remaining(deadline, 5)
                 return
             r.pause(deadline)
-    except BaseException:
-        if event_git_active:
-            print("fail process group observation", flush=True)
-        raise
+    except Exception as failure:
+        raise GroupObservationError from failure
 
 
 def stop_command(child):

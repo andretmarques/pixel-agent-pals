@@ -53,7 +53,6 @@ class Checks(unittest.TestCase):
         lookup.start()
         self.addCleanup(lookup.stop)
 
-
     def installed(self):
         runtime = self.runtime
         runner = runtime.Run(self.root, "a" * 40)
@@ -418,33 +417,27 @@ class Checks(unittest.TestCase):
         probe_args = ("/bin/launchctl", "print", runner.domain)
         signals = (*runtime.r.SIGNALS, signal.SIGALRM)
         for case, command, budget, outcome, steps in (
-            ("int", install, 90, KeyboardInterrupt, "read group wait ps pause ps"),
-            ("exited term", install, 90, KeyboardInterrupt, "read group wait ps pause ps"),
+            *((case, install, 90, KeyboardInterrupt, "read group wait ps pause ps") for case in ("int", "exited term")),
             ("spawn hup", install, 90, KeyboardInterrupt, "group wait ps pause ps"),
             ("before spawn", install, 90, KeyboardInterrupt, ""),
-            ("deadline", install, 90, subprocess.TimeoutExpired, "read read group wait ps pause ps"),
-            ("deadline repeated term", install, 90, subprocess.TimeoutExpired, "read read group wait ps pause ps"),
-            ("group gone", install, 90, subprocess.TimeoutExpired, "read read group wait ps"),
+            *((case, install, 90, subprocess.TimeoutExpired, "read read group wait ps pause ps")
+              for case in ("deadline", "deadline repeated term")),
+            *((case, install, 90, subprocess.TimeoutExpired, "read read group wait ps")
+              for case in ("group gone", "observer timed out")),
             ("group denied", install, 90, denied, "read read group child wait"),
             ("failed wait", install, 90, lost, "read read group wait"),
             ("lost status", install, 90, lost, "read"),
             ("raw interrupt", install, 90, raw, "read"),
             ("already reaped", install, 90, RuntimeError, "read"),
             ("unknown completion", install, 90, RuntimeError, "read"),
-            ("bad PID", install, 90, RuntimeError, ""),
-            ("auto reap", install, 90, RuntimeError, ""),
+            *((case, install, 90, RuntimeError, "") for case in ("bad PID", "auto reap", "nested")),
             ("spawn failed", install, 90, missing, ""),
-            ("nested", install, 90, RuntimeError, ""),
-            ("completed int", install, 90, KeyboardInterrupt, "read ps pause ps"),
+            *((case, install, 90, KeyboardInterrupt, "read ps pause ps") for case in ("completed int", "observe int")),
             ("close int", install, 90, KeyboardInterrupt, "read stdout_close stderr_close ps pause ps"),
-            ("bad snapshot", install, 90, RuntimeError, "read read group wait ps"),
-            ("incomplete snapshot", install, 90, RuntimeError, "read read group wait ps"),
-            ("observer failed", install, 90, RuntimeError, "read read group wait ps"),
-            ("observer stderr", install, 90, RuntimeError, "read read group wait ps"),
-            ("observer timed out", install, 90, subprocess.TimeoutExpired, "read read group wait ps"),
+            *((case, install, 90, RuntimeError, "read read group wait ps")
+              for case in ("bad snapshot", "incomplete snapshot", "observer failed", "observer stderr")),
             ("helper persists", install, 90, TimeoutError, "read read group wait ps pause ps pause"),
             ("completed helper", install, 90, None, "read ps pause ps"),
-            ("observe int", install, 90, KeyboardInterrupt, "read ps pause ps"),
             ("retry success", (str(runner.cli),), 15, None, "read read ps"),
             ("native success", (str(runner.cli),), 15, None, "read ps"),
             ("uninstall", (str(runner.cli), "uninstall"), 15, None, "read ps"),
@@ -652,11 +645,17 @@ class Checks(unittest.TestCase):
                                          (command, 7, stdout, stderr))
                     else:
                         expected = outcome if isinstance(outcome, type) else type(outcome)
-                        with self.assertRaises(expected) as caught:
+                        observation_failure = case in ("bad snapshot", "incomplete snapshot", "observer failed",
+                                                       "observer stderr", "observer timed out", "helper persists")
+                        error = runtime.GroupObservationError if observation_failure else expected
+                        with redirect_stdout(StringIO()) as output, redirect_stderr(StringIO()) as stderr_log, self.assertRaises(error) as caught:
                             action(*command, **kwargs)
-                        if isinstance(outcome, BaseException):
+                        if observation_failure:
+                            self.assertIs(type(caught.exception.__cause__), expected)
+                            self.assertEqual((output.getvalue(), stderr_log.getvalue()), ("", ""))
+                        elif isinstance(outcome, BaseException):
                             self.assertIs(caught.exception, outcome)
-                        elif outcome is subprocess.TimeoutExpired and case != "observer timed out":
+                        elif outcome is subprocess.TimeoutExpired:
                             self.assertEqual((caught.exception.cmd, caught.exception.timeout), (command, budget))
                             self.assertEqual((caught.exception.stdout, caught.exception.stderr), (stdout, stderr))
                     if native_entry:
@@ -918,62 +917,79 @@ class Checks(unittest.TestCase):
         pr_env = dict(env, GITHUB_EVENT_NAME="pull_request", GITHUB_REF="refs/pull/256/merge",
                       GITHUB_BASE_REF="main", GITHUB_HEAD_REF="proof", EXPECTED_HEAD_REPO="contributor/fork")
         push_env = dict(env, GITHUB_EVENT_NAME="push", GITHUB_REF="refs/heads/main")
-        parents = f"{sha} {base} {head}"
+        commands = (
+            ("/usr/bin/git", "rev-parse", "HEAD"),
+            ("/usr/bin/git", "status", "--porcelain", "--untracked-files=all"),
+            ("/usr/bin/git", "rev-list", "--parents", "-n", "1", "HEAD"),
+        )
+        stages = ("event git head", "event git status", "event git parents")
+        good = (sha.encode(), b"", f"{sha} {base} {head}".encode())
 
-        def check(payload, variables, ancestry=parents, dirty=b"", accepted=False, failure="event payload"):
+        def check(payload, variables, *, stage=None, response=None, observation=False):
             path.write_text(json.dumps(payload))
-            answers = {("rev-parse", "HEAD"): sha.encode(), ("status", "--porcelain", "--untracked-files=all"): dirty,
-                       ("rev-list", "--parents", "-n", "1", "HEAD"): ancestry.encode()}
-            with patch.dict(os.environ, variables, clear=True), patch.object(runtime, "git",
-                    side_effect=lambda *args: answers[args]), patch("builtins.print") as output:
-                if accepted:
+            answers = dict(zip(commands, ((0, output, b"") for output in good)))
+            steps = 2 if variables["GITHUB_EVENT_NAME"] == "push" else 3
+            if stage == "event payload":
+                steps = 0
+            elif stage:
+                steps = stages.index(stage) + 1
+                if response is not None:
+                    answers[commands[steps - 1]] = response
+
+            def spawn(args, **_):
+                status, output, error = answers[args]
+                child = Mock(pid=456, returncode=None)
+                def communicate(*, timeout):
+                    child.returncode = status
+                    return output, error
+                child.communicate.side_effect = communicate
+                return child
+
+            snapshots = [subprocess.CompletedProcess("/bin/ps", 0, b"123\n", b"")] * steps
+            if observation:
+                snapshots[-1] = subprocess.CompletedProcess("/bin/ps", 1, b"private output", b"private error")
+            with patch.dict(os.environ, variables, clear=True), patch("subprocess.Popen", side_effect=spawn) as popen, \
+                 patch("os.getpgrp", return_value=123), patch("signal.getsignal", return_value=signal.SIG_DFL), \
+                 patch("subprocess.run", side_effect=snapshots) as ps, \
+                 patch.object(runtime, "preflight", return_value=self.root), patch.object(runtime, "Run") as setup, \
+                 redirect_stdout(StringIO()) as stdout, redirect_stderr(StringIO()) as stderr:
+                if stage is None:
                     self.assertEqual(runtime.event(), sha)
-                    evidence = json.loads(output.call_args.args[0].removeprefix("event "))
+                    evidence = json.loads(stdout.getvalue().splitlines()[-1].removeprefix("event "))
                     self.assertEqual((evidence["actor"], evidence["triggering_actor"], evidence["attempt"]),
                                      ("actor", "rerunner", 2))
                 else:
-                    with self.assertRaises(RuntimeError):
-                        runtime.event()
-                    calls = [entry.args[0] for entry in output.call_args_list]
-                    if failure == "event git":
-                        self.assertEqual(len(calls), 2)
-                        self.assertRegex(calls[0], r"^pass event payload [0-9]+\.[0-9]{3}s$")
-                        self.assertEqual(calls[1], "fail event git")
-                    else:
-                        self.assertEqual(calls, ["fail event payload"])
-                    with patch.object(runtime, "preflight", return_value=self.root), patch.object(runtime, "Run") as install:
-                        self.assertEqual(runtime.native(), 1)
-                        install.assert_not_called()
+                    self.assertEqual(runtime.native(), 1)
+                    setup.assert_not_called()
+                    passed = ("preflight",) if steps == 0 else ("preflight", "event payload", *stages[:steps - 1])
+                    prefix = "".join(rf"pass {name} [0-9]+\.[0-9]{{3}}s\n" for name in passed)
+                    observer = r"fail process group observation\n" if observation else ""
+                    self.assertRegex(stdout.getvalue(), rf"\A{prefix}fail {stage}\n{observer}"
+                                     r"fail event\nfail native\nskipped cleanup\n\Z")
+                self.assertEqual(stderr.getvalue(), "")
+                self.assertEqual([entry.args[0] for entry in popen.call_args_list], list(commands[:steps]))
+                self.assertEqual(ps.call_count, steps)
 
-        check(pr, pr_env, accepted=True)
-        check(push, push_env, accepted=True)
-        for payload, variables, ancestry, dirty, failure in (
-            ({}, pr_env, parents, b"", "event payload"),
-            (dict(pr, repository={"full_name": "other/repo"}), pr_env, parents, b"", "event payload"),
-            (dict(pr, number=257), pr_env, parents, b"", "event payload"),
-            (pr, dict(pr_env, GITHUB_REF="refs/pull/257/merge"), parents, b"", "event payload"),
-            (pr, dict(pr_env, EXPECTED_HEAD_REPO="other/repo"), parents, b"", "event payload"),
-            (pr, pr_env, parents, b"?? untracked", "event git"),
-            (dict(push, after=head), push_env, parents, b"", "event payload"),
-            (pr, pr_env, f"{sha} {base}", b"", "event git"),
-            (pr, pr_env, f"{sha} {head} {base}", b"", "event git"),
-            (pr, pr_env, f"{sha} {'d' * 40} {head}", b"", "event git"),
-            (pr, dict(pr_env, EXPECTED_SHA=head), parents, b"", "event payload"),
-            (pr, dict(pr_env, GITHUB_ACTOR=""), parents, b"", "event payload"),
+        for payload, variables in ((pr, pr_env), (push, push_env)):
+            check(payload, variables)
+        for payload, variables in (
+            ({}, pr_env), (dict(pr, repository={"full_name": "other/repo"}), pr_env), (dict(pr, number=257), pr_env),
+            (pr, dict(pr_env, GITHUB_REF="refs/pull/257/merge")), (pr, dict(pr_env, EXPECTED_HEAD_REPO="other/repo")),
+            (dict(push, after=head), push_env), (pr, dict(pr_env, EXPECTED_SHA=head)), (pr, dict(pr_env, GITHUB_ACTOR="")),
         ):
-            with self.subTest(payload=payload, variables=variables, ancestry=ancestry, dirty=dirty):
-                check(payload, variables, ancestry, dirty, failure=failure)
-
-    def test_group_observation_failure_label(self):
-        runtime = self.runtime
-        failed = subprocess.CompletedProcess(("/bin/ps",), 1, b"private output", b"private error")
-        with patch.object(runtime, "event_git_active", True), patch("os.getpgrp", return_value=123), \
-             patch("subprocess.run", return_value=failed), \
-             redirect_stdout(StringIO()) as output, redirect_stderr(StringIO()) as error, \
-             self.assertRaises(RuntimeError):
-            runtime.group_absent(456, runtime.time.monotonic() + 1)
-        self.assertEqual(output.getvalue(), "fail process group observation\n")
-        self.assertEqual(error.getvalue(), "")
+            with self.subTest(payload=payload, variables=variables):
+                check(payload, variables, stage="event payload")
+        for stage, output in (
+            ("event git head", head.encode()), ("event git status", b"?? private path"),
+            ("event git parents", f"{sha} {base}".encode()), ("event git parents", f"{sha} {head} {base}".encode()),
+            ("event git parents", f"{sha} {'d' * 40} {head}".encode()),
+        ):
+            with self.subTest(stage=stage, output=output):
+                check(pr, pr_env, stage=stage, response=(0, output, b""))
+        for stage in stages:
+            with self.subTest(stage=stage, failure="subprocess"):
+                check(pr, pr_env, stage=stage, response=(1, b"private output", b"private error"))
+        check(pr, pr_env, stage="event git status", observation=True)
 
 
 def run(runtime):
