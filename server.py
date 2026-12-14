@@ -66,7 +66,7 @@ def refresh():
             folders = {}
             for room in current["rooms"]:
                 name = room["project"]
-                if name not in agents.UNPLACED and name in agents._labels:
+                if name in agents._labels:
                     folders[name] = agents._labels[name]
             # Advance both before recap so a failed recap cannot repeat a stretch or lose its folder.
             shared["previous"], shared["previous_folders"] = current, folders

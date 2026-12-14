@@ -26,7 +26,7 @@ import test_helpers
 @contextlib.contextmanager
 def studio():
     with tempfile.TemporaryDirectory() as tmp, contextlib.ExitStack() as stack:
-        root = Path(tmp)
+        root = Path(tmp).resolve()
         stack.enter_context(mock.patch.multiple(agents, **{
             name: copy.copy(getattr(agents, name)) for name in (
                 "PROJECTS", "SESSIONS", "DATA", "HOME", "claude", "HISTORY", "_lookup")
@@ -48,10 +48,10 @@ def studio():
                                                source=agents, shared={"state": {
                                                    "now": None, "rooms": [], "home": [], "today": None,
                                                    "tokens": None, "plan": None}, "previous": None}))
-        test_agents.use_root(tmp)
+        test_agents.use_root(root)
         stack.enter_context(mock.patch.object(agents, "PLAN", root / "plan.json"))
         stack.enter_context(mock.patch.object(agents, "listing", test_agents.LISTING))
-        home = stack.enter_context(test_codex.codex_home(tmp))
+        home = stack.enter_context(test_codex.codex_home(root))
         stack.enter_context(mock.patch.object(test_codex, "BASE", int(time.time()) - 10))
         run = stack.enter_context(mock.patch.object(agents.subprocess, "run",
                                                     return_value=SimpleNamespace(stdout="[]")))
@@ -283,6 +283,50 @@ def test_history_neighbour():
         assert rooms(board.shared["state"]) == rooms(state)
 
 
+def test_history_named_rooms():
+    for registered in (True, False):
+        with studio() as (root, home, _, get):
+            start = test_codex.BASE
+            names = {"alpha": "No project", "beta": "Home folder"} if registered else {"gamma": "No project"}
+            logs, expected = [], []
+            for sid, name in names.items():
+                cwd = test_agents.make_repo(root, name) if registered else home
+                logs.append(test_codex.write_log(home, sid, [
+                    test_codex.ev("task_started", 0),
+                    test_codex.rec("turn_context", 1, cwd=str(cwd), model="gpt-6"),
+                    test_codex.asked("Review the draft.", 1),
+                ], mtime=start + 2))
+                expected.append((sid, name, 20, str(cwd) if registered else None))
+
+            with mock.patch.object(time, "time", return_value=start + 10) as clock:
+                board.refresh()
+                deadline = time.monotonic() + 5
+                state = keyed(get, "state.json", deadline)
+                assert rooms(state) == names
+                replies = [state]
+                for room in state["rooms"]:
+                    desk, = room["agents"]
+                    assert (desk["state"], desk["since"]) == ("Working", start)
+                    detail = keyed(get, f"agent/{desk['id']}.json", deadline)
+                    assert detail["id"] == desk["id"]
+                    replies.append(detail)
+                for _, name, _, folder in expected:
+                    assert agents._labels.get(name) == folder
+                for path in logs:
+                    path.unlink()
+                clock.return_value = start + 20
+                board.refresh()
+                replies.append(keyed(get, "state.json", time.monotonic() + 5))
+                payload = json.dumps(replies)
+                assert root.name not in payload and '"folder"' not in payload and '"previous_folders"' not in payload
+
+            rows = test_agents.lines_of(agents.HISTORY)
+            actual = sorted((r["id"], r["project"], r["seconds"], r.get("folder")) for r in rows)
+            assert actual == sorted(expected), actual
+            if not registered:
+                assert "folder" not in rows[0]
+
+
 def test_history_recovery():
     import io
 
@@ -291,8 +335,8 @@ def test_history_recovery():
         with studio() as (root, home, _, get), contextlib.redirect_stderr(err):
             start = test_codex.BASE
             orchard = test_agents.make_repo(root / "old", "orchard")
-            alpha = test_agents.make_repo(root.resolve() / "alpha", "garden")
-            beta = test_agents.make_repo(root.resolve() / "beta", "garden")
+            alpha = test_agents.make_repo(root / "alpha", "garden")
+            beta = test_agents.make_repo(root / "beta", "garden")
             agents.HISTORY.write_text(json.dumps({"folder": str(orchard), "project": "orchard"}) + "\n")
 
             def working_log(sid, cwd, offset):
