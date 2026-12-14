@@ -312,13 +312,13 @@ def uninstall():
             try:
                 remaining = sorted(path.name for path in DATA.iterdir())
             except OSError:
-                report.extend([f"Could not remove {str(DATA)!r}.", "Could not list its contents."])
+                report.extend([f"Could not remove {str(DATA)!a}.", "Could not list its contents."])
             else:
                 if remaining:
-                    report.append(f"Left in {str(DATA)!r}")
-                    report.extend(f"  {name!r}" for name in remaining)
+                    report.append(f"Left in {str(DATA)!a}")
+                    report.extend(f"  {name!a}" for name in remaining)
                 else:
-                    report.append(f"Could not remove {str(DATA)!r}.")
+                    report.append(f"Could not remove {str(DATA)!a}.")
     report.extend([
         "If you started pixel-agent-pals serve in a terminal, press Ctrl+C in that terminal to stop it.",
         "If you added Pals to Claude Code's statusLine, remove the Pals command or restore your previous command.",

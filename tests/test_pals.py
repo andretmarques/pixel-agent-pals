@@ -255,15 +255,15 @@ def test_uninstall_entries():
     with uninstall_fixture() as (data, output, stop):
         (data / "log.txt").mkdir()
         (data / "log.txt/keep").write_bytes(b"keep")
-        (data / "!note\nnext").touch()
+        (data / "!nøte\nnext").touch()
         (data / "key").symlink_to(data.parent / "missing")
         pals.uninstall()
         stop.assert_called_once_with()
-        assert {p.name for p in data.iterdir()} == {"log.txt", "!note\nnext"}
+        assert {p.name for p in data.iterdir()} == {"log.txt", "!nøte\nnext"}
         assert (data / "log.txt/keep").read_bytes() == b"keep"
         lines = output.getvalue().splitlines()
-        assert lines == ["Removed the installed pixel-agent-pals app.", f"Left in {str(data)!r}",
-                         r"  '!note\nnext'", "  'log.txt'", *UNINSTALL_GUIDANCE], lines
+        assert lines == ["Removed the installed pixel-agent-pals app.", f"Left in {str(data)!a}",
+                         r"  '!n\xf8te\nnext'", "  'log.txt'", *UNINSTALL_GUIDANCE], lines
 
 
 def test_uninstall_errors():
@@ -278,7 +278,7 @@ def test_uninstall_errors():
             pals.uninstall()
         assert data.is_dir() and not (data / "app").exists()
         lines = output.getvalue().splitlines()
-        assert lines == ["Removed the installed pixel-agent-pals app.", f"Could not remove {str(data)!r}.",
+        assert lines == ["Removed the installed pixel-agent-pals app.", f"Could not remove {str(data)!a}.",
                          "Could not list its contents.", *UNINSTALL_GUIDANCE], lines
 
 
