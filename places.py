@@ -1,13 +1,64 @@
 """Which project a folder is, its room name kept across restarts, and which room an agent sits in."""
 import collections, os, re, threading, time
+from contextvars import ContextVar
+from functools import wraps
 from pathlib import Path
 
-from common import DATA, _history_lines, parse
+from common import DATA, Pending, Reads, _history_lines, parse
 
 
 HISTORY = DATA / "history.jsonl"
 MOVE = 5  # calls in another project before an agent leaves the room it started in
 UNPLACED = ("No project", "Home folder")  # a Claude project's coordinator runs in the cloud: only the threads it started run here
+
+
+class _Scope:
+    def __init__(self, seconds):
+        self.seconds, self.end = seconds, None
+        self.facts, self.names, self.rooms = {}, None, {}
+
+
+_scope = ContextVar("metadata_scope", default=None)
+_reads = Reads(3)
+
+
+def bounded(seconds):
+    def decorate(fn):
+        @wraps(fn)
+        def run(*args, **kwargs):
+            token = _scope.set(_Scope(seconds))
+            try:
+                return fn(*args, **kwargs)
+            finally:
+                _scope.reset(token)
+        return run
+    return decorate
+
+
+def observe(read, *args):
+    scope = _scope.get()
+    if scope is None:
+        return read(*args)
+    key = read, args
+    if key not in scope.facts:
+        now = time.monotonic()
+        if scope.end is None:
+            scope.end = now + scope.seconds
+        try:
+            if now >= scope.end:
+                raise Pending
+            scope.facts[key] = _reads.observe(key, lambda: read(*args), min(.4, scope.end - now))
+        except Pending:
+            scope.facts[key] = Pending
+    value = scope.facts[key]
+    if value is Pending:
+        raise Pending
+    return value
+
+
+def provisional():
+    scope = _scope.get()
+    return scope is not None and scope.names is not None
 
 
 def project(cwd):
@@ -16,7 +67,7 @@ def project(cwd):
         return "No project"
     if cwd == str(Path.home()):
         return "Home folder"
-    if os.path.ismount(cwd):  # a session a Claude project started at the top of a disk
+    if observe(os.path.ismount, cwd):  # a session a Claude project started at the top of a disk
         return "No project"
     found = repository(cwd)
     if found:
@@ -40,12 +91,9 @@ _loaded = [False]
 _lock = threading.RLock()  # request threads and the refresh thread both look names up
 
 
-def _load():
-    """Names from the history, newest line first wins. At a start a name is free again when its folder is gone and the folder above
-    is still there: a disk that is not connected frees nothing. It reads the disk before it takes the lock, and the first load to finish
-    is the one that counts."""
+def _latest(history):
     latest = {}
-    for line in _history_lines(HISTORY):
+    for line in _history_lines(history):
         try:
             e = parse(line)
             where, name = e.get("folder"), e.get("project")
@@ -54,11 +102,27 @@ def _load():
         if where and name and isinstance(where, str) and isinstance(name, str):
             latest.pop(where, None)
             latest[where] = name
+    return tuple(latest.items())
+
+
+def _history_names(latest):
+    """Load names whose folders still exist or whose disks may be disconnected."""
     found, taken = [], set()
-    for where, name in latest.items():
+    for where, name in latest:
         if name not in taken and (os.path.exists(where) or not os.path.exists(os.path.dirname(where))):
             taken.add(name)
             found.append((where, name, _identity(where), origin(Path(where) / ".git")))
+    return found
+
+
+def _load():
+    latest = ()
+    try:
+        latest = observe(_latest, HISTORY)
+        found = observe(_history_names, latest)
+    except Pending:
+        _scope.get().names = ({name: None for _, name in latest}, {})
+        return
     with _lock:
         if _loaded[0]:  # another lookup loaded first, and rooms may already be named from it
             return
@@ -76,37 +140,38 @@ def label(folder, remote=None):
     by device and inode, so a link, a worktree or different capitals make no second room, and clones of one repository (`remote`, its
     normalized origin) share one. A missing folder keeps the name stored for its path; one never seen gets the first free name, which is not kept."""
     path = str(Path(folder))
-    if not _loaded[0]:
+    if not _loaded[0] and not provisional():
         _load()
+    labels, known = _scope.get().names if provisional() else (_labels, _known)
     with _lock:
-        name = _known.get(path)
+        name = known.get(path)
         if name:
             if remote:
-                _known.setdefault(("remote", remote), name)
+                known.setdefault(("remote", remote), name)
             return name
-    key = _identity(path)  # the disk is read between holds of the lock, so a slow disk holds up only this lookup
+    key = observe(_identity, path)  # the disk is read between holds of the lock, so a slow disk holds up only this lookup
     with _lock:
-        seen = _known.get(key) if key else None
-        old = _labels.get(seen)
-    alive = old is not None and _identity(old) == key  # an inode can be given to a new folder after the old one is deleted
+        seen = known.get(key) if key else None
+        old = labels.get(seen)
+    alive = old is not None and observe(_identity, old) == key  # an inode can be given to a new folder after the old one is deleted
     with _lock:
-        name = _known.get(path)
+        name = known.get(path)
         if name:  # another lookup named this path since the first hold
             return name
-        name = _known.get(key) if key else None
+        name = known.get(key) if key else None
         if name and (alive or name != seen):  # a name given since the look above came from another lookup of this folder
-            _known[path] = name
+            known[path] = name
             return name
-        name = _known.get(("remote", remote)) if remote else None
+        name = known.get(("remote", remote)) if remote else None
         if name:  # another clone, such as a temporary one, of a repository that already has a room
-            _known[path] = name
+            known[path] = name
             return name
         parts = Path(path).parts[1:] or (Path(path).name,)
-        name = next((n for n in map("/".join, (parts[-d:] for d in range(1, len(parts) + 1))) if n not in _labels), "/".join(parts))
+        name = next((n for n in map("/".join, (parts[-d:] for d in range(1, len(parts) + 1))) if n not in labels), "/".join(parts))
         if key:
-            _labels[name], _known[path], _known[key] = path, name, name
+            labels[name], known[path], known[key] = path, name, name
             if remote:
-                _known[("remote", remote)] = name
+                known[("remote", remote)] = name
         return name
 
 
@@ -126,6 +191,11 @@ def origin(git_dir):
 
 def repository(folder):
     """Folder name of the git repository holding `folder`, seen through worktrees. None outside one or for a dot name."""
+    found = observe(_repository, folder)
+    return label(*found) if found else None
+
+
+def _repository(folder):
     try:
         folder, home = Path(folder), Path.home()
         for d in (folder, *folder.parents):
@@ -136,7 +206,7 @@ def repository(folder):
                 tree = git.is_file() and re.search(r"^gitdir: (.*?)(?:/\.git|\.git)/worktrees/", git.read_text(), re.M)
                 name = Path(tree[1]).name if tree else d.name
                 main = Path(tree[1]) if tree else d
-                return None if not name or name.startswith(".") else label(main, origin(main / ".git"))
+                return None if not name or name.startswith(".") else (main, origin(main / ".git"))
     except (OSError, ValueError):
         pass
     return None
@@ -145,16 +215,24 @@ def repository(folder):
 _rooms = {}  # session id -> [room, last seen]: the room an agent had stays while no project has most of its calls
 
 
-def room(sid, cwd, projects, lead=None):
+def room(sid, cwd, projects, lead=None, *, lead_room=None):
     """The project most of the newest calls touched, calls being lists of the projects each named; else the room it had,
     else where it started. Of several with the top count, the one it is in, else the first by name. It takes MOVE calls to move, but
     a thread with a coordinator that started outside any project moves at the first: many run for a minute or two."""
     count = collections.Counter(p for names in projects for p in names)
     best = max(count.values(), default=0)
     tied = sorted(p for p, n in count.items() if n == best)
-    here = _rooms[sid][0] if sid in _rooms else project(cwd)
+    previous = _rooms.get(sid) or (provisional() and _scope.get().rooms.get(sid))
+    here = previous[0] if previous else project(cwd)
     if best * 2 > len(projects) and (best >= MOVE or lead and project(cwd) in UNPLACED):
-        _rooms[sid] = [here if here in tied else tied[0], 0]
-    kept = _rooms.setdefault(sid, [here, 0])
-    kept[1] = time.time()
-    return kept[0]
+        here = here if here in tied else tied[0]
+    if here in UNPLACED and lead_room:
+        here = lead_room
+    if provisional():
+        if sid in _rooms:
+            return _rooms[sid][0]
+        rooms = _scope.get().rooms
+    else:
+        rooms = _rooms
+    rooms[sid] = [here, time.time()]
+    return here

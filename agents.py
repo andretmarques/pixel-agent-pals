@@ -8,11 +8,11 @@ import calendar, collections, itertools, json, mmap, os, re, shutil, subprocess,
 from contextlib import suppress
 from pathlib import Path
 
-from common import DATA, HISTORY_BYTES, SYNTHETIC, _items, _message, _number, _synthetic, _uses, codex_folder, codex_installed, modified, parse, plural
+from common import DATA, HISTORY_BYTES, SYNTHETIC, Pending, Reads, _items, _message, _number, _synthetic, _uses, codex_folder, codex_installed, modified, parse, plural
 from clean import LOCATIONS, PATH, QUOTED, _asked, _condense, _headline, _location, _shorten, _title
 from shell import _runs_check
 from turns import PLAN_TOOLS, activity, context, describe_tool, finished, progress, question
-from places import HISTORY, UNPLACED, _known, _labels, _loaded, _rooms, label, origin, project, repository, room
+from places import HISTORY, UNPLACED, _known, _labels, _loaded, _rooms, bounded, label, observe, origin, project, provisional, repository, room
 from history import KEEP_SECONDS, _counted, people, recap, record
 from leads import LEAD, _leads, coordinator, lead_names, replaced, with_leads
 import codex, helpers
@@ -254,7 +254,7 @@ def follow(path):
         return [], False, None
 
 
-def digest(path, helper=False):
+def digest(path, helper=False, *, panel=False):
     """What the page reads from one transcript."""
     turns = []
     for rec in _scan(path, [b'"type":"user"', b'"type":"assistant"']):
@@ -267,7 +267,11 @@ def digest(path, helper=False):
                           if r.get("type") == "assistant" and _message(r).get("model") not in (None, SYNTHETIC)), (None, None))
     launches, failed, title = ([], False, None) if helper else follow(path)
     whole = launches is not None  # from the read itself: another thread may read the same log on before the caller looks
-    return {"turns": turns[::-1], "plan": plan[::-1], "model": model, "effort": effort, "projects": [] if helper else recent_projects(path),  # only a main agent has a room
+    try:
+        projects = [] if helper else None if panel else recent_projects(path)
+    except Pending:
+        projects = None
+    return {"turns": turns[::-1], "plan": plan[::-1], "model": model, "effort": effort, "projects": projects,
             "tasks": launches or [], "pulls": [] if helper else pull_requests(path), "trouble": failed, "title": title, "whole": whole}
 
 
@@ -298,13 +302,17 @@ def pull_requests(path):
 _digests, KEPT = {}, 64  # path -> (mtime, digest): only the newest version of a file, since each can hold megabytes
 
 
-def _cached(path, helper=False):
+def _cached(path, helper=False, *, panel=False):
     if path is None:
         return EMPTY
     mtime, kept = modified(path), _digests.get(path)
     if kept and kept[0] == mtime:
         return kept[1]
+    if panel:
+        return digest(path, helper, panel=True)
     seen = digest(path, helper)
+    if seen["projects"] is None or provisional() and not helper:
+        return seen
     _digests.pop(path, None)
     if seen["whole"]:  # else the next refresh reads on, also when the log does not change
         _digests[path] = (mtime, seen)
@@ -390,9 +398,14 @@ def thread_room(path):
     changed = modified(path)
     if path in _places and _places[path][0] == changed:
         return _places[path][1]
-    count = collections.Counter(p for names in recent_projects(path) for p in names)
-    _places[path] = (changed, count.most_common(1)[0][0] if count else None)
-    return _places[path][1]
+    try:
+        count = collections.Counter(p for names in recent_projects(path) for p in names)
+    except Pending:
+        return None
+    where = count.most_common(1)[0][0] if count else None
+    if not provisional():
+        _places[path] = (changed, where)
+    return where
 
 
 def recent_leads(now):
@@ -476,9 +489,9 @@ class _ProjectsBlocked(PermissionError):
     pass
 
 
-def present():
+def present(home=None):
     """Return the command, or None without a config folder. Raise if the folder exists but the command is missing."""
-    if not HOME.exists():
+    if not (HOME if home is None else home).exists():
         return None
     command = claude()
     if not command:
@@ -486,15 +499,26 @@ def present():
     return command
 
 
-def listing():
-    command = present()
+_discovery_reads = Reads(1)
+
+
+def _discovery(home, projects):
+    command = present(home)
     if command is None:
         return None
+    if projects.exists():
+        os.listdir(projects)  # raises when the system blocks this folder; a search would only find nothing
+    return command
+
+
+def listing():
+    home, projects = HOME, PROJECTS
     try:
-        if PROJECTS.exists():
-            os.listdir(PROJECTS)  # raises when the system blocks this folder; a search would only find nothing
-    except PermissionError as error:
-        raise _ProjectsBlocked(str(error)) from error
+        command = _discovery_reads.observe("claude", lambda: _discovery(home, projects), 1)
+    except PermissionError:
+        raise _ProjectsBlocked("Claude projects are blocked") from None
+    if command is None:
+        return None
     done = subprocess.run([command, "agents", "--json"], capture_output=True, text=True, timeout=20, check=True)
     return [a for a in json.loads(done.stdout) if transcript(a["sessionId"])]
 
@@ -556,6 +580,7 @@ def _read_usage(path, state, limit, day):
     return state.offset - start
 
 
+@bounded(.5)
 def tokens(now, here=None):
     """Tokens Claude Code sent and received since midnight, helpers included: the total and by project, most first.
     A session counts in the room it sits in, else the project of its folder. Each refresh reads at most USAGE_LIMIT bytes of logs,
@@ -586,7 +611,15 @@ def tokens(now, here=None):
         for key in [k for k, v in state.replies.items() if v[0] != day]:
             del state.replies[key]  # yesterday's
         for _, sid, cwd, n in state.replies.values():
-            where = _rooms[sid][0] if sid in _rooms else places.get(cwd) or places.setdefault(cwd, project(cwd) if cwd else "No project")
+            if sid in _rooms:
+                where = _rooms[sid][0]
+            else:
+                if cwd not in places:
+                    try:
+                        places[cwd] = project(cwd) if cwd else UNPLACED[0]
+                    except Pending:
+                        places[cwd] = UNPLACED[0]
+                where = places[cwd]
             by[where] = by.get(where, 0) + n
     return {"total": sum(by.values()), "projects": [{"project": p, "tokens": n} for p, n in sorted(by.items(), key=lambda r: -r[1])]}
 
@@ -622,15 +655,35 @@ def _walk_unsafe(real, codex_home):
     return False
 
 
+def _safe_cwd(cwd, codex_home):
+    try:
+        if cwd and os.path.isabs(cwd):
+            cwd.encode("utf-8")  # Filesystem calls can accept surrogate-escaped bytes.
+            with suppress(FileNotFoundError):
+                os.stat(cwd)  # Surface invalid paths while preserving labels for missing folders.
+            real = os.path.realpath(cwd)
+            if codex_home is not None and not _walk_unsafe(real, codex_home):
+                return real
+    except (OSError, ValueError):
+        pass
+    return None
+
+
+@bounded(2)
 def build_snapshot():
     now = time.time()
-    reported = helpers.reports(DATA, None, ACTIVE_SECONDS)
+    pending = False
     try:
         rows = listing()
     except _ClaudeNotFound:
         if not codex_installed():
             raise
         rows = None  # Claude Code's folder without its command: show Codex alone
+    except Pending:
+        if _lookup and (_lookup[0] or any(not h["family"].startswith("codex")
+                                          for row in _lookup[1].values() for h in row[0]["subagents"])):
+            raise
+        pending, rows = True, None
     here = rows is not None
     sessions = session_info() if here else {}
     rooms, home = {}, []
@@ -648,9 +701,14 @@ def build_snapshot():
         accepted.append((agent.copy(), a["subagents"]))
         key = "claude:" + a["id"]
         claude_roots[key] = (a, agent, seen) if log and key not in claude_roots else None
-        where = room(a["id"], agent["cwd"], seen["projects"], a["lead"])
-        if where in UNPLACED and leads.get(a["lead"], {}).get("room"):  # a thread that names no project works for its coordinator's
-            where = _rooms[a["id"]][0] = leads[a["lead"]]["room"]
+        sid = a["id"]
+        where = _rooms.get(sid, UNPLACED)[0]
+        if seen["projects"] is not None:
+            try:
+                where = room(sid, agent["cwd"], seen["projects"], a["lead"],
+                             lead_room=leads.get(a["lead"], {}).get("room"))
+            except Pending:
+                pass
         word = agent.get("status") or agent.get("state")
         sign = last_sign(a["id"], a["since"]) if a["state"] == "Idle" and not a["subagents"] and (word == "idle" or not agent.get("pid")) else None
         # An unknown word with a live process may be work, so it stays.
@@ -665,23 +723,21 @@ def build_snapshot():
             continue  # Claude takes precedence when both readers report the same id.
         where = UNPLACED[0]
         try:
-            if cwd and os.path.isabs(cwd):
-                cwd.encode("utf-8")  # Filesystem calls can accept surrogate-escaped bytes.
-                with suppress(FileNotFoundError):
-                    os.stat(cwd)  # Surface invalid paths while preserving labels for missing folders.
-                real = os.path.realpath(cwd)
-                if codex_home is not None and not _walk_unsafe(real, codex_home):
-                    where = project(real)
-        except (OSError, ValueError):
+            real = observe(_safe_cwd, cwd, codex_home)
+            if real is not None:
+                where = project(real)
+        except (Pending, OSError, ValueError):
             pass
         sign = a["since"] if a["state"] == "Idle" and not a["subagents"] and now - a["since"] > HOME_SECONDS else None
         seats.append(("codex:" + sid, a, where, sign))
         found[sid] = row
+    if pending and not found:
+        raise Pending("Claude discovery did not finish")
     roots = {"codex:" + sid: row[0] for sid, row in found.items()}
     for key, entry in claude_roots.items():
         if entry is not None and entry[0]["id"] not in codex_rows:
             roots[key] = entry[0]
-    transfers = helpers.resolve(reported, roots)
+    transfers = helpers.resolve(helpers.reports(DATA, None, ACTIVE_SECONDS), roots)
     for child, parent in transfers.items():
         a = roots[parent]
         a["subagents"].append({key: roots[child][key] for key in ("id", "name", "family", "model", "effort", "state")})
@@ -713,6 +769,8 @@ def build_snapshot():
     state = {"now": now, "today": None, "tokens": None if here else tokens(now, here=False), "plan": plan(now) if here else None,
              "home": sorted(home, key=lambda a: a["name"].lower()),
              "rooms": [{"project": name, "agents": people} for name, people in sorted(rooms.items(), key=lambda r: r[0].lower())]}
+    if pending:
+        state["claudePending"] = True
     return state, (accepted, found)
 
 
@@ -734,7 +792,7 @@ def detail(session_id):
     if lookup is None:
         try:
             rows = ((agent, None) for agent in (listing() or []))
-        except (_ClaudeNotFound, _ProjectsBlocked):
+        except (_ClaudeNotFound, _ProjectsBlocked, Pending):
             return None
         found = {}
     else:
@@ -744,7 +802,7 @@ def detail(session_id):
         return codex.detail(session_id, found)
     agent, published_helpers = entry
     log = transcript(session_id)
-    seen = _cached(log)  # once: each read of a long log moves on in it
+    seen = _cached(log, panel=True)  # once: each read of a long log moves on in it
     steps, message = [], None
     for turn in reversed(seen["turns"]):
         if turn.get("type") != "assistant":
