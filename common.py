@@ -72,7 +72,8 @@ def _history_lines(history):
             size = f.seek(0, 2)
             start = max(0, size - HISTORY_BYTES - 1)
             f.seek(start)  # one byte more: a cut on a line start then begins with an empty piece, not a whole line
-            lines = f.read().decode(errors="replace").splitlines()
+            text = f.read().decode(errors="replace").replace("\r\n", "\n")
     except OSError:
         return []
+    lines = text.removesuffix("\n").split("\n") if text else []
     return lines[1:] if start else lines  # the first piece of a cut read is an empty one or a broken line

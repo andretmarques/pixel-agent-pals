@@ -49,6 +49,30 @@ def test_record_and_recap():
     assert agents.recap(Path(tmp) / "missing.jsonl", now) == {"seconds": 0, "projects": []}
 
 
+def test_record_separates_history_tail():
+    with tempfile.TemporaryDirectory() as tmp:
+        use_root(tmp)
+        h = agents.HISTORY
+        good = json.dumps({"at": NOON - 10, "id": "a", "name": "A", "project": "App", "family": "opus", "seconds": 5}).encode()
+        before = snap(row("App", "b", "Working", since=NOON - 30), now=NOON - 10)
+        expected = {"at": NOON, "id": "b", "name": "b", "project": "App", "family": "opus", "seconds": 30}
+        for seed, separator in ((None, b""), (b"", b""), (good + b"\n", b""), (good + b"\r\n", b""),
+                                (good + b'\n{"id":"torn', b"\n"), (good, b"\n")):
+            agents._counted.clear()
+            prefix = seed or b""
+            if seed is not None:
+                h.write_bytes(seed)
+            agents.record(h, None, before, NOON - 10)
+            if seed is None:
+                assert not h.exists()
+            else:
+                assert h.read_bytes() == prefix
+            agents.record(h, before, snap(now=NOON), NOON)
+            actual = h.read_bytes()
+            assert actual == prefix + separator + (json.dumps(expected) + "\n").encode(), actual
+            assert agents.recap(h, NOON)["seconds"] == (35 if prefix else 30)
+
+
 def test_a_question_that_keeps_its_status_time_loses_nothing():
     # Work from 0 to 300, a question seen at 310 with the same status time, answered at 390, idle at 500; each change is seen up to 10 s late.
     def state(t):
@@ -132,6 +156,48 @@ def test_recap_survives_a_damaged_history():
         bad = [{**good, "project": []}, {**good, "family": 7}, {**good, "name": {}}, {**good, "id": 3}, {**good, "seconds": "9"}, {**good, "at": None}, [1], 7]
         h.write_bytes(b"\xff\xfe not text\n" + "".join(json.dumps(e) + "\n" for e in bad + [good]).encode())
         assert agents.recap(h, NOON)["seconds"] == 5
+
+
+def test_recap_skips_overflowing_ranges():
+    with tempfile.TemporaryDirectory() as tmp:
+        h = Path(tmp) / "history.jsonl"
+        t = NOON - 10
+        a = {"at": t, "id": "a", "name": "A", "project": "App", "family": "opus", "seconds": 5}
+        b = {**a, "id": "b", "name": "B", "seconds": 6}
+        for at, seconds in ((1.5e308, -1.5e308), (-1.5e308, 1.5e308), (10**308, -10**308), (-10**308, 10**308)):
+            x = {**a, "id": "x", "name": "X", "at": at, "seconds": seconds}
+            h.write_text("".join(json.dumps(e) + "\n" for e in (a, x, b)))
+            today = agents.recap(h, NOON)
+            assert today["seconds"] == 11 and len(today["projects"]) == 1
+            assert [(e["name"], e["seconds"], e["spans"]) for e in today["projects"][0]["agents"]] == [
+                ("B", 6, [[t - 6, t]]), ("A", 5, [[t - 5, t]])]
+        h.write_text(json.dumps(b) + "\n")
+        assert agents.recap(h, NOON)["seconds"] == 6
+
+
+def test_history_uses_physical_lines():
+    with tempfile.TemporaryDirectory() as tmp:
+        root = use_root(tmp)
+        h = agents.HISTORY
+        assert common._history_lines(h) == []
+        assert agents.recap(h, NOON) == {"seconds": 0, "projects": []}
+        h.write_bytes(b"")
+        assert common._history_lines(h) == []
+        assert agents.recap(h, NOON) == {"seconds": 0, "projects": []}
+
+        folder = root / "shop"
+        folder.mkdir()
+        name = "Alice\u2028Smith"
+        first = {"at": NOON - 10, "id": "a", "name": name, "project": "App", "family": "opus", "seconds": 5}
+        a = json.dumps({**first, "folder": str(folder)}, ensure_ascii=False)
+        b = json.dumps({**first, "id": "b", "name": "B", "seconds": 6}, ensure_ascii=False)
+        h.write_bytes(a.encode() + b"\r\n\xffbad\rpart\n" + b.encode())
+        lines = common._history_lines(h)
+        assert lines == [a, "\ufffdbad\rpart", b], ascii(lines)
+        assert agents.label(folder) == "App"
+        today = agents.recap(h, NOON)
+        assert today["seconds"] == 11
+        assert [x["name"] for x in today["projects"][0]["agents"]] == ["B", name]
 
 
 def test_recap_reads_only_the_end_of_a_big_history():
