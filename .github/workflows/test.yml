@@ -29,3 +29,14 @@ jobs:
           for i in 1 2 3 4 5 6 7 8 9 10; do grep -q "The studio" out.txt && break; sleep 1; done
           curl -fsS "$(grep -o 'http://localhost[^ ]*' out.txt | head -1)state.json" | grep -q moonbase-app
       - run: sh -n install.sh
+  linux-install:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      EXPECTED_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.EXPECTED_SHA }}
+          persist-credentials: false
+      - run: /usr/bin/python3 -IB _tools/check_linux_install.py
