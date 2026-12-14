@@ -57,4 +57,4 @@ At login, a one-second Claude discovery timeout lets Codex publish by itself whe
 
 Open work lives in [GitHub issues](https://github.com/andretmarques/pixel-agent-pals/issues).
 
-Next: [the open issue labelled `next`](https://github.com/andretmarques/pixel-agent-pals/issues?q=is%3Aissue%20state%3Aopen%20label%3Anext). Exactly one open issue carries that label at a time, and the pull request that closes it moves the label to the issue that comes after it.
+Next: [the open issue labelled `next`](https://github.com/andretmarques/pixel-agent-pals/issues?q=is%3Aissue%20state%3Aopen%20label%3Anext). While work remains, exactly one open issue carries the label. The pull request that closes it moves the label to the next issue if any remain. If the backlog is empty, write `Next: none`. When work returns, label one open issue `next` and restore the link.

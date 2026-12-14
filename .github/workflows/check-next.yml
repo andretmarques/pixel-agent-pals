@@ -1,0 +1,64 @@
+name: Check Next label
+
+'on':
+  schedule:
+    - cron: '17 6 * * *'
+  workflow_dispatch:
+
+permissions:
+  issues: read
+
+jobs:
+  check-next:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check open issues
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if ! response=$(gh api graphql \
+            -f owner="${GITHUB_REPOSITORY%%/*}" -f name="${GITHUB_REPOSITORY#*/}" \
+            -f query='
+              query($owner: String!, $name: String!) {
+                repository(owner: $owner, name: $name) {
+                  open: issues(states: [OPEN], first: 1) { totalCount }
+                  next: issues(states: [OPEN], labels: ["next"], first: 1) { totalCount }
+                  nextLabel: label(name: "next") { name }
+                }
+              }' 2>/dev/null); then
+            echo "Could not verify the Next label. GitHub API request failed." >&2
+            exit 1
+          fi
+
+          python3 -c '
+          import json
+          import sys
+
+          def reject_constant(value):
+              raise ValueError(f"Invalid JSON constant: {value}")
+
+          try:
+              response = json.load(sys.stdin, parse_constant=reject_constant)
+              if "errors" in response:
+                  sys.exit("Could not verify the Next label. GitHub returned GraphQL errors.")
+              repository = response["data"]["repository"]
+              open_count = repository["open"]["totalCount"]
+              next_count = repository["next"]["totalCount"]
+              label = repository["nextLabel"]
+              if any(type(count) is not int or count < 0 for count in (open_count, next_count)):
+                  raise ValueError("Invalid issue count")
+              if label is not None and label["name"] != "next":
+                  raise ValueError("Invalid label definition")
+          except (KeyError, TypeError, ValueError, RecursionError):
+              sys.exit("Could not verify the Next label. Invalid GitHub response.")
+
+          counts = f"Open issues: {open_count}. Open Next issues: {next_count}."
+          if next_count > open_count:
+              sys.exit(f"{counts} The Next count exceeds the open issue count.")
+          if open_count and label is None:
+              sys.exit(f"{counts} The next label is missing.")
+          if open_count and next_count != 1:
+              sys.exit(f"{counts} Expected exactly one open Next issue.")
+          print(counts)
+          ' <<< "$response"
