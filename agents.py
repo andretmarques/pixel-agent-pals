@@ -434,7 +434,7 @@ def _derived_name(log, seen):
     return seen["title"] or (log and first_request(log))
 
 
-def describe(agent, now, sessions, log, seen):
+def describe(agent, now, sessions, log, seen, published_helpers=None):
     sid = agent["sessionId"]
     info = sessions.get(sid, {})
     state = STATES.get(agent.get("status") or agent.get("state") or "", "Idle")
@@ -444,7 +444,7 @@ def describe(agent, now, sessions, log, seen):
     doing = "" if state == "Idle" else asked or "Waiting for you" if state == "Needs you" else activity(seen["turns"])
     stamp = info.get("statusUpdatedAt")
     since = stamp / 1000 if _number(stamp) and stamp else None
-    helpers = subagents(sid, now)
+    helpers = subagents(sid, now) if published_helpers is None else published_helpers
     bridge = info.get("bridgeSessionId")
     points = progress(seen["plan"])
     name = agent.get("name")
@@ -645,7 +645,7 @@ def build_snapshot():
             continue
         seen = _cached(log)
         a = describe(agent, now, sessions, log, seen)
-        accepted.append(a)
+        accepted.append((agent.copy(), a["subagents"]))
         key = "claude:" + a["id"]
         claude_roots[key] = (a, agent, seen) if log and key not in claude_roots else None
         where = room(a["id"], agent["cwd"], seen["projects"], a["lead"])
@@ -655,7 +655,7 @@ def build_snapshot():
         sign = last_sign(a["id"], a["since"]) if a["state"] == "Idle" and not a["subagents"] and (word == "idle" or not agent.get("pid")) else None
         # An unknown word with a live process may be work, so it stays.
         seats.append((key, a, where, sign if sign and now - sign > HOME_SECONDS else None))
-    shown = {a["id"] for a in accepted}
+    shown = {agent["sessionId"] for agent, _ in accepted}
     found = {}
     codex_home = codex_folder()
     codex_rows = codex.read(now, studio=True)
@@ -698,7 +698,7 @@ def build_snapshot():
             home.append({**a, "project": where, "since": sign})
         else:
             rooms.setdefault(where, []).append(a)
-    accepted = [a for a in accepted if "claude:" + a["id"] not in transfers]
+    accepted = [(agent, published) for agent, published in accepted if "claude:" + agent["sessionId"] not in transfers]
     found = {sid: row for sid, row in found.items() if "codex:" + sid not in transfers}
     for sid in [k for k, v in _rooms.items() if v[1] < now - KEEP_SECONDS]:  # not on one missed listing: the agent may be back
         del _rooms[sid]
@@ -733,16 +733,16 @@ def detail(session_id):
     lookup = _lookup
     if lookup is None:
         try:
-            rows = listing()
+            rows = ((agent, None) for agent in (listing() or []))
         except (_ClaudeNotFound, _ProjectsBlocked):
             return None
         found = {}
     else:
         rows, found = lookup
-    id_key = "sessionId" if lookup is None else "id"
-    agent = next((a for a in (rows or []) if a.get(id_key) == session_id), None)
-    if agent is None:
+    entry = next(((agent, helpers) for agent, helpers in rows if agent.get("sessionId") == session_id), None)
+    if entry is None:
         return codex.detail(session_id, found)
+    agent, published_helpers = entry
     log = transcript(session_id)
     seen = _cached(log)  # once: each read of a long log moves on in it
     steps, message = [], None
@@ -754,9 +754,5 @@ def detail(session_id):
                 steps.append(describe_tool(item))
             elif item.get("type") == "text" and message is None and isinstance(item.get("text"), str):
                 message = item["text"][:600]
-    sessions = session_info()
-    if lookup is None:
-        agent = describe(agent, now, sessions, log, seen)
-    elif sessions.get(session_id, {}).get("nameSource") == "derived":
-        agent = {**agent, "name": _derived_name(log, seen) or agent["name"]}
+    agent = describe(agent, now, session_info(), log, seen, published_helpers)
     return {**agent, "steps": steps, "message": message}

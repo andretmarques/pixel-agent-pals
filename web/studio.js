@@ -346,7 +346,7 @@ function cast() {
   });
   for (const [id, actor] of actors) {
     if (alive.has(id)) continue;
-    if (actor.foreign && alive.has(actor.helper.id)) actors.delete(id);
+    if (actor.foreign) actors.delete(id);
     else if (!actor.leaving) {
       if (actor.helper && !still.matches && plan.zones.some((z) => z.project === actor.zone)) Object.assign(actor, { leaving: true, path: exit(actor) });
       else actors.delete(id);
@@ -731,8 +731,14 @@ async function showPanel(id) {
   try {
     const reply = await get(`agent/${encodeURIComponent(id)}.json`);
     if (openId !== id) return;
-    if (reply.status === 404) fillPanel({ name: shown.name, family: shown.family }, 'This agent has closed.');
-    else if (reply.ok) {
+    if (reply.status === 404) {
+      const roots = everyone();
+      const parent = roots.find((a) => a.subagents.some((h) => h.id === id && art.isRobot(a.family) !== art.isRobot(h.family)));
+      const current = roots.find((a) => a.id === id && !a.leaving && !missed.has(id)) ?? data.home.find((a) => a.id === id);
+      if (parent) fillPanel({ name: shown.name, family: shown.family }, `This agent is helping ${parent.name}.`);
+      else if (current) fillPanel(current);
+      else fillPanel({ name: shown.name, family: shown.family }, 'This agent has closed.');
+    } else if (reply.ok) {
       const full = await reply.json();
       if (openId === id) fillPanel(shown = full);
     }
@@ -889,7 +895,10 @@ function withLeavers(next) {
   const attached = new Set(rooms.flatMap((r) => r.agents.flatMap((a) =>
     a.subagents.filter((h) => art.isRobot(a.family) !== art.isRobot(h.family)).map((h) => h.id))));
   for (const old of data.rooms) for (const a of old.agents) {
-    if (attached.has(a.id)) { missed.delete(a.id); actors.delete(a.id); continue; }
+    if (attached.has(a.id)) {
+      missed.delete(a.id); actors.delete(a.id); fades.delete(old.project);
+      continue;
+    }
     const inNext = next.rooms.some((r) => r.agents.some((x) => x.id === a.id));
     if (inNext) { missed.delete(a.id); continue; }
     if (still.matches || !actors.has(a.id)) { missed.delete(a.id); continue; }   // nothing to watch: it is simply gone
@@ -897,7 +906,9 @@ function withLeavers(next) {
     if (gone) missed.delete(a.id);
     let room = rooms.find((r) => r.project === old.project);
     if (!room) { rooms.push(room = { project: old.project, agents: [] }); rooms.sort((p, q) => (p.project.toLowerCase() < q.project.toLowerCase() ? -1 : 1)); }
-    const ghost = a.leaving || !gone ? a : { ...a, leaving: true, state: home.has(a.id) ? 'Going home' : 'Leaving', activity: '', subagents: [], since: null, progress: null };
+    const ghost = a.leaving || !gone
+      ? { ...a, subagents: a.subagents.filter((h) => art.isRobot(a.family) === art.isRobot(h.family)) }
+      : { ...a, leaving: true, state: home.has(a.id) ? 'Going home' : 'Leaving', activity: '', subagents: [], since: null, progress: null };
     room.agents.splice(Math.min(old.agents.indexOf(a), room.agents.length), 0, ghost);   // its old seat, so a team stays beside its coordinator
   }
   next.rooms = rooms;

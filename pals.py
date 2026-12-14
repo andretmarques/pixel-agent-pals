@@ -252,19 +252,22 @@ def uninstall():
     for leftover in (*DATA.glob("plan*.new"), DATA / "key.new"):  # temporary files a status line run or the server leaves when stopped before their replace
         if leftover.is_file():
             leftover.unlink(missing_ok=True)
-    helpers.cleanup(DATA)
-    shutil.rmtree(DATA / "app")
-    try:
-        DATA.rmdir()
-    except OSError:
-        pass
+    with helpers.lock(DATA):
+        helpers.cleanup(DATA)
+        shutil.rmtree(DATA / "app")
+        try:
+            DATA.rmdir()
+        except OSError:
+            pass
     print("pixel-agent-pals is gone. Claude Code was never changed.")
 
 
 def attach(args):
     if len(args) == 2:
+        entry = DATA / "app/pals.py"
+        installed_entry = entry if os.path.realpath(__file__) == os.path.realpath(entry) else None
         try:
-            helpers.report(DATA, *args, None, agents.ACTIVE_SECONDS)
+            helpers.report(DATA, *args, None, agents.ACTIVE_SECONDS, installed_entry)
             return
         except ValueError:
             pass

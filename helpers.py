@@ -6,7 +6,7 @@ import re
 import stat
 import tempfile
 import time
-from contextlib import suppress
+from contextlib import contextmanager, suppress
 
 FILE = "helpers.txt"
 LIMIT = 65536
@@ -56,13 +56,25 @@ def reports(data, now, lifetime):
         return {}
 
 
-def report(data, parent, child, now, lifetime):
-    _, pair = _parse(f"0 {parent} {child}\n")
-    data.mkdir(mode=0o700, parents=True, exist_ok=True)
+@contextmanager
+def lock(data):
     fd = os.open(data, os.O_RDONLY | os.O_DIRECTORY)
-    temp = None
     try:
         fcntl.flock(fd, fcntl.LOCK_EX)
+        if not os.path.samestat(os.fstat(fd), data.stat()):
+            raise FileNotFoundError(data)
+        yield
+    finally:
+        os.close(fd)
+
+
+def report(data, parent, child, now, lifetime, installed_entry=None):
+    _, pair = _parse(f"0 {parent} {child}\n")
+    if installed_entry is None:
+        data.mkdir(mode=0o700, parents=True, exist_ok=True)
+    with lock(data):
+        if installed_entry is not None and not installed_entry.is_file():
+            raise FileNotFoundError(installed_entry)
         stamp = int(time.time() if now is None else now)
         path = data / FILE
         try:
@@ -73,18 +85,17 @@ def report(data, parent, child, now, lifetime):
         body = "".join(f"{when} {p} {c}\n" for (p, c), when in live.items()).encode("ascii")
         if len(body) > LIMIT:
             raise OSError(errno.ENOSPC, "helper store is full")
-        with tempfile.NamedTemporaryFile(dir=data, prefix="helpers-", suffix=".new", delete=False) as stream:
-            temp = stream.name
-            stream.write(body)
-        os.replace(temp, path)
         temp = None
-    finally:
         try:
+            with tempfile.NamedTemporaryFile(dir=data, prefix="helpers-", suffix=".new", delete=False) as stream:
+                temp = stream.name
+                stream.write(body)
+            os.replace(temp, path)
+            temp = None
+        finally:
             if temp is not None:
                 with suppress(FileNotFoundError):
                     os.unlink(temp)
-        finally:
-            os.close(fd)
 
 
 def cleanup(data):

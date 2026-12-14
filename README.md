@@ -95,7 +95,7 @@ Codex sessions are robots. Helpers with a recorded parent appear at that agentâ€
 
 ### Show a helper from the other tool
 
-A launcher can opt in by reporting a direct launch to the same Pals data folder the studio uses. The first ID is the launcher's root session and the second is the new session it started. Use lowercase UUIDs with the tool prefixes shown below. The variables come from your launcher.
+A launcher can opt in by reporting a direct launch to the same Pals data folder the studio uses. The first ID is the launcher's root session and the second is the new session it started. Use two different lowercase UUIDs with the tool prefixes shown below. The variables come from your launcher.
 
 For Claude Code launching Codex, take `claude_session_id` from the caller's trusted hook input or the UUID used to launch that caller. Run the child with `codex exec --json` and take `thread_id` from its `thread.started` event on the child's own JSON output stream.
 
@@ -111,7 +111,7 @@ pixel-agent-pals attach "codex:$codex_session_id" "claude:$child_uuid"
 
 A successful command exits silently, even if the logs have yet to appear. Repeat the command every 60 seconds while the child runs and stop renewing when it exits. Use the same pair on resume and report a new pair for a new session ID. Pals saves the two qualified IDs and the local report time in `helpers.txt` under its data folder. If you set `PIXEL_AGENT_PALS_HOME`, use the same value for the launcher and the studio.
 
-Both sessions must be visible to the studio's readers, and the child must be working with no helpers of its own. The child moves from its own desk to the parent desk and panel. Its name, mascot, model, effort and status go with it. Ordinary seating resumes when either session becomes ineligible, the report conflicts with another launch, or the report is more than 120 seconds old. That age runs from the last local report. Native Codex helper freshness runs from the last write to its log.
+Both sessions must be visible to the studio's readers, and the child must be working with no helpers of its own. The child moves from its own desk to the parent desk and panel. Its name, mascot, model, effort and status go with it. If the child's panel is open during the move, it shows who the child is helping. Ordinary seating resumes when either session becomes ineligible, the report conflicts with another launch, or the report is more than 120 seconds old. That age runs from the last local report. Native Codex helper freshness runs from the last write to its log.
 
 ![The recipe-box room with Luna helper Tess at a Claude Code desk and Sonnet helper Bea at a Codex desk](docs/mixed.png)
 

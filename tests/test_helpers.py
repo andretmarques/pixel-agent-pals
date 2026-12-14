@@ -153,6 +153,91 @@ def test_attach_cleanup():
         assert {p.name for p in home.iterdir()} == {"unrelated.new", "helpers-old.txt", "helpers-directory.new"}
 
 
+def test_attach_overlaps_uninstall():
+    overlap_uninstall(delayed=False)
+
+
+def test_attach_waiting_during_uninstall():
+    overlap_uninstall(delayed=True)
+
+
+def overlap_uninstall(delayed):
+    import fcntl
+    import helpers
+
+    with tempfile.TemporaryDirectory() as tmp, ThreadPoolExecutor(2) as pool:
+        home = Path(tmp)
+        entry = home / "app/pals.py"
+        entry.parent.mkdir()
+        entry.touch()
+        report = home / "helpers.txt"
+        unrelated = home / "keep.txt"
+        unrelated.touch()
+        with mock.patch.object(pals, "DATA", home), mock.patch.object(pals, "__file__", str(entry)), \
+                mock.patch.object(pals, "COMMAND", home / "no-command"), mock.patch.object(pals, "stop"):
+            pals.attach((CP, XC))
+            assert report.is_file()
+            paused, release, uninstall_ready = threading.Event(), threading.Event(), threading.Event()
+            uninstall_locking = threading.Event()
+            flock, new_file, cleanup = fcntl.flock, tempfile.NamedTemporaryFile, helpers.cleanup
+
+            def write():
+                nonlocal writer
+                writer = threading.current_thread()
+                try:
+                    pals.attach((CP, XC))
+                except SystemExit as error:
+                    return error.code
+
+            def pause():
+                paused.set()
+                assert release.wait(5)
+
+            def lock(fd, mode):
+                if threading.current_thread() is writer:
+                    if delayed:
+                        pause()
+                else:
+                    uninstall_locking.set()
+                    uninstall_ready.set()
+                flock(fd, mode)
+
+            def create(*args, **kwargs):
+                if not delayed:
+                    pause()
+                return new_file(*args, **kwargs)
+
+            def cleaned(data):
+                cleanup(data)
+                uninstall_ready.set()
+
+            writer = None
+            with mock.patch.object(fcntl, "flock", side_effect=lock), \
+                    mock.patch.object(tempfile, "NamedTemporaryFile", side_effect=create), \
+                    mock.patch.object(helpers, "cleanup", side_effect=cleaned), mock.patch("builtins.print"):
+                pending = pool.submit(write)
+                try:
+                    assert paused.wait(5), "renewal did not reach its write barrier"
+                    uninstall = pool.submit(pals.uninstall)
+                    assert uninstall_ready.wait(5), "uninstall did not reach the report directory"
+                    if delayed or not uninstall_locking.is_set():
+                        uninstall.result(timeout=5)
+                finally:
+                    release.set()
+                result = pending.result(timeout=5)
+                uninstall.result(timeout=5)
+            assert list(home.iterdir()) == [unrelated], [p.name for p in home.iterdir()]
+            assert result == ("Could not save helper report." if delayed else None), result
+            entry.parent.mkdir()
+            entry.touch()
+            pals.attach((CP, XC))
+            assert report.is_file()
+            unrelated.unlink()
+            with mock.patch("builtins.print"):
+                pals.uninstall()
+            assert not home.exists()
+
+
 def sid(endpoint):
     return endpoint.split(":")[1]
 
@@ -322,9 +407,11 @@ def test_mixed_fallback():
 def test_mixed_publication():
     import copy
     import server
-    from test_agents import text, transcript
+    from test_agents import call, text, transcript
 
     with mixed() as f, mock.patch.object(server, "shared", {"state": {}, "previous": None}):
+        question = "Keep the old recipe?"
+        parent = sid(CP)
         f.save((CP, XC), (XP, CC))
         assert agents.detail(sid(CC))["message"] == "CHILD-MESSAGE"  # lookup before the first publication
         server.refresh()
@@ -334,7 +421,17 @@ def test_mixed_publication():
         assert all(len(helpers) == 2 for helpers in panels.values())
         f.path.unlink()
         f.native.unlink()
-        transcript(f.root, "recipes", sid(CP), [text("Fresh parent note")])
+        transcript(f.root, "recipes", parent, [
+            text("Fresh parent note"),
+            {**call("AskUserQuestion", "question", questions=[{"question": question}]), "effort": "high"},
+        ])
+
+        def fresh_detail():
+            panel = agents.detail(parent)
+            actual = tuple(panel[key] for key in ("state", "activity", "model", "effort", "message"))
+            assert actual == ("Needs you", question, "Opus 5.5", "high", "Fresh parent note"), actual
+
+        fresh_detail()  # The current transcript can change before any refresh starts.
         arrived, release = threading.Event(), threading.Event()
 
         def fail_recap(*args):
@@ -346,7 +443,7 @@ def test_mixed_publication():
             assert old == kept
             for parent, helpers in panels.items():
                 assert agents.detail(parent)["subagents"] == helpers
-            assert agents.detail(sid(CP))["message"] == "Fresh parent note"
+            fresh_detail()
             assert all(agents.detail(sid(c)) is None for c in (XC, CC))
 
         with mock.patch.object(agents, "recap", side_effect=fail_recap):
@@ -363,7 +460,9 @@ def test_mixed_publication():
         still_published()
         server.refresh()
         assert "error" not in server.shared["state"] and old == kept
-        assert agents.detail(sid(CP))["subagents"] == []
+        f.native.write_text(json.dumps(text("New native work")) + "\n")
+        os.utime(f.native, (NOW, NOW))
+        assert agents.detail(parent)["subagents"] == []  # An empty published list is frozen too.
         assert [h["name"] for h in agents.detail(sid(XP))["subagents"]] == ["Native Codex"]
         assert all(agents.detail(sid(c)) for c in (XC, CC))
 
