@@ -167,7 +167,7 @@ On a spare screen, the lamps come on at 19:00 and the rooms dim further at 21:00
 | Violet headset and project tag | A Claude project coordinator. Tap the tag for its threads. |
 | Coordinator clipboard | The coordinator is standing by or checking a thread that changed status. |
 | Coordinator ticket | The coordinator is visiting a newly noticed thread. |
-| Coordinator question mark | The coordinator is standing beside a thread waiting for you when the room has space. |
+| Coordinator question mark | A coordinator can stand beside a thread waiting for you. The question stays above them when it fits. In a tight room, screen readers still announce which thread needs you. |
 
 ## Who's who
 

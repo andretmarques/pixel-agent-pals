@@ -1,4 +1,5 @@
 import * as art from './art.js';
+import { fitActivityBubbles, fitRoomQuestion } from './bubbles.js';
 import { panelAction } from './panel-action.js';
 
 const REFRESH = 10000, FPS = 12, WALK = 46, WAVE = 1.6, DARK = 0.8, VISIT = 6, STROLL = 4;   // seconds: the goodbye wave, the lights going out, a coordinator's stop at a desk, and its pause between steps in its spot
@@ -415,12 +416,14 @@ function plateFor(a) {
 }
 
 function labels() {
+  const rooms = $('.rooms'), roomAsks = [], signs = new Map();
   const { scale: s, low } = plan, focused = document.activeElement?.dataset?.open, here = new Set(everyone().map((a) => a.id));
   for (const id of nodes.keys()) if (!here.has(id)) nodes.delete(id);
-  $('.rooms').replaceChildren(...plan.zones.map((z) => {
+  rooms.replaceChildren(...plan.zones.map((z) => {
     const tight = plan.wall < FITS[0][1];   // a lowered wall: the name goes up to the lights and bubbles keep to one line
     const sign = put(el('h2', tight || z.w * s < 260 ? 'sign tight' : 'sign', z.project), z, z.w / 2, tight ? 2 : low ? 6 : 13);
     sign.style.maxWidth = `${z.w * s - 24}px`;
+    signs.set(z, sign);
     const list = el('ul');
     z.agents.forEach((a, i) => {
       const seat = z.seats[i], edge = seat.x - z.deskW / 2, item = el('li', '', a.team ? put(plateFor(a), z, seat.strip + 1, seat.y + 5, z.third - 2) : put(plateFor(a), z, edge + 2, seat.y + 5, z.deskW - 4, plan.front));
@@ -430,6 +433,7 @@ function labels() {
         const ask = put(el('p', stand.path.length ? 'bubble ask walking' : 'bubble ask', '?', el('span', 'hidden', ` ${thread.name} needs you`)), zone, where.x, where.y - art.height(look(a)) - (low ? 8 : 10));
         ask.dataset.for = a.id;
         item.append(ask);
+        if (zone !== plan.lobby) roomAsks.push([ask, zone, where]);
       } else if (!a.team && (a.state === 'Working' || a.state === 'Waiting') && a.activity && !stand?.visit) {
         const bubble = put(el('p', tight ? 'bubble one' : 'bubble', el('span', 'clip', a.activity)), z, seat.x, seat.y - art.height(look(a)) - (low ? 2 : 4));
         bubble.style.maxWidth = `${z.slot * s - 12}px`;
@@ -456,16 +460,8 @@ function labels() {
     if (cut()) card.classList.add('slim');
     if (cut()) card.classList.add('stack');
   }
-  // A bubble that would reach above its room, or up to its room's sign with the sign's ring and shadow, keeps to one line, and is left out when that is not enough; its words stay for screen readers.
-  // Offsets leave out the transforms: a bubble hangs above its point, a sign is centered on it.
-  document.querySelectorAll('.rooms > section').forEach((room, i) => {
-    const sign = room.querySelector('.sign'), left = sign.offsetLeft - sign.offsetWidth / 2 - 3, right = left + sign.offsetWidth + 6, bottom = sign.offsetTop + sign.offsetHeight + 7;
-    for (const bubble of room.querySelectorAll('.bubble:not(.ask)')) {
-      const meets = () => bubble.offsetTop - bubble.offsetHeight < (bubble.offsetLeft - bubble.offsetWidth / 2 < right && bubble.offsetLeft + bubble.offsetWidth / 2 > left ? bottom : plan.zones[i].y * s);
-      if (meets()) bubble.classList.add('one');
-      if (meets()) bubble.className = 'hidden';
-    }
-  });
+  document.querySelectorAll('.rooms > section').forEach((room, i) => fitActivityBubbles(room, plan.zones[i].y * s));
+  for (const [ask, zone, where] of roomAsks) fitRoomQuestion(ask, signs.get(zone), zone, where, s);
 
   const line = queue().slice(0, plan.calls), more = queue().length - line.length, spots = callSpots(), { lobby, phone, board, from, compact } = plan;
   if (line.length) $('.queue').replaceChildren(...line.map((a, k) => {
