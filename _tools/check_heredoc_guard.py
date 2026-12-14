@@ -100,7 +100,7 @@ def main() -> None:
                 raise ValueError("expected exactly one heredoc guard in copied shell.py")
 
             command = [sys.executable, "-E", "-B", "tests/test_agents.py"]
-            env["TMPDIR"] = str(root)
+            env.update(TMPDIR=str(root), NO_COLOR="1")
             stage = "baseline"
             baseline = subprocess.run(command, cwd=root, env=env, capture_output=True, text=True)
             if baseline.returncode != 0 or baseline.stdout.splitlines()[-1:] != ["ok"]:
