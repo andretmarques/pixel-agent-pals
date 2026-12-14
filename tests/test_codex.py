@@ -279,6 +279,7 @@ def test_codex_shape_and_family():
         found = codex.sessions(now)
         assert len(found) == 3
         for c, _ in found:
+            assert c["action"] == "codex"
             assert set(c) == set(d), set(c) ^ set(d)
             for k in d:
                 assert type(c[k]) is type(d[k]) or (c[k] is None and d[k] is None), (k, c[k], d[k])
@@ -340,6 +341,69 @@ def test_codex_helpers():
             assert all(a["subagents"] == [] for a, _ in codex.sessions(now))
             assert [h["name"] for h in codex.read(now + 1)["r"][0]["subagents"]] == ["Fin", "Pip"]
             assert [h["name"] for h in rows["r"][0]["subagents"]] == ["Bee", "Fin", "Pip"]
+
+
+def test_codex_thread_link():
+    now = int(time.time())
+    u = "019abcd0-1234-7123-89ab-0123456789ab"
+    v4 = "72cdef01-2345-4678-abcd-0123456789ab"
+    index = "019abcd0-1234-7123-89ab-0123456789ac"
+    child = "019abcd0-1234-7123-89ab-0123456789ad"
+    duplicate = "019abcd0-1234-7123-89ab-0123456789ae"
+    malformed_spawn = "019abcd0-1234-7123-89ab-0123456789af"
+    broken = "019abcd0-1234-7123-89ab-0123456789b0"
+    missing = "019abcd0-1234-7123-89ab-0123456789b1"
+    nonstring = "019abcd0-1234-7123-89ab-0123456789b2"
+    absent = "019abcd0-1234-7123-89ab-0123456789b3"
+    invalid = ("", "demo-10", "00000000-0000-0000-0000-000000000000",
+               "ffffffff-ffff-ffff-ffff-ffffffffffff", "019abcd0-1234-0123-89ab-0123456789ab",
+               "019abcd0-1234-7123-c9ab-0123456789ab", u.upper(), u.replace("-", ""), "{" + u + "}",
+               u + "\n", u + "/extra", u + "?extra", u + "#extra", u * 1000)
+    with tempfile.TemporaryDirectory() as tmp, codex_home(tmp) as home:
+        write_log(home, "fixture", running(), now, {"id": u})
+        write_log(home, "fixture-v4", running(), now, {"id": v4})
+        (home / "session_index.jsonl").write_text(json.dumps({"id": index, "thread_name": "Index only"}) + "\n")
+        for i, sid in enumerate(invalid):
+            write_log(home, f"invalid-{i}", running(), now, {"id": sid})
+        write_log(home, "helper", running(), now, {"id": child, **spawned(u, "Helper")})
+        write_log(home, "duplicate-root", running(), now - 1, {"id": duplicate})
+        write_log(home, "duplicate-helper", running(), now, {"id": duplicate, **spawned(u, "Newest")})
+        write_log(home, "malformed-spawn", running(), now,
+                  {"id": malformed_spawn, "source": {"subagent": {"thread_spawn": {}}}})
+        for sid in (broken, missing, nonstring):
+            log = write_log(home, sid, running(rec("turn_context", 2, cwd=f"/x/{sid}"),
+                                               ev("task_complete", 5, last_agent_message=sid)), now, {"cwd": f"/x/{sid}"})
+            first, _, tail = log.read_text().partition("\n")
+            meta = json.loads(first)
+            if sid == broken:
+                first = "{broken\n" + first
+            elif sid == missing:
+                del meta["payload"]["id"]
+                first = json.dumps(meta)
+            else:
+                meta["payload"]["id"] = [sid]
+                first = json.dumps(meta)
+            log.write_text(first + "\n" + tail)
+            os.utime(log, (now, now))
+
+        for studio in (False, True):
+            rows = codex.read(now, studio=studio)
+            for sid in (u, v4):
+                row = rows[sid][0]
+                assert row["link"] is None and row["action"] == "codex"
+                panel = codex.detail(sid, rows)
+                assert panel["link"] == "codex://threads/" + sid, panel["link"]
+                assert panel["action"] == "codex"
+                assert row["link"] is None and row["action"] == "codex"
+            assert {h["id"] for h in rows[u][0]["subagents"]} == {child, duplicate}
+            assert all("link" not in h and "action" not in h for h in rows[u][0]["subagents"])
+            assert set(rows) == {u, v4, *invalid}
+            for sid in invalid:
+                panel = codex.detail(sid, rows)
+                assert panel["id"] == sid and panel["link"] is None and panel["action"] == "codex"
+            for sid in (index, child, duplicate, malformed_spawn, broken, missing, nonstring, absent):
+                assert codex.detail(sid, rows) is None, sid
+            assert codex.detail(v4, {v4: rows[u]}) is None
 
 
 def test_codex_panel():

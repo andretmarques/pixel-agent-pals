@@ -250,6 +250,73 @@ def test_no_codex_changes_nothing():
             assert agents.detail("without-claude") is not None
 
 
+def test_published_thread_link():
+    now = test_codex.BASE + 60
+    sid = "019abcd0-1234-7123-89ab-0123456789ab"
+    href = "codex://threads/" + sid
+    with tempfile.TemporaryDirectory() as tmp, codex_home(tmp) as home, \
+            mock.patch.object(time, "time", return_value=now) as clock, \
+            mock.patch.object(agents, "listing", return_value=[]) as listing, \
+            mock.patch("history._counted", {}), mock.patch.object(board, "source", agents), \
+            mock.patch.object(agents, "PLAN", Path(tmp) / "plan.json"), \
+            mock.patch.object(board, "shared", {"state": {}, "previous": None}):
+        root = use_root(tmp)
+        path = write_log(home, "fixture", running(), now, {"id": sid})
+        board.refresh()
+        (_, desk), = agents.people(board.shared["state"])
+        assert desk["id"] == sid and desk["state"] == "Working"
+        assert "codex://" not in json.dumps(board.shared["state"]) and desk["action"] == "codex"
+        expected = {**desk, "steps": [], "message": None, "link": href, "action": "codex"}
+        with mock.patch.object(codex, "read", wraps=codex.read) as read:
+            for _ in range(2):
+                panel = agents.detail(sid)
+                assert panel["link"] == href, panel["link"]
+                assert panel == expected
+            read.assert_not_called()
+
+        write_log(home, "fixture", running(ev("task_complete", 65, last_agent_message="Finished.")), now + 5, {"id": sid})
+        clock.return_value = now + 5 + agents.HOME_SECONDS + 1
+        board.refresh()
+        good = board.shared["state"]
+        (gone_home,) = good["home"]
+        assert gone_home["id"] == sid and gone_home["action"] == "codex" and "codex://" not in json.dumps(good)
+        panel = agents.detail(sid)
+        assert panel == {**{k: v for k, v in gone_home.items() if k != "project"},
+                         "steps": [], "message": "Finished.", "link": href, "action": "codex"}
+        (worked,) = lines_of(agents.HISTORY)
+        assert worked["id"] == sid and "link" not in worked and "action" not in worked
+        assert "codex://" not in json.dumps(worked)
+
+        transcript(root, "-x-app", sid, [text("Claude wins.")])
+        listing.return_value = [{"sessionId": sid, "cwd": "/x/app", "name": "Alpha", "status": "busy"}]
+        board.refresh()
+        claude = agents.detail(sid)
+        assert claude["message"] == "Claude wins." and claude["link"] is None and claude["action"] == "claude"
+        assert "codex://" not in json.dumps(board.shared["state"])
+        listing.return_value = []
+        board.refresh()
+        assert agents.detail(sid) == panel
+        good = board.shared["state"]
+
+        path.unlink()
+        assert agents.detail(sid) == panel
+        with mock.patch.object(agents, "recap", side_effect=RuntimeError("recap failed")):
+            board.refresh()
+        assert board.shared["state"] == {**good, "error": board.UNREADABLE}
+        assert agents.detail(sid) == panel
+        board.refresh()
+        assert agents.detail(sid) is None
+
+        stamp = clock.return_value
+        write_log(home, "fixture", running(), stamp, {"id": sid})
+        clock.return_value = stamp + agents.KEEP_SECONDS
+        board.refresh()
+        assert agents.detail(sid)["link"] == href and "codex://" not in json.dumps(board.shared["state"])
+        clock.return_value += 1
+        board.refresh()
+        assert agents.detail(sid) is None
+
+
 def test_codex_snapshot_reads_only_its_files():
     with tempfile.TemporaryDirectory() as tmp, codex_home(tmp) as home, mock.patch.object(test_codex, "BASE", int(time.time()) - 100):
         root = use_root(tmp)

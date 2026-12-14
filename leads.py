@@ -135,7 +135,7 @@ def with_leads(rooms, labels=None):
         rooms.setdefault(where, []).append({"id": lead, "name": LEAD, "family": "unknown", "model": labels.get(lead) or "In the cloud", "effort": None,
                              "state": "Waiting" if busy else "Idle", "activity": f"Waiting on {plural(len(busy), 'thread')}" if busy else "",
                              "done": False, "context": None, "trouble": False, "pulls": [],
-                             "progress": None, "since": None, "link": f"https://claude.ai/code/project/{lead}" if lead.startswith("chan_") else f"https://claude.ai/code/{lead}", "subagents": [],
+                             "progress": None, "since": None, "link": f"https://claude.ai/code/project/{lead}" if lead.startswith("chan_") else f"https://claude.ai/code/{lead}", "action": "claude", "subagents": [],
                              "lead": None, "team": [a["id"] for a in team]})
     for where, people in rooms.items():
         here = {a["id"] for a in people if a["team"]}

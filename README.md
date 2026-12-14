@@ -46,7 +46,7 @@ Both tools show desks, a Today timeline, the last message and helpers when their
 | Front desk | Questions and permission prompts reported as waiting | Supported command approval requests |
 | Panel details | Recent steps, context usage and pull request links when available | Latest usable assistant update or completed reply, plus context usage when reported |
 | Work and plan usage | Work timeline, tokens and optional plan limits | Work timeline |
-| Project coordinator and links | Local project threads. **Open in Claude** when Remote Control supplies a link | — |
+| Project coordinator and links | Local project threads. **Open in Claude** when Remote Control supplies a link | **Open in Codex** for eligible local threads |
 
 Codex’s question form stays in the Codex session. See [optional setup](#optional-setup) for custom folders, Claude Code plan figures and Remote Control links.
 
@@ -75,9 +75,11 @@ Tap a desk to read its last message when one is available. Look under **Helpers*
 
 *Claude Code shows Sonnet’s reply and its Haiku helper, Pip.*
 
-![The recipe import panel shows Astra at 25% context, its Luna helper Pip and the reply The importer read all 12 recipe cards.](docs/details.png)
+![The Review recipe import panel shows Astra at 25% context, Open in Codex, its Luna helper Pip and the reply The importer read all 12 recipe cards.](docs/details.png)
 
-*Astra has used 25% of its context window while checking recipes with Pip, its Luna helper.*
+*Use Open in Codex to continue the recipe import thread. Astra has used 25% of its context window, and Pip helped with the task.*
+
+**Open in Codex** asks the browser to open the existing thread in ChatGPT desktop on the device showing the studio. The browser may ask for permission. If the browser blocks the link or the device has no app registered to open it, nothing may happen. Another device or a different local profile may lack the thread. If the link cannot open it, open Codex on the original computer and find the thread by the title shown in the panel. Pals requires no web sign-in for this link and creates no share link or cloud fallback. [ChatGPT desktop deep links](https://learn.chatgpt.com/docs/app/commands#deep-links)
 
 Native Codex helpers follow their recorded parent, including through another helper, while their logs are at most 120 seconds old. An active helper keeps an idle parent at its desk. A launcher can [report a helper from the other tool](#show-a-helper-from-the-other-tool).
 

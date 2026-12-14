@@ -10,7 +10,12 @@ import qr
 WEB = Path(__file__).parent / "web"
 ICON_ROUTE = "/icon.png"
 KEY_FILE = agents.DATA / "key"
-STATIC = {"studio.css": "text/css; charset=utf-8", "studio.js": "text/javascript; charset=utf-8", "art.js": "text/javascript; charset=utf-8"}
+STATIC = {
+    "studio.css": "text/css; charset=utf-8",
+    "studio.js": "text/javascript; charset=utf-8",
+    "art.js": "text/javascript; charset=utf-8",
+    "panel-action.js": "text/javascript; charset=utf-8",
+}
 POLL_SECONDS = 10
 NOT_FOUND = "Can't find Claude Code on this computer."
 BLOCKED = "Your computer is blocking access to Claude Code's files. The README says how to allow it."

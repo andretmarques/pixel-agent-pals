@@ -58,11 +58,12 @@ def _agent(index, now):
             helpers = [("Tess", "codex-luna", "low")]
         elif index == 10:
             helpers = [("Bea", "sonnet", "high")]
-    context = None if CAST[index] in ROBOTS else CONTEXT[index] if index < len(CONTEXT) else 0.25
+    robot = CAST[index] in ROBOTS
+    context = None if robot else CONTEXT[index] if index < len(CONTEXT) else 0.25
     return {"id": f"demo-{index}", "name": name, "family": family, "model": MODELS[family], "effort": effort, "state": "Idle" if home else state, "activity": activity,
             "done": mark == "done", "context": context, "trouble": mark == "trouble", "pulls": PULLS.get(index, []),
             "progress": [min(total, done + (working and into >= 30)), total], "since": now - minutes * 60 - (into - began if home else 0) if working or home else now - into + began - 60,
-            "link": None if CAST[index] in ROBOTS else "https://claude.ai/code",
+            "link": None if robot else "https://claude.ai/code", "action": "codex" if robot else "claude",
             "subagents": [{"id": f"h{i}", "name": n, "family": f, "model": MODELS[f], "effort": e, "state": "Working"} for i, (n, f, e) in enumerate(helpers)],
             "lead": lead[0] if lead else None, "team": None}
 

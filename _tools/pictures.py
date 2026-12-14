@@ -17,7 +17,7 @@ import stamp
 work = Path(tempfile.mkdtemp())
 import agents
 agents.DATA = work
-import demo, server
+import codex, demo, server
 from playwright.sync_api import sync_playwright
 
 server.KEY_FILE, server.source = work / "key", demo
@@ -109,6 +109,7 @@ def hero(browser):
     subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-i", frames / "0084.png", "-vf", "crop=iw:iw/2:0:0,scale=1280:-1", OUT / "social.png"], check=True)
 
 
+RECIPE_THREAD = "019abcd0-1234-7123-89ab-0123456789ab"
 RECIPE_TITLE = "Review recipe import"
 RECIPE_REPLY = "The importer read all 12 recipe cards."
 APPROVAL = "Run the recipe conversion tests?"
@@ -147,7 +148,7 @@ class RecipeGallery:
             parent, family = (claude, "haiku") if self.scene == "claude" else (codex, "codex-luna")
             panel = parent.copy()
             if parent is codex:
-                panel.update(family="codex-astra", model=demo.MODELS["codex-astra"])
+                panel.update(id=RECIPE_THREAD, family="codex-astra", model=demo.MODELS["codex-astra"])
             helper, = parent["subagents"]
             panel.update(name=RECIPE_TITLE, activity="Check the recipe cards",
                          subagents=[{**helper, "name": "Pip", "family": family,
@@ -167,6 +168,8 @@ class RecipeGallery:
             if row["id"] == agent_id:
                 steps = ["Check the recipe cards"] if self.scene == "claude" else []
                 message = RECIPE_REPLY if self.scene in ("claude", "codex") else None
+                if self.scene == "codex":
+                    return codex.detail(agent_id, {agent_id: (row, None, [], steps, message)})
                 return {**row, "steps": steps, "message": message}
         return None
 
@@ -194,6 +197,11 @@ def recipe_panel(browser, scene, agent_id, model, helper_model, name):
     assert panel.locator(".facts").get_by_text(model, exact=True).is_visible()
     if scene == "codex":
         assert panel.get_by_text("Context 25% full", exact=True).is_visible()
+        link = panel.get_by_role("link", name="Open in Codex", exact=True)
+        link.wait_for(timeout=3000)
+        assert link.get_attribute("href") == "codex://threads/" + agent_id
+        assert panel.get_by_text("Opens in ChatGPT desktop on this device. If nothing opens, "
+                                 "find this thread in Codex on the original computer.", exact=True).is_visible()
     panel.get_by_role("heading", name="Last message", exact=True).wait_for()
     assert panel.locator(".said").inner_text() == RECIPE_REPLY
     panel.evaluate("""async node => {
@@ -302,7 +310,7 @@ def recipe_gallery(browser, animate):
     clock, source = demo.clock, server.source
     try:
         recipe_panel(browser, "claude", "demo-5", demo.MODELS["sonnet"], demo.MODELS["haiku"], "claude-details.png")
-        recipe_panel(browser, "codex", "demo-10", "Astra", "Luna", "details.png")
+        recipe_panel(browser, "codex", RECIPE_THREAD, "Astra", "Luna", "details.png")
         reciprocal_room(browser)
         approval_clip(browser, animate)
     finally:

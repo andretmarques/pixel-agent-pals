@@ -1,4 +1,5 @@
 import * as art from './art.js';
+import { panelAction } from './panel-action.js';
 
 const REFRESH = 10000, FPS = 12, WALK = 46, WAVE = 1.6, DARK = 0.8, VISIT = 6, STROLL = 4;   // seconds: the goodbye wave, the lights going out, a coordinator's stop at a desk, and its pause between steps in its spot
 const LOBBY = 52, HIGH_WALL = 100, BOARD_INSET = 4;      // art pixels
@@ -743,41 +744,47 @@ async function showPanel(id) {
   const retained = known ?? everyone().find((a) => a.id === id);
   const lead = retained?.team ? retained : null;
   openId = id;
-  if (lead || (again && shown?.team)) {   // keep the coordinator's link while its tag is still on screen
+  if (lead || (again && !known && shown?.team)) {   // keep the coordinator's link while its tag is still on screen
     panelFloor = request;
     fillLead(shown = lead ?? shown, lead ? '' : 'Its local desks are empty.');
     if (!panel.open) panel.showModal();
     return;
   }
-  if (!again || !known) panelFloor = request;
+  const repaint = !again || (known && (known.action !== shown?.action || shown?.team));
+  if (repaint || !known) panelFloor = request;
   if (!again) shown = retained;
   if (!known) {
     const parent = everyone().find((a) => accepted(a) && a.subagents.some((h) => h.id === id && art.isRobot(a.family) !== art.isRobot(h.family)));
-    fillPanel({ name: shown.name, family: shown.family }, parent ? `This agent is helping ${parent.name}.` : 'This agent has closed.');
-  } else if (!again) fillPanel(known);
+    fillPanel(shown = { name: shown.name, family: shown.family }, parent ? `This agent is helping ${parent.name}.` : 'This agent has closed.');
+  } else if (repaint) fillPanel(shown = known);
   if (!panel.open) panel.showModal();
   if (!known) return;
   try {
     const reply = await get(`agent/${encodeURIComponent(id)}.json`);
     if (!current()) return;
-    if (reply.status === 404) {
+    if (reply.status === 404 || (!reply.ok && known.action === 'codex')) {
       panelFloor = request;
       const desk = row();
-      if (desk) fillPanel(desk);
-      else fillPanel({ name: shown.name, family: shown.family }, 'This agent has closed.');
+      if (desk) fillPanel(shown = desk);
+      else fillPanel(shown = { name: shown.name, family: shown.family }, 'This agent has closed.');
     } else if (reply.ok) {
       const full = await reply.json();
       if (!current()) return;
-      panelFloor = request;
       // A newer room refresh may have moved helpers while the body was loading.
       const latest = row();
-      if (latest) full.subagents = latest.subagents;
+      if (!latest || latest.action !== known.action) return;
+      panelFloor = request;
+      if (full?.id !== id || full.action !== latest.action) {
+        fillPanel(shown = latest);
+        return;
+      }
+      full.subagents = latest.subagents;
       fillPanel(shown = full);
     }
   } catch {
-    if (current() && !again) {
+    if (current() && (repaint || known.action === 'codex')) {
       panelFloor = request;
-      fillPanel(row() ?? known, "Can't reach your computer, so the details are missing.");
+      fillPanel(shown = row() ?? known, repaint ? "Can't reach your computer, so the details are missing." : '');
     }
   }
 }
@@ -802,11 +809,7 @@ function fillPanel(a, note) {
     if (a.state === 'Needs you') parts.push(el('p', 'asking', a.activity));
     if (a.done) parts.push(el('p', 'note', said ? 'It finished its turn. Its last message is below.' : 'It finished its turn.'));
     if (a.trouble) parts.push(el('p', 'asking', 'The last test or build it ran failed.'));
-    if (a.link) {
-      const open = el('a', 'open', 'Open in Claude');
-      open.href = a.link; open.target = '_blank'; open.rel = 'noopener';
-      parts.push(open);
-    } else if (!note && !art.isRobot(a.family)) parts.push(el('p', 'note', 'Remote Control is off for this session, so it can only be opened on your computer.'));
+    parts.push(...panelAction(el, a, note));
     const lead = a.lead && everyone().find((x) => x.id === a.lead);
     if (lead) parts.push(el('section', '', el('h3', '', 'Started by'), el('ul', '', pick(lead, 'Runs in the cloud'))));
     if (a.pulls?.length) parts.push(el('section', '', el('h3', '', 'Pull requests it opened'), el('ul', '', ...a.pulls.map((link) => {
@@ -840,11 +843,7 @@ function fillLead(a, note) {
   const visit = visits.get(a.id), thread = visit && everyone().find((t) => t.id === visit.id);
   if (thread && !note) parts.push(el('p', 'asking', `${visit.kind === 'ask' ? 'Standing with' : visit.kind === 'ticket' ? 'Handing a ticket to' : 'Looking in on'} ${thread.name}${visit.kind === 'ask' ? ', which needs you' : ''}`));
   parts.push(el('p', 'note', 'It runs in the cloud, so this computer only sees the threads it started here. When there\'s room, it walks over to them, and waits beside one that needs you.'));
-  if (a.link) {
-    const open = el('a', 'open', 'Open in Claude');
-    open.href = a.link; open.target = '_blank'; open.rel = 'noopener';
-    parts.push(open);
-  }
+  parts.push(...panelAction(el, a, note));
   const team = a.team.map((id) => everyone().find((x) => x.id === id && !x.leaving) ?? data.home.find((x) => x.id === id)).filter(Boolean);
   if (team.length) parts.push(el('section', '', el('h3', '', 'Its threads'), el('ul', '', ...team.map((t) => pick(t, `${data.home.includes(t) ? 'Gone home' : t.state} · ${projectOf(t.id) ?? ''}`)))));
   frame(...parts);

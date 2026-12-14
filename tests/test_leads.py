@@ -46,6 +46,7 @@ def test_threads_of_one_claude_project_share_one_desk():
         s = agents.snapshot()
         desks = [a for r in s["rooms"] for a in r["agents"] if a["team"] is not None]
         assert [(d["id"], d["team"], d["model"]) for d in desks] == [("chan_01Pals", ["a", "b"], "Pixel Pals"), ("session_01Bare", ["c"], "In the cloud")], desks
+        assert desks[0]["action"] == desks[1]["action"] == "claude"
         assert desks[0]["link"] == "https://claude.ai/code/project/chan_01Pals" and desks[1]["link"] == "https://claude.ai/code/session_01Bare"
         log = agents.transcript("c")
         with log.open("a") as f:

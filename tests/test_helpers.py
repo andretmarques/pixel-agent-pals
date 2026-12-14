@@ -479,7 +479,9 @@ def test_mixed_privacy():
     from test_codex import ctx, ev, running as records, write_log
     from test_pals import running
 
-    with mixed() as f, mock.patch.object(server, "shared", {"state": {}, "previous": None}), \
+    with mock.patch.multiple(__name__, XP="codex:019abcd0-1234-4123-89ab-0123456789ab",
+                             XC="codex:019abcd0-1234-4123-89ab-0123456789ac"), mixed() as f, \
+            mock.patch.object(server, "shared", {"state": {}, "previous": None}), \
             mock.patch.object(agents, "_counted", {}), running(server.make_server("127.0.0.1", 0)) as port:
         transcript(f.root, "recipes", sid(CC), [text("CHILD-MESSAGE"), call("Bash", "private", command="echo TOOL-MARKER")])
         write_log(f.home, sid(XC), records(ctx(t=3), ev("agent_message", 4, message="CHILD-MESSAGE")),
@@ -501,10 +503,14 @@ def test_mixed_privacy():
         server.refresh()
         status, public = fetch("GET", f"/{key}/state.json")
         assert status == 200 and set(desks(json.loads(public))) == {sid(CP), sid(XP), "control"}
+        assert b"codex://" not in public
         for parent, child in ((CP, XC), (XP, CC)):
             status, panel = fetch("GET", f"/{key}/agent/{sid(parent)}.json")
             assert status == 200
-            assert set(next(h for h in json.loads(panel)["subagents"] if h["id"] == sid(child))) == HELPER_KEYS
+            detail = json.loads(panel)
+            assert detail["link"] == ("codex://threads/" + sid(XP) if parent == XP else None)
+            assert detail["action"] == ("codex" if parent == XP else "claude")
+            assert set(next(h for h in detail["subagents"] if h["id"] == sid(child))) == HELPER_KEYS
             assert fetch("GET", f"/{key}/agent/{sid(child)}.json")[0] == 404
             assert fetch("GET", f"/wrong-key/agent/{sid(parent)}.json")[0] == 404
             public += panel
@@ -515,6 +521,8 @@ def test_mixed_privacy():
         # A desk stretch already in progress ends at transfer and remains in history.
         f.path.unlink()
         server.refresh()
+        status, child_panel = fetch("GET", f"/{key}/agent/{sid(XC)}.json")
+        assert status == 200 and json.loads(child_panel)["link"] == "codex://threads/" + sid(XC)
         f.path.write_bytes(report)
         server.refresh()
         rows = agents.HISTORY.read_bytes()
@@ -523,6 +531,7 @@ def test_mixed_privacy():
         assert agents.HISTORY.read_bytes() == rows
         for marker in (b"CHILD-MESSAGE", b"TOOL-MARKER", b"PATH-MARKER", b"CREDENTIAL-MARKER", CP.encode(), XC.encode(), XP.encode(), CC.encode()):
             assert marker not in public
+        assert b"codex://" not in rows
         assert b"CREDENTIAL-MARKER" not in rows and b"TOOL-MARKER" not in rows and b"CHILD-MESSAGE" not in rows
 
 

@@ -10,6 +10,7 @@ from itertools import islice
 from pathlib import Path
 
 import agents  # looked up at call time: agents.py will import this module
+import helpers
 from clean import INVISIBLE, PREFIX, _asked, _condense, _headline, _shorten, _title
 from common import codex_folder, parse
 from turns import describe_tool
@@ -444,7 +445,7 @@ def _root_agent(facts, size, mtime, now, names):
              "effort": ctx.get("effort"), "state": state,
              "activity": "" if state == "Idle" else ask[1] if state == "Needs you" else facts.doing or "Thinking",
              "done": state == "Idle" and ended and life[0] == "task_complete", "context": None, "trouble": False, "pulls": [],
-             "progress": None, "since": float(next(s for s in stamps if s is not None)), "link": None, "subagents": [], "lead": None, "team": None}
+             "progress": None, "since": float(next(s for s in stamps if s is not None)), "link": None, "action": "codex", "subagents": [], "lead": None, "team": None}
 
 
 def _collect(now, mode):
@@ -531,9 +532,16 @@ def read(now=None, *, studio=False):
     return _collect(now, "studio" if studio else "full")
 
 
+def _thread_link(sid):
+    if isinstance(sid, str) and re.fullmatch(helpers.UUID, sid) and sid[14] in "12345678" and sid[19] in "89ab":
+        return "codex://threads/" + sid
+    return None
+
+
 def detail(session_id, rows):
     row = rows.get(session_id)
     if row is not None:
         agent, _, _, steps, message = row
-        return {**agent, "steps": steps, "message": message}
+        if session_id == agent["id"]:
+            return {**agent, "steps": steps, "message": message, "link": _thread_link(session_id)}
     return None
