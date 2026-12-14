@@ -4,8 +4,11 @@ Codex's files under $CODEX_HOME are undocumented, so every read tolerates missin
 sessions/ and session_index.jsonl are opened, and only a few fields of them reach the result.
 """
 import html, os, re, stat, time
+from bisect import bisect_left
 from collections import namedtuple
 from contextlib import suppress
+from datetime import datetime
+from decimal import Decimal
 from itertools import islice
 from pathlib import Path
 
@@ -16,12 +19,17 @@ from common import codex_folder, parse
 from turns import describe_tool
 
 HEAD = 1_000_000  # bytes read from a log's start, as agents.first_request reads
+REPORT_LIMIT = 8  # A cutoff before the oldest retained report can omit this rollout.
 TIERS = re.compile(r"(?<![a-z])(astra|sol|terra|luna)(?![a-z])")
 BLANK_FENCE = re.compile(r"^[ \t]*((`|~)\2{2,})[^`\n]*\n[ \t\n]*\1\2*[ \t]*$", re.M)
 PANEL_MARKS = re.compile(r"\*\*|`|^#+(?: |$)", re.M)
 WANT = re.compile(rb'"(?:task_started|task_complete|turn_aborted|turn_context|item_completed|token_count|custom_tool_call|output_text)')
 CONTEXT_RECORD = re.compile(rb'"turn_context"')
 INDEX_NAME = re.compile(rb'"thread_name"')
+REPORT_TIME = re.compile(
+    r"([0-9]{4}-[0-9]{2}-[0-9]{2}[T ][0-9]{2}:[0-9]{2}:[0-9]{2})(?:\.([0-9]+))?"
+    r"(Z|[+-](?:[01][0-9]|2[0-3]):[0-5][0-9](?::[0-5][0-9])?)"
+)
 ENDS = {"task_complete", "turn_aborted"}
 DOING = {"CommandExecution": "Running a command", "FileChange": "Editing files", "McpToolCall": "Using a tool"}
 JS_GAP = r"(?:[\s\ufeff]|//[^\r\n\u2028\u2029]*(?=[\r\n\u2028\u2029]|\Z)|/\*(?:[^*]|\*(?!/))*\*/)*"
@@ -40,8 +48,14 @@ JS_VALUE = re.compile(rf"{JS_GAP}:({JS_GAP}(?:\({JS_GAP})*)({JS_STRINGS})({JS_GA
 JS_REGEX = re.compile(r"/(?![/*])(?:[^/\\[\r\n\u2028\u2029]|\\[^\r\n\u2028\u2029]|\[(?:[^\]\\\r\n\u2028\u2029]|\\[^\r\n\u2028\u2029])*\])*/\w*")
 JS_CLOSE = {"(": ")", "[": "]", "{": "}"}
 WAITING = "Waiting for your answer"
-RootFacts = namedtuple("RootFacts", "sid ctx cwd asked life doing ask steps message context pulls calls")
+RootFacts = namedtuple("RootFacts", "sid ctx cwd asked life doing ask steps message context pulls calls reports")
 HelperFacts = namedtuple("HelperFacts", "sid ctx parent nickname")
+
+
+class _StudioRows(dict):
+    def __init__(self, rows=(), *, limits):
+        super().__init__(rows)
+        self.limits = limits
 
 
 def family(model):
@@ -276,6 +290,33 @@ def _context(payload):
     return None
 
 
+def _record_time(rec):
+    raw = rec.get("timestamp")
+    match = REPORT_TIME.fullmatch(raw) if isinstance(raw, str) else None
+    if match is not None:
+        whole, fraction, zone = match.groups()
+        try:
+            stamp = datetime.fromisoformat(whole + ("+00:00" if zone == "Z" else zone))
+            # Compare fractions separately so neither datetime nor float rounds them.
+            return int(stamp.timestamp()), Decimal("0." + (fraction or "0"))
+        except (ValueError, OverflowError, OSError):
+            pass
+    return None
+
+
+def _windows(reading):
+    windows = {}
+    for slot in ("primary", "secondary"):
+        window = _dict(reading.get(slot))
+        minutes, used, resets = (window.get(k) for k in ("window_minutes", "used_percent", "resets_at"))
+        if type(minutes) is not int or minutes not in (300, 10080):
+            continue
+        if agents._number(used) and type(resets) is int and 1 <= resets <= 253402300799:
+            name = "hours" if minutes == 300 else "week"
+            windows.setdefault(name, (round(max(0, min(100, used))), resets))
+    return tuple((name, used, resets) for name, (used, resets) in windows.items())
+
+
 def _call_paths(kind, item):
     if kind == "CommandExecution":
         paths = agents._paths([_text(item.get("cwd")), _text(item.get("command"))])
@@ -355,9 +396,10 @@ def _visible_message(top, payload):
     return said if PANEL_MARKS.sub("", BLANK_FENCE.sub("", visible)).strip() else None
 
 
-def _parse(path, size):
-    """Facts that depend only on this version of the log."""
+def _parse(path, size, now):
+    """Facts from this version of the log, with future limit reports ignored at read time."""
     head, tail = _parts(path, size, HEAD)
+    observed = divmod(time.time() if now is None else now, 1)
     meta, asked, first = _head(head)
     sid, source = meta.get("id"), meta.get("source")
     if not isinstance(sid, str):
@@ -371,7 +413,8 @@ def _parse(path, size):
         return HelperFacts(sid, _slim(ctx) or _slim(first), parent, _title(_text(name)))
     life = ctx = doing = ask = None
     outputs, looked, current = set(), False, True
-    steps, pulls, calls, context, message = [], [], [], None, None
+    steps, pulls, calls, reports = [], [], [], []
+    context = message = None
     remaining = agents.LOOK_BACK
     for rec in _scan(tail, WANT):
         top, p = rec.get("type"), _payload(rec)
@@ -391,8 +434,21 @@ def _parse(path, size):
                     link = agents.PULL.search(output[:20_000])
                     if link and link[0] not in pulls:
                         pulls.append(link[0])
-        if top == "event_msg" and kind == "token_count" and context is None:
-            context = _context(p)
+        if top == "event_msg" and kind == "token_count":
+            if context is None:
+                context = _context(p)
+            limits = _dict(p.get("rate_limits"))
+            if limits.get("limit_id") == "codex":
+                stamp = _record_time(rec)
+                if stamp is not None and stamp <= observed:
+                    i = bisect_left(reports, (stamp,))
+                    # The reverse scan has already kept the last physical row on a tie.
+                    duplicate = i < len(reports) and reports[i][0] == stamp
+                    if not duplicate and (i > 0 or len(reports) < REPORT_LIMIT):
+                        if len(reports) == REPORT_LIMIT:
+                            reports.pop(0)
+                            i -= 1
+                        reports.insert(i, (stamp, _windows(limits)))
         if message is None:
             message = _visible_message(top, p)
         if not current:
@@ -413,19 +469,21 @@ def _parse(path, size):
                 why = _question(args)
                 if why:
                     ask = (agents._when(rec), why)
-    return RootFacts(sid, _slim(ctx or first), meta.get("cwd"), asked, life, doing, ask, steps, message, context, pulls, calls)
+    return RootFacts(sid, _slim(ctx or first), meta.get("cwd"), asked, life, doing, ask, steps, message,
+                     context, pulls, calls, tuple(reports))
 
 
 # One snapshot thread caches facts or None by path and version. I/O failures are retried.
 _cache = {}
 
 
-def _read(path, st):
-    key = (st.st_size, st.st_mtime_ns, agents.CAP)
+def _read(path, st, now):
+    # Fixed and live reads can admit different reports from the same file version.
+    key = (st.st_size, st.st_mtime_ns, agents.CAP, now is None)
     hit = _cache.get(path)
     if hit is None or hit[0] != key:
         try:
-            facts = _parse(path, st.st_size)
+            facts = _parse(path, st.st_size, now)
         except (ValueError, TypeError, AttributeError, KeyError):
             facts = None
         hit = _cache[path] = key, facts
@@ -448,12 +506,14 @@ def _root_agent(facts, size, mtime, now, names):
              "progress": None, "since": float(next(s for s in stamps if s is not None)), "link": None, "action": "codex", "subagents": [], "lead": None, "team": None}
 
 
-def _collect(now, mode):
-    now = time.time() if now is None else now
+def _collect(now, mode, snapshot_time=None):
+    clock = time.time if now is None else lambda: now
+    seated_at = clock() if snapshot_time is None else snapshot_time
+    roots = _StudioRows(limits=None) if mode == "studio" else {}
     home = codex_folder()
     if home is None:
         _cache.clear()
-        return {}
+        return roots
     folder = home / "sessions"
     try:
         paths = [] if folder.is_symlink() else list(folder.glob("*/*/*/rollout-*.jsonl"))
@@ -466,15 +526,15 @@ def _collect(now, mode):
             st = p.stat()
         except OSError:
             continue  # removed after the listing
-        if stat.S_ISREG(st.st_mode) and now - st.st_mtime <= agents.KEEP_SECONDS and os.path.realpath(p).startswith(inside):  # a link out of sessions/ is not followed
+        if stat.S_ISREG(st.st_mode) and seated_at - st.st_mtime <= agents.KEEP_SECONDS and os.path.realpath(p).startswith(inside):  # a link out of sessions/ is not followed
             logs.append((p, st))
     for gone in set(_cache) - {p for p, _ in logs}:
         _cache.pop(gone, None)
     names = _names(home) if logs else {}
-    roots, children, seen = {}, {}, set()
+    children, seen, report_groups = {}, set(), []
     for p, st in sorted(logs, key=lambda x: (-x[1].st_mtime_ns, str(x[0]))):
         try:
-            facts = _read(p, st)
+            facts = _read(p, st, now)
         except OSError:
             continue  # one unreadable log never empties the list
         if facts is None:
@@ -484,7 +544,7 @@ def _collect(now, mode):
             continue
         seen.add(sid)
         if isinstance(facts, RootFacts):
-            agent = _root_agent(facts, st.st_size, st.st_mtime, now, names)
+            agent = _root_agent(facts, st.st_size, st.st_mtime, seated_at, names)
             cwd = facts.ctx.get("cwd", facts.cwd)
             cwd = cwd if isinstance(cwd, str) else None
             if mode == "full":
@@ -493,6 +553,8 @@ def _collect(now, mode):
             elif mode == "studio":
                 agent.update(model=model_name(facts.ctx.get("model")), context=facts.context)
                 roots[sid] = (agent, cwd, [], [], facts.message)
+                if facts.reports:
+                    report_groups.append(facts.reports)
             else:
                 roots[sid] = (agent, cwd)
         elif mode != "sessions":
@@ -501,7 +563,15 @@ def _collect(now, mode):
                       "effort": facts.ctx.get("effort"), "state": "Working"}
             children[sid] = (facts.parent, st.st_mtime, helper)
     if children:
-        _attach(roots, children, now)
+        _attach(roots, children, seated_at)
+    if report_groups:
+        usage_now = clock()
+        cutoff = divmod(usage_now, 1)
+        report = max((r for group in report_groups for r in group if r[0] <= cutoff),
+                     key=lambda r: r[0], default=None)
+        if report is not None:
+            roots.limits = {name: {"used": used, "resets": resets} for name, used, resets in report[1]
+                            if resets > usage_now} or None
     return roots
 
 
@@ -527,9 +597,9 @@ def sessions(now=None):
     return list(_collect(now, "sessions").values())
 
 
-def read(now=None, *, studio=False):
-    """Rows for a snapshot, newest root first."""
-    return _collect(now, "studio" if studio else "full")
+def read(now=None, *, studio=False, snapshot_time=None):
+    """Rows for a snapshot, newest root first. Explicit now pins reader clocks."""
+    return _collect(now, "studio" if studio else "full", snapshot_time)
 
 
 def _thread_link(sid):

@@ -25,7 +25,8 @@ COVERED = {
     "since": ("time on the task",), "link": ("open in claude",), "subagents": ("helpers",), "steps": ("recent steps",), "message": ("last message",),
     "lead": ("coordinator",), "team": ("its threads",),
     "done": ("finished its turn",), "context": ("context window",), "trouble": ("test or build",), "pulls": ("pull request",),
-    "spans": ("timeline",), "tokens": ("tokens",), "total": ("how many tokens",), "plan": ("your claude plan",), "hours": ("5-hour",),
+    "spans": ("timeline",), "tokens": ("tokens",), "total": ("token counts",), "plan": ("your claude plan",), "hours": ("5-hour",),
+    "usage": ("recent rate-limit reports", "recent local logs"), "provider": ("each provider",), "limits": ("five-hour and weekly percentages", "plan limits"),
     "week": ("weekly",), "used": ("how much of your claude plan",), "resets": ("when each limit resets",),
     "home": ("gone home", "went home"), "today": ("worked today",), "seconds": ("how long your agents worked",), "projects": ("on which projects",),
 }
