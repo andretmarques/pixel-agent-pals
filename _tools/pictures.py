@@ -313,7 +313,6 @@ def main():
                 studio(browser, 1180, 820, 6, hour).screenshot(path=work / f"shot-{name}.png")
             page = studio(browser, 1180, 820, 25)
             save(page, "question")
-            recipe_gallery(browser, animate=not only)
             few = demo.CAST
             demo.CAST = few + CROWD
             save(studio(browser, 1180, 820, 25), "crowd")
@@ -350,6 +349,8 @@ def main():
             save(page, "scan")
         if not only or "hero" in only:
             hero(browser)
+        if not only or "stills" in only:
+            recipe_gallery(browser, animate=not only)
         browser.close()
     DOCS.mkdir(exist_ok=True)
     for made in sorted(OUT.iterdir()):
