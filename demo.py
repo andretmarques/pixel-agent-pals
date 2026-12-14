@@ -93,7 +93,11 @@ def snapshot():
             "week": {"used": 58, "resets": now - now % 86400 + 3 * 86400}}
     return {"now": now, "today": today(now), "tokens": {"total": sum(TOKENS.values()), "projects": tokens},
             "plan": plan, "usage": [{"provider": "claude", "limits": plan},
-                                    {"provider": "codex", "limits": {"week": {"used": 0, "resets": now + 86400}}}],
+                                    {"provider": "codex", "limits": {"week": {"used": 0, "resets": now + 86400}},
+                                     "tokens": {"total": 30000, "projects": [
+                                         {"project": "bike-route-finder", "tokens": 18000},
+                                         {"project": "recipe-box", "tokens": 12000},
+                                     ]}}],
             "home": sorted(home, key=lambda a: a["name"]),
             "rooms": [{"project": name, "agents": rows} for name, rows in with_leads(rooms).items()]}
 

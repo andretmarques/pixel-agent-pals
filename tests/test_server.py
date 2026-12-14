@@ -67,7 +67,7 @@ def test_server_routes_and_key():
             assert get(f"/{key}/studio.css")[0] == 200 and get(f"/{key}/art.js")[0] == 200
             web = Path(board.__file__).parent / "web"
             with mock.patch.object(board, "WEB", web):
-                for name in ("panel-action.js", "bubbles.js"):
+                for name in ("panel-action.js", "bubbles.js", "today.js"):
                     assert get(f"/{name}")[0] == 404
                     assert get(f"/wrong-key/{name}")[0] == 404
                     status, cache, media, body = get(f"/{key}/{name}", "Content-Type")
