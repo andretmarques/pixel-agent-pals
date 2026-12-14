@@ -722,7 +722,8 @@ async function showPanel(id) {
     if (!panel.open) panel.showModal();
     return;
   }
-  const row = () => everyone().find((a) => a.id === id) ?? data.home.find((a) => a.id === id);
+  const accepted = (a) => !a.leaving && !missed.has(a.id);
+  const row = () => everyone().find((a) => a.id === id && accepted(a)) ?? data.home.find((a) => a.id === id);
   const again = panel.open && openId === id, known = row();
   openId = id;
   if (known?.team || (again && shown?.team)) {   // a coordinator runs in the cloud: the computer has no more to say about it
@@ -731,22 +732,20 @@ async function showPanel(id) {
     if (!panel.open) panel.showModal();
     return;
   }
-  if (again && !known) {
-    const parent = everyone().find((a) => a.subagents.some((h) => h.id === id && art.isRobot(a.family) !== art.isRobot(h.family)));
-    if (parent) {
-      panelFloor = request;
-      fillPanel({ name: shown.name, family: shown.family }, `This agent is helping ${parent.name}.`);
-      return;
-    }
-  }
-  if (!again) { panelFloor = request; shown = known; fillPanel(known); }
+  if (!again || !known) panelFloor = request;
+  if (!again) shown = known ?? everyone().find((a) => a.id === id);
+  if (!known) {
+    const parent = everyone().find((a) => accepted(a) && a.subagents.some((h) => h.id === id && art.isRobot(a.family) !== art.isRobot(h.family)));
+    fillPanel({ name: shown.name, family: shown.family }, parent ? `This agent is helping ${parent.name}.` : 'This agent has closed.');
+  } else if (!again) fillPanel(known);
   if (!panel.open) panel.showModal();
+  if (!known) return;
   try {
     const reply = await get(`agent/${encodeURIComponent(id)}.json`);
     if (!current()) return;
     if (reply.status === 404) {
       panelFloor = request;
-      const desk = everyone().find((a) => a.id === id && !a.leaving && !missed.has(id)) ?? data.home.find((a) => a.id === id);
+      const desk = row();
       if (desk) fillPanel(desk);
       else fillPanel({ name: shown.name, family: shown.family }, 'This agent has closed.');
     } else if (reply.ok) {
