@@ -6,7 +6,7 @@ from unittest import mock
 import agents, codex, demo, test_codex, test_readme
 import server as board
 from test_agents import LISTING, NOON, lines_of, text, transcript, use_root, within
-from test_codex import ESC, PLAIN, call, codex_home, ctx, ev, item, output, rec, ri, running, write_log
+from test_codex import ESC, PLAIN, call, codex_home, ctx, ev, item, rec, ri, running, write_log
 
 
 def test_codex_sessions_sit_beside_claude():
@@ -257,24 +257,19 @@ def test_codex_work_reaches_the_day_recap():
 
 
 def test_codex_refresh_faster_than_claude():
-    with tempfile.TemporaryDirectory() as tmp, codex_home(tmp) as home, within(60), mock.patch.object(test_codex, "BASE", int(time.time()) - 100):
+    now = time.time()
+    with tempfile.TemporaryDirectory() as tmp, codex_home(tmp) as home, within(60), mock.patch.object(test_codex, "BASE", int(now) - 100):
         root = use_root(tmp)
+        test_codex.write_codex_workload(home, now)
         rows = []
         for n in range(200):
-            body, claude = [], []
+            claude = []
             for turn in range(2):
-                t = turn * 10
-                body += [ev("task_started", t), ctx()]
                 claude.append({"type": "user", "message": {"role": "user", "content": "go"}})
                 for k in range(5):
-                    body += [ri("reasoning", t + k, encrypted_content="r" * 1500), call(t + k, f"c{k}", PLAIN),
-                             output(t + k, f"c{k}"), item("CommandExecution", t + k, aggregated_output="o" * 2000)]
                     claude += [{"type": "assistant", "message": {"model": "claude-opus-5-5", "content": [{"type": "thinking", "thinking": "t" * 1500}]}},
                                {"type": "assistant", "message": {"model": "claude-opus-5-5", "content": [{"type": "tool_use", "id": f"t{turn}{k}", "name": "Bash", "input": {"command": "ls"}}]}},
                                {"type": "user", "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": f"t{turn}{k}", "content": "r" * 4000}]}}]
-                if n % 2 or turn == 0:
-                    body.append(ev("task_complete", t + 9))
-            write_log(home, f"s{n}", body, meta={"base_instructions": "b" * 20_000})
             transcript(root, "-x-app", f"c{n}", claude)
             rows.append({"sessionId": f"c{n}", "cwd": "/x/app", "status": "busy"})
 
