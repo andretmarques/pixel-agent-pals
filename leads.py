@@ -1,4 +1,4 @@
-"""Claude project coordinators: a name tag and their threads in the studio's strip."""
+"""Claude project coordinators stand in the strip with a name tag; their threads keep their rooms and use desks."""
 import html, re
 
 from common import _items, modified, parse, plural
@@ -87,9 +87,10 @@ def replaced(logs):
 
 
 def with_leads(rooms):
-    """Adds the coordinator's name tag in the room with the most of its threads, then seats its threads beside it in the strip at
-    the right end of the first row. Ties between rooms go to the first by name. `rooms` maps a project to its agents, each with a
-    `lead`. Changes `rooms` in place."""
+    """Adds each coordinator to the room with the most of its threads, breaking ties by room name, and groups it with the threads
+    already there. Threads in other rooms stay there. The coordinator stands in the strip at the right end of the first row with
+    its project name tag; threads keep their desks. `rooms` maps a project to its agents, each with a `lead`. Changes `rooms` in
+    place."""
     teams = {}
     for where, people in sorted(rooms.items(), key=lambda r: r[0].lower()):
         for a in people:
