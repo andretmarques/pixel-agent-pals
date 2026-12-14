@@ -1,7 +1,7 @@
 """Claude project coordinators stand in the strip with a name tag. Their threads keep their rooms and use desks."""
-import html, re
+import html, os, re, stat
 
-from common import _items, modified, parse, plural
+from common import _items, parse, plural
 from clean import INVISIBLE, _shorten
 
 
@@ -10,18 +10,18 @@ RELAY = re.compile(r'<relay\b(?=[^>]*\bfrom="coordinator")[^>]*\bsession="(sessi
 # A thread's system prompt names its Claude project: Project: "Name" (id: `chan_...`). The id is shared by every thread of the project,
 # while the session that sent the note can be the coordinator, a coordinator that replaced it, or a cloud thread working on this computer.
 PROJECT = re.compile(r'Project: "(.{1,400}?)" \(id: `(chan_[A-Za-z0-9]{1,64})`\)')
-_leads = {}  # path -> (size when read, coordinator id, final)
+_leads = {}  # path -> (size when read, coordinator id, final, project observation)
 lead_names = {}  # Claude project id -> its name
 
 
 def _project_of(rec):
-    """(name, id) of the Claude project an attachment record's system prompt names, or None."""
+    """Return (cleaned name, project ID, source name) from an attachment's system prompt, or None."""
     prompt = rec.get("attachment", {}).get("systemPrompt") if isinstance(rec.get("attachment"), dict) else None
     for part in prompt if isinstance(prompt, list) else [prompt]:
         text = part.get("text") if isinstance(part, dict) else part
         found = PROJECT.search(text) if isinstance(text, str) else None
         if found:
-            return " ".join(_shorten(INVISIBLE.sub("", html.unescape(found[1]))).split()), found[2]
+            return " ".join(_shorten(INVISIBLE.sub("", html.unescape(found[1]))).split()), found[2], found[1]
     return None
 
 
@@ -30,15 +30,20 @@ def coordinator(path):
     With a recognized relay, return the valid project ID from the system prompt even if the cleaned project name is empty.
     If the prompt has no valid project ID, return the sending session ID. Threads in the same project share a coordinator ID
     even when different sessions sent their relays."""
+    return _observation(path)[0]
+
+
+def _observation(path):
     try:
-        size = path.stat().st_size
+        info = path.stat()
+        size = info.st_size
         kept = _leads.get(path)
         if kept and (kept[2] or kept[0] == size):
-            return kept[1]
+            return kept[1], kept[3], info
         with open(path, "rb") as f:
             lines = f.read(1_000_000).split(b"\n")
     except (OSError, AttributeError):
-        return None
+        return None, None, None
     sender, project, decided, seen = None, None, False, 0
     for line in lines:
         if b'"type":"attachment"' in line and b"chan_" in line:
@@ -68,23 +73,46 @@ def coordinator(path):
         lead_names[project[1]] = project[0]
     # A thread's project can be named after its note, so a log still growing is read again until it is, or until it is too long.
     final = (decided and (not sender or project is not None)) or size >= 1_000_000
-    _leads[path] = (size, found, final)
-    return found
+    project = project if sender else None
+    _leads[path] = (size, found, final, project)
+    return found, project, info
 
 
 def replaced(logs):
-    """Replacement requires two distinct project IDs that share the same nonempty name after cleaning. The latest listed log
-    modification for the older ID must strictly precede the earliest for the newer ID. A quiet log can hide a busy thread, so this
-    shortcut can miss overlapping work. Revisit this rule if people need to run same-name projects together. On the first snapshot
-    without the thread, history can close a known Working stretch. Earlier entries stay, and continued absence adds nothing.
-    If no snapshot saw it Working, there is no stretch to close."""
-    spans = {}
+    """Replacement requires two distinct project IDs with the same source name. Each ID's known listed logs must be readable
+    regular files and supply exactly one source spelling for its selected nonempty display label. The older ID's last
+    modification must strictly precede the newer ID's first. A quiet log can hide a busy thread, so this shortcut can miss overlapping work.
+    Revisit this rule if people need to run same-name projects together. On the first snapshot without the thread, history can
+    close a known Working stretch. Earlier entries stay, and continued absence adds nothing. If no snapshot saw it Working,
+    there is no stretch to close."""
+    spans, spellings = {}, {}
+    incomplete = set()
     for log in logs:
-        lead = coordinator(log)  # fills lead_names
-        if lead and lead_names.get(lead):  # not a cloud session, and not a name that cleans to nothing
-            first, last = spans.get(lead, (float("inf"), 0))
-            spans[lead] = (min(first, modified(log)), max(last, modified(log)))
-    return {old for old, (_, last) in spans.items() for new, (first, _) in spans.items() if lead_names[old] == lead_names[new] and last < first}
+        lead, project, info = _observation(log)
+        # A cached ID can flag an incomplete span, but its spelling cannot prove replacement.
+        if info is None:
+            kept = _leads.get(log)
+            if kept:
+                incomplete.add(kept[1])
+            continue
+        if project is None:
+            continue
+        if not stat.S_ISREG(info.st_mode) or not os.access(log, os.R_OK):
+            incomplete.add(lead)
+            continue
+        mtime = info.st_mtime
+        label, _, source = project
+        first, last = spans.get(lead, (mtime, mtime))
+        spans[lead] = min(first, mtime), max(last, mtime)
+        if label:
+            spellings.setdefault((lead, label), set()).add(source)
+    eligible = {}
+    for lead in spans:
+        choices = spellings.get((lead, lead_names.get(lead)), ())
+        if lead not in incomplete and len(choices) == 1:
+            eligible[lead] = next(iter(choices))
+    return {old for old, source in eligible.items() for new, other in eligible.items()
+            if source == other and spans[old][1] < spans[new][0]}
 
 
 def with_leads(rooms, labels=None):
