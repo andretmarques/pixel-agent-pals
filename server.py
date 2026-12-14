@@ -60,10 +60,16 @@ def refresh():
         if real:
             current, lookup = agents.build_snapshot()
             try:
-                agents.record(agents.HISTORY, shared["previous"], current, current["now"])
+                agents.record(agents.HISTORY, shared["previous"], current, current["now"], shared.get("previous_folders", {}))
             except OSError as e:  # a full disk costs the recap a line, not the whole page
                 print(f"history: {e}", file=sys.stderr)
-            shared["previous"] = current  # before the recap, so a failure there never records the same stretch twice
+            folders = {}
+            for room in current["rooms"]:
+                name = room["project"]
+                if name in agents._labels:
+                    folders[name] = agents._labels[name]
+            # Advance both before recap so a failed recap cannot repeat a stretch or lose its folder.
+            shared["previous"], shared["previous_folders"] = current, folders
             # After record, so the total does not dip for one refresh when an agent stops.
             current["today"] = agents.recap(agents.HISTORY, current["now"], current["rooms"])
             if current.get("tokens") is None:
@@ -73,6 +79,7 @@ def refresh():
                     print(f"tokens: {e}", file=sys.stderr)
         else:
             current = source.snapshot()
+            shared["previous"], shared["previous_folders"] = current, {}
     except Exception as e:
         message = NOT_FOUND if isinstance(e, FileNotFoundError) else BLOCKED if isinstance(e, PermissionError) else UNREADABLE
         if shared["state"].get("error") != message:  # once per outage, not every 10 seconds
@@ -80,7 +87,6 @@ def refresh():
         with _state_lock:
             shared["state"] = {**shared["state"], "error": message}
         return
-    shared["previous"] = current
     with _state_lock:
         if real:
             agents.publish(lookup)
@@ -122,6 +128,10 @@ def make_server(host, port):
             return scan_page(secret, host != "127.0.0.1", port)
         found = re.fullmatch(r"agent/([^/]+)\.json", rest)
         if found:
+            if source is agents:
+                with _state_lock:
+                    if shared["state"]["now"] is None:
+                        return not_found()
             detail = source.detail(found[1])
             return as_json(detail) if detail else not_found()
         if rest in STATIC:

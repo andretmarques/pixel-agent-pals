@@ -937,7 +937,7 @@ function withLeavers(next) {
   return next;
 }
 
-let busy = false;
+let busy = false, claudeReturning = false;
 async function refresh() {
   if (document.hidden || busy) return;
   busy = true;
@@ -947,10 +947,17 @@ async function refresh() {
     const next = await reply.json();
     if (next.now) {
       clockSkew = next.now - Date.now() / 1000;
+      const pending = next.claudePending === true;
+      if (pending) claudeReturning = true;
+      const returned = new Set(claudeReturning && !pending
+        ? next.rooms.flatMap((r) => r.agents.filter((a) => !a.team && !art.isRobot(a.family)).map((a) => a.id))
+        : []);
+      if (returned.size) claudeReturning = false;
       data = withLeavers(next);
       direct();
       const waiting = new Set(queue().map((a) => a.id)), done = new Set(everyone().filter((a) => a.done).map((a) => a.id));
-      const asked = waitingBefore ? [...waiting].filter((id) => !waitingBefore.has(id)) : [], ended = doneBefore ? [...done].filter((id) => !doneBefore.has(id)) : [];
+      const asked = waitingBefore ? [...waiting].filter((id) => !waitingBefore.has(id) && !returned.has(id)) : [];
+      const ended = doneBefore ? [...done].filter((id) => !doneBefore.has(id) && !returned.has(id)) : [];
       if (asked.length) chime(); else if (ended.length) chime(FINISHED);
       waitingBefore = waiting; doneBefore = done;
       render();

@@ -26,6 +26,7 @@ def test_clones_share_a_room_after_a_restart():
 
 def test_repository_and_project_see_through_worktrees():
     with tempfile.TemporaryDirectory() as tmp:
+        use_root(tmp)
         main, home = make_repo(tmp, "alpha"), Path(tmp) / "home"
         tree = make_repo(Path(tmp) / "elsewhere", "unrelated-name", worktree_of=main)
         sub, dot, bad, bare = (make_repo(tmp, n) for n in ("outer-sub", ".hidden", "broken", "fix"))
@@ -123,6 +124,7 @@ def test_recent_projects_reads_paths_in_any_value():
 
 def test_the_room_is_the_project_most_calls_touched():
     with tempfile.TemporaryDirectory() as tmp:
+        use_root(tmp)
         a, b, c, d = (make_repo(tmp, n) for n in ("alpha", "beta", "gamma", "delta"))
         outside = Path(tmp) / "scratch-workspaces" / "9"
         outside.mkdir(parents=True)

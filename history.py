@@ -22,10 +22,11 @@ def people(s):
     return [(r["project"], a) for r in s["rooms"] for a in r["agents"]] + [(a["project"], a) for a in s["home"]]
 
 
-def record(history, before, after, now):
+def record(history, before, after, now, folders=None):
     """Appends one line per main agent whose stretch of work ended since the previous snapshot."""
     def index(s):
         return {a["id"]: (a, where) for where, a in people(s)}
+    folders = _labels if folders is None else folders
     new, lines = index(after), []
     for sid, (a, where) in (index(before).items() if before else ()):
         start = began(a)
@@ -38,7 +39,7 @@ def record(history, before, after, now):
         end = before["now"] if slept else min(max(cur["since"], before["now"]), now) if moved and cur["since"] > start else now
         if end - start >= 1:
             lines.append({"at": end, "id": sid, "name": a["name"], "project": where, "family": a["family"], "seconds": int(end - start),
-                          **({"folder": _labels[where]} if where in _labels else {})})  # so a restart finds the names again
+                          **({"folder": folders[where]} if where in folders else {})})  # so a restart finds the names again
         _counted[sid] = now if slept else end
     for sid, (a, _) in new.items():
         if a["state"] != "Working" or not (a["since"] or sid in _counted):
