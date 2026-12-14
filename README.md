@@ -111,9 +111,9 @@ A Claude project coordinator stands in the room with the most of its threads on 
 
 ### Review the day and find an idle agent
 
-Tap **Today** to see how long your agents worked today and on which projects. On larger screens, when calls crowd the front desk, look for the small **Today** button above sound. The panel keeps one timeline for both tools and labels each provider and limit window. Claude Code reports its token counts and, with the [Claude Code status line](#claude-code-plan-figures), its five-hour and weekly plan limits. Today shows when each limit resets. Codex can report five-hour and weekly percentages from recent local logs; these are log readings, not a live account balance. Each report expires after its log has gone 24 hours without an update. A copied Codex home can make an old report look recent, so treat copied readings with care. Pals reads no Codex token counts and needs no Codex status-line setup.
+Tap **Today** to see how long your agents worked today and on which projects. On larger screens, when calls crowd the front desk, look for the small **Today** button above sound. The panel labels each provider and keeps one timeline for both. Claude Code shows its token counts and gets its plan limits from the optional [status line](#claude-code-plan-figures). Codex can show five-hour and weekly percentages from recent local logs without extra setup. Today shows when each limit resets and clears the reading at that time. A fork can copy an older reading, so check Codex for your current limits.
 
-![The Today panel shows Claude Code plan limits and token totals above project totals and the timeline for each agent](docs/today.png)
+![The Today panel shows Claude Code token and plan figures and reported Codex limits above a shared project timeline](docs/today.png)
 
 *Use the timeline to see where time went earlier in the day.*
 
@@ -246,7 +246,7 @@ Export the same `PIXEL_AGENT_PALS_HOME` in every fresh shell that reopens, updat
 
 ## Privacy
 
-Pals reads the tools' files on your computer and serves a local read-only page. Use Claude Code or Codex to reply to questions, approve commands or change files. Claude Code token totals and plan figures can appear in Today. Codex percentages come from recent log reports, expire after 24 hours without a log update, and may look recent when a copied Codex home re-stamps an older report. They do not show a live account balance. Pals reads no Codex token counts and does not need a Codex status line.
+Pals reads the tools' files on your computer and serves a local read-only page. Use Claude Code or Codex to reply to questions, approve commands or change files. Today can show Claude Code token totals and plan figures, and the limit percentages and reset times reported by Codex logs. Pals uses Codex logs updated in the last 24 hours.
 
 The link contains a random key. Anyone who can reach your studio and has the link can see project names, agent activity and the last message shown in a panel. The studio rejects requests with the wrong key. It uses plain HTTP, so someone on an untrusted network could read the traffic and the key. Use `pixel-agent-pals start --local` on those networks. Uninstalling and reinstalling replaces the key and clears saved studio data. [Exactly what the studio reads and shares](SECURITY.md)
 
