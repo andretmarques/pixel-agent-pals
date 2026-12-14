@@ -56,7 +56,7 @@ jobs:
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
-          fetch-depth: 2
+          fetch-depth: ${{ github.event_name == 'pull_request' && '0' || '2' }}
       - env:
           EXPECTED_SHA: ${{ github.sha }}
           EXPECTED_HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}

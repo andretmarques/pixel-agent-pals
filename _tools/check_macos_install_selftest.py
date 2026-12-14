@@ -902,94 +902,94 @@ class Checks(unittest.TestCase):
             runner.environment("install")
 
     def test_event(self):
-        runtime = self.runtime
-        sha, base, head = "a" * 40, "b" * 40, "c" * 40
-        path = self.root / "event.json"
-        home_repo = {"full_name": runtime.REPO}
+        sha, base, head, first, tip = (digit * 40 for digit in "abcde")
+        home_repo, fork = {"full_name": self.runtime.REPO}, "contributor/fork"
         event_payload = {"repository": home_repo, "sender": {"login": "actor"}}
-        pr = dict(event_payload, number=256, pull_request={
-            "number": 256, "base": {"repo": home_repo, "ref": "main", "sha": base},
-            "head": {"repo": {"full_name": "contributor/fork"}, "ref": "proof", "sha": head},
-        })
+        base_branch = dict(repo=home_repo, ref="main", sha=base)
+        pr = dict(event_payload, number=256, pull_request=dict(
+            number=256, base=base_branch, head=dict(repo={"full_name": fork}, ref="proof", sha=head)))
         push = dict(event_payload, ref="refs/heads/main", after=sha, deleted=False)
-        env = dict(GITHUB_REPOSITORY=runtime.REPO, GITHUB_EVENT_PATH=str(path), GITHUB_SHA=sha, EXPECTED_SHA=sha,
+        env = dict(GITHUB_REPOSITORY=self.runtime.REPO, GITHUB_EVENT_PATH=str(self.root / "event.json"), GITHUB_SHA=sha, EXPECTED_SHA=sha,
                    GITHUB_ACTOR="actor", GITHUB_TRIGGERING_ACTOR="rerunner", GITHUB_RUN_ID="10", GITHUB_RUN_ATTEMPT="2")
         pr_env = dict(env, GITHUB_EVENT_NAME="pull_request", GITHUB_REF="refs/pull/256/merge",
-                      GITHUB_BASE_REF="main", GITHUB_HEAD_REF="proof", EXPECTED_HEAD_REPO="contributor/fork")
+                      GITHUB_BASE_REF="main", GITHUB_HEAD_REF="proof", EXPECTED_HEAD_REPO=fork)
         push_env = dict(env, GITHUB_EVENT_NAME="push", GITHUB_REF="refs/heads/main")
-        commands = (
-            ("/usr/bin/git", "rev-parse", "HEAD"),
-            ("/usr/bin/git", "status", "--porcelain", "--untracked-files=all"),
-            ("/usr/bin/git", "rev-list", "--parents", "-n", "1", "HEAD"),
-        )
-        stages = ("event git head", "event git status", "event git parents")
-        good = (sha.encode(), b"", f"{sha} {base} {head}".encode())
+        parents = "event git parents"
 
-        def check(payload, variables, *, stage=None, response=None, observation=False):
-            path.write_text(json.dumps(payload))
-            answers = dict(zip(commands, ((0, output, b"") for output in good)))
-            steps = 2 if variables["GITHUB_EVENT_NAME"] == "push" else 3
-            if stage == "event payload":
-                steps = 0
-            elif stage:
-                steps = stages.index(stage) + 1
-                if response is not None:
-                    answers[commands[steps - 1]] = response
+        def history(parent, main):
+            return (
+                ("event git head", ("rev-parse", "HEAD"), sha.encode()),
+                ("event git status", ("status", "--porcelain", "--untracked-files=all"), b""),
+                (parents, ("rev-list", "--parents", "-n", "1", "HEAD"), f"{sha} {parent} {head}".encode()),
+                (parents, ("rev-parse", "--is-shallow-repository"), b"false\n"),
+                (parents, ("show-ref", "--verify", "--hash", "refs/remotes/origin/main"), f"{main}\n".encode()),
+                (parents, ("merge-base", "--is-ancestor", base, parent), b""),
+                (parents, ("merge-base", "--is-ancestor", parent, main), b""),
+            )
 
-            def spawn(args, **_):
-                status, output, error = answers[args]
-                child = Mock(pid=456, returncode=None)
+        def check(case, rows, payload=pr, variables=pr_env, *, expected=None, status=0, observation=False):
+            Path(env["GITHUB_EVENT_PATH"]).write_text(json.dumps(payload))
+            answers = iter(enumerate(rows, 1))
+            def spawn(*_, **_kwargs):
+                step, (_, _, output) = next(answers)
                 def communicate(*, timeout):
-                    child.returncode = status
-                    return output, error
-                child.communicate.side_effect = communicate
+                    child.returncode = status if step == len(rows) else 0
+                    return (b"private output", b"private error") if child.returncode else (output, b"")
+                child = Mock(pid=456, returncode=None, communicate=communicate)
                 return child
-
-            snapshots = [subprocess.CompletedProcess("/bin/ps", 0, b"123\n", b"")] * steps
+            snapshots = [subprocess.CompletedProcess("/bin/ps", 0, b"123\n", b"")] * len(rows)
             if observation:
                 snapshots[-1] = subprocess.CompletedProcess("/bin/ps", 1, b"private output", b"private error")
-            with patch.dict(os.environ, variables, clear=True), patch("subprocess.Popen", side_effect=spawn) as popen, \
-                 patch("os.getpgrp", return_value=123), patch("signal.getsignal", return_value=signal.SIG_DFL), \
-                 patch("subprocess.run", side_effect=snapshots) as ps, \
-                 patch.object(runtime, "preflight", return_value=self.root), patch.object(runtime, "Run") as setup, \
+            with self.subTest(case=case), patch.dict(os.environ, variables, clear=True), \
+                 patch("subprocess.Popen", side_effect=spawn) as popen, patch("os.getpgrp", return_value=123), \
+                 patch("signal.getsignal", return_value=signal.SIG_DFL), patch("subprocess.run", side_effect=snapshots) as ps, \
+                 patch.object(self.runtime, "preflight", return_value=self.root), patch.object(self.runtime, "Run") as setup, \
                  redirect_stdout(StringIO()) as stdout, redirect_stderr(StringIO()) as stderr:
-                if stage is None:
-                    self.assertEqual(runtime.event(), sha)
-                    evidence = json.loads(stdout.getvalue().splitlines()[-1].removeprefix("event "))
-                    self.assertEqual((evidence["actor"], evidence["triggering_actor"], evidence["attempt"]),
-                                     ("actor", "rerunner", 2))
-                else:
-                    self.assertEqual(runtime.native(), 1)
+                if expected is None:
+                    self.assertEqual(self.runtime.native(), 1)
                     setup.assert_not_called()
-                    passed = ("preflight",) if steps == 0 else ("preflight", "event payload", *stages[:steps - 1])
+                    labels = ("preflight", "event payload", *(stage for stage, _, _ in rows))
+                    *passed, stage = dict.fromkeys(labels)
                     prefix = "".join(rf"pass {name} [0-9]+\.[0-9]{{3}}s\n" for name in passed)
-                    observer = r"fail process group observation\n" if observation else ""
-                    self.assertRegex(stdout.getvalue(), rf"\A{prefix}fail {stage}\n{observer}"
-                                     r"fail event\nfail native\nskipped cleanup\n\Z")
-                self.assertEqual(stderr.getvalue(), "")
-                self.assertEqual([entry.args[0] for entry in popen.call_args_list], list(commands[:steps]))
-                self.assertEqual(ps.call_count, steps)
-
-        for payload, variables in ((pr, pr_env), (push, push_env)):
-            check(payload, variables)
+                    observer = "fail process group observation\n" if observation else ""
+                    self.assertRegex(stdout.getvalue(), rf"\A{prefix}fail {stage}\n{observer}fail event\nfail native\nskipped cleanup\n\Z")
+                else:
+                    self.assertEqual(self.runtime.event(), sha)
+                    self.assertEqual(stdout.getvalue().count(f"pass {parents} "), int(bool(expected)))
+                    evidence = json.loads(stdout.getvalue().splitlines()[-1].removeprefix("event "))
+                    self.assertEqual((evidence["actor"], evidence["triggering_actor"], evidence["attempt"]), ("actor", "rerunner", 2))
+                    keys = ("base", "first_parent", "head", "main_tip", "number", "head_repository")
+                    self.assertEqual({key: evidence[key] for key in keys if key in evidence}, dict(zip(keys, expected)))
+                self.assertEqual([entry.args[0] for entry in popen.call_args_list],
+                                 [("/usr/bin/git", *args) for _, args, _ in rows])
+                self.assertEqual((ps.call_count, stderr.getvalue()), (len(rows), ""))
+        rows = history(first, tip)
+        for parent, main in ((first, tip), (base, base)):
+            check((parent, main), history(parent, main), expected=(base, parent, head, main, 256, fork))
+        check("push", rows[:2], push, push_env, expected=())
         for payload, variables in (
             ({}, pr_env), (dict(pr, repository={"full_name": "other/repo"}), pr_env), (dict(pr, number=257), pr_env),
             (pr, dict(pr_env, GITHUB_REF="refs/pull/257/merge")), (pr, dict(pr_env, EXPECTED_HEAD_REPO="other/repo")),
-            (dict(push, after=head), push_env), (pr, dict(pr_env, EXPECTED_SHA=head)), (pr, dict(pr_env, GITHUB_ACTOR="")),
+            (pr, dict(pr_env, GITHUB_HEAD_REF="other")), (pr, dict(pr_env, GITHUB_BASE_REF="other")),
+            (dict(pr, pull_request=dict(pr["pull_request"], base=dict(base_branch, repo={"full_name": "other/repo"}))), pr_env),
+            (dict(push, after=head), push_env), (dict(push, deleted=True), push_env), (dict(push, ref="refs/heads/other"), push_env),
+            (pr, dict(pr_env, EXPECTED_SHA=head)), (pr, dict(pr_env, GITHUB_ACTOR="")),
         ):
-            with self.subTest(payload=payload, variables=variables):
-                check(payload, variables, stage="event payload")
-        for stage, output in (
-            ("event git head", head.encode()), ("event git status", b"?? private path"),
-            ("event git parents", f"{sha} {base}".encode()), ("event git parents", f"{sha} {head} {base}".encode()),
-            ("event git parents", f"{sha} {'d' * 40} {head}".encode()),
+            check((payload, variables), (), payload, variables)
+        for step, output in (
+            (0, head.encode()), (1, b"?? private path"), (2, f"{sha} {base}".encode()),
+            (2, f"{sha} {head} {base}".encode()), (2, f"{base} {first} {head}".encode()),
+            (2, f"{sha} {first} {base}".encode()), (2, f"{sha} {first} {head} {base}".encode()),
+            (2, f"{sha} bad {head}".encode()), (3, b"true\n"), (4, b"bad\n"),
         ):
-            with self.subTest(stage=stage, output=output):
-                check(pr, pr_env, stage=stage, response=(0, output, b""))
-        for stage in stages:
-            with self.subTest(stage=stage, failure="subprocess"):
-                check(pr, pr_env, stage=stage, response=(1, b"private output", b"private error"))
-        check(pr, pr_env, stage="event git status", observation=True)
+            check((step, output), (*rows[:step], (*rows[step][:2], output)))
+        for step, (_, args, _) in enumerate(rows, 1):
+            check(args, rows[:step], status=1)
+            if args[0] == "merge-base":
+                check(("missing commit", args), rows[:step], status=128)
+        check("missing main with equal base", history(base, base)[:5], status=1)
+        check("first parent precedes base on main", history("f" * 40, tip)[:6], status=1)
+        check("status observation", rows[:2], observation=True)
 
 
 def run(runtime):

@@ -71,7 +71,14 @@ def event():
             require(not git("status", "--porcelain", "--untracked-files=all"))
         if kind == "pull_request":
             with r.stage("event git parents"):
-                require(git("rev-list", "--parents", "-n", "1", "HEAD").decode().split() == [sha, base_sha, head_sha])
+                merge, first_parent, second_parent = git("rev-list", "--parents", "-n", "1", "HEAD").decode().split()
+                require(merge == sha and second_parent == head_sha)
+                sha_value(first_parent)
+                require(git("rev-parse", "--is-shallow-repository").strip() == b"false")
+                main_tip = sha_value(git("show-ref", "--verify", "--hash", "refs/remotes/origin/main").decode().strip())
+                git("merge-base", "--is-ancestor", base_sha, first_parent)
+                git("merge-base", "--is-ancestor", first_parent, main_tip)
+                evidence.update(first_parent=first_parent, main_tip=main_tip)
     except GroupObservationError:
         print("fail process group observation", flush=True)
         raise
