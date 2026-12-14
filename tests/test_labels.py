@@ -17,6 +17,7 @@ def test_labels():
     if not node:
         print("test_labels skipped: Node is unavailable", file=sys.stderr)
         return
+    node = str(Path(node).absolute())
 
     probe = """
 try {
