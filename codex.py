@@ -10,6 +10,7 @@ from itertools import islice
 from pathlib import Path
 
 import agents  # looked up at call time: agents.py will import this module
+import helpers
 from clean import INVISIBLE, PREFIX, _asked, _condense, _headline, _shorten, _title
 from common import codex_folder, parse
 from turns import describe_tool
@@ -531,9 +532,20 @@ def read(now=None, *, studio=False):
     return _collect(now, "studio" if studio else "full")
 
 
+def _thread_link(sid):
+    if isinstance(sid, str) and re.fullmatch(helpers.UUID, sid) and sid[14] in "12345678" and sid[19] in "89ab":
+        return "codex://threads/" + sid
+    return None
+
+
 def detail(session_id, rows):
     row = rows.get(session_id)
     if row is not None:
         agent, _, _, steps, message = row
-        return {**agent, "steps": steps, "message": message}
+        if session_id == agent["id"]:
+            link = _thread_link(session_id)
+            panel = {**agent, "steps": steps, "message": message, "link": link}
+            if link is not None:
+                panel["action"] = "codex"
+            return panel
     return None
