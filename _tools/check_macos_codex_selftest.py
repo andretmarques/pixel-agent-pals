@@ -681,7 +681,7 @@ class CodexChecks(unittest.TestCase):
                      "history leak", "crossed extra", "reverse extra", "swapped message", "earlier message", "denial",
                      "changed start", "changed first input", "frozen", "repeated reopen extra",
                      "garden claude", "garden projects", "garden codex", "rename projects", "rename claude",
-                     "occupied garden", "occupied harbor", *((kind, leaf) for kind in ("EEXIST", "occupied") for leaf in PUBLICATION), *range(1, 8))
+                     "occupied garden", "occupied harbor", "mkdir garden", "mkdir harbor", *((kind, leaf) for kind in ("EEXIST", "occupied") for leaf in PUBLICATION), *range(1, 8))
         for scenario in scenarios:
             with self.subTest(scenario=scenario), patch.dict(os.environ, {"USER": "host"}, clear=True):
                 home = self.root / ("-".join(scenario) if isinstance(scenario, tuple) else str(scenario))
@@ -692,31 +692,27 @@ class CodexChecks(unittest.TestCase):
         runtime = self.runtime
         runner, answers = self.start_mixed(home)
         claude, codex = home / ".claude", home / ".codex"
-        garden, harbor = home / "garden", home / "harbor"
         desks = [{"id": "claude-desk", "name": "Garden", "family": "opus"},
                  {"id": "tide", "name": "Tide", "family": "codex-sol"}]
         panels = {desk["id"]: dict(id=desk["id"], family=desk["family"], message=reply)
                   for desk, reply in zip(desks, ("Garden reply", "The tide is rising."))}
         earlier = "The tide is low."
-        frames = [(199, []), (200, desks[:1]), (200, desks[:1]), (201, desks), (201, desks), (202, desks)]
-        frames[1] = {"premature": (200, desks), "duplicate": (200, desks[:1] * 2), "stale": (199, desks[:1])}.get(
-            scenario, frames[1])
-        frames[2] = (200, []) if scenario == "departure" else frames[2]
-        frames[-1] = (201, desks) if scenario == "frozen" else frames[-1]
-        if scenario == "repeated reopen extra":
-            frames.insert(5, frames[4])
-        frames = iter(frames)
+        first = {"premature": (200, desks), "duplicate": (200, desks[:1] * 2), "stale": (199, desks[:1])}
+        repeats = [(201, desks)] * (3 if scenario == "repeated reopen extra" else 2)
+        frames = iter([(199, []), first.get(scenario, (200, desks[:1])),
+                       (200, [] if scenario == "departure" else desks[:1]), *repeats,
+                       (201 if scenario == "frozen" else 202, desks)])
         target = {"claude": claude, "projects": claude / "projects", "codex": codex}.get(str(scenario).split()[-1])
-        foreign, displaced = home / "foreign", home / "displaced"
-        foreign.mkdir()
+        collision = str(scenario).startswith("mkdir ")
+        foreign, displaced = home / (scenario.split()[-1] if collision else "foreign"), home / "displaced"
+        (foreign / "projects").mkdir(parents=True)
         (foreign / "keep").write_bytes(b"keep")
         (foreign / "listing.json").write_bytes(b"foreign listing")
-        (foreign / "projects").mkdir()
         (foreign / "projects/keep").write_bytes(b"foreign transcript")
         unchanged = runtime.tree(foreign)
         empty404, details, denied, events = [], [], [], []
-        mkdir, rename = os.mkdir, os.rename
-        before_swap = None
+        mkdir, rename, absent = os.mkdir, os.rename, runtime.absent
+        mkdir_attempts, before_swap = [], None
         if scenario in ("occupied garden", "occupied harbor"):
             (home / scenario.split()[-1]).write_bytes(b"sentinel")
         def swap():
@@ -725,11 +721,15 @@ class CodexChecks(unittest.TestCase):
             rename(target, displaced)
             target.symlink_to(foreign, target_is_directory=True)
         def make_directory(path, *args, **kwargs):
-            if kwargs.get("dir_fd") is not None:
-                if path == "garden" and str(scenario).startswith("garden "):
-                    swap()
-                if path == "harbor" and scenario == "changed first input":
-                    (claude / "listing-final.json").write_bytes(b"[]")
+            if collision and path == foreign.name:
+                fd = kwargs["dir_fd"]
+                self.assertEqual(runtime.fixtures.fingerprint(os.fstat(fd), None), runner.home_pin)
+                mkdir_attempts.append(fd)
+                raise FileExistsError(errno.EEXIST, path)
+            if kwargs.get("dir_fd") is not None and path == "garden" and str(scenario).startswith("garden "):
+                swap()
+            if kwargs.get("dir_fd") is not None and path == "harbor" and scenario == "changed first input":
+                (claude / "listing-final.json").write_bytes(b"[]")
             return mkdir(path, *args, **kwargs)
         def publish(path, name):
             self.assertEqual(empty404, ["claude-desk", "tide"])
@@ -778,16 +778,14 @@ class CodexChecks(unittest.TestCase):
                     detail["extra"] = panels["tide"]["message"]
                 if scenario == "reverse extra" and sid == "tide":
                     detail["extra"] = panels["claude-desk"]["message"]
-                if scenario == "swapped message":
-                    detail["message"] = panels["tide"]["message"]
-                if scenario == "earlier message" and sid == "tide":
-                    detail["message"] = earlier
+                if scenario == "swapped message" or (scenario == "earlier message" and sid == "tide"):
+                    detail["message"] = earlier if scenario == "earlier message" else panels["tide"]["message"]
                 return "application/json", json.dumps(detail).encode()
             if path in ("", "scan"):
                 return "text/html", b"<html>"
             return ("text/css" if path.endswith(".css") else "text/javascript", b"asset")
-        pause = [None, TimeoutError] if scenario == "frozen" else None
-        with self.observations(runner, answers, fetch, pause) as (cli, stages), \
+        with self.observations(runner, answers, fetch, [None, TimeoutError] if scenario == "frozen" else None) as (cli, stages), \
+             patch.object(runtime, "absent", side_effect=lambda base, path: None if collision and path == foreign else absent(base, path)), \
              patch.object(os, "mkdir", side_effect=make_directory), self.publication(runner, publish, scenario) as attempted:
             if scenario == "pass":
                 runner.reopen(runner.observe())
@@ -799,38 +797,41 @@ class CodexChecks(unittest.TestCase):
                 final = (claude / "listing-final.json").read_bytes()
                 self.assertEqual([self.listing_bytes(claude) for _ in range(2)], [final, final])
                 self.assertEqual(self.listing_bytes(claude, reject=True), b"")
-                self.assertEqual([row["cwd"] for row in json.loads(final)], [str(garden)])
+                self.assertEqual([row["cwd"] for row in json.loads(final)], [str(home / "garden")])
             else:
-                expected = FileExistsError if isinstance(scenario, tuple) and scenario[0] == "EEXIST" else {
+                expected = FileExistsError if collision or (isinstance(scenario, tuple) and scenario[0] == "EEXIST") else {
                     "swapped message": ValueError, "earlier message": ValueError, "frozen": TimeoutError
                 }.get(scenario, RuntimeError)
-                stages_by_case = {**dict.fromkeys(("earlier message", "reverse extra", 2, 3), "reply"), "denial": "denials",
-                                  **dict.fromkeys(("changed start", "frozen", "repeated reopen extra", 4, 5, 6, 7), "reopen")}
-                stage = stages_by_case.get(scenario, "desk")
-                with self.assertRaises(expected):
+                stage = {**dict.fromkeys(("earlier message", "reverse extra", 2, 3), "reply"), "denial": "denials",
+                         **dict.fromkeys(("changed start", "frozen", "repeated reopen extra", 4, 5, 6, 7), "reopen")}.get(scenario, "desk")
+                with self.assertRaises(expected) as error:
                     runner.reopen(runner.observe())
                 self.assertIn(f"fail {stage}", stages.getvalue().splitlines())
+                if collision:
+                    self.assertEqual((len(mkdir_attempts), error.exception.errno), (1, errno.EEXIST), "project mkdir receipt")
+                    self.check_closed(mkdir_attempts)
+                    self.assertEqual(runtime.tree(codex), runner.empty)
+                if collision or target is not None:
+                    self.assertEqual(runtime.tree(foreign), unchanged)
                 if isinstance(scenario, int):
                     self.assertEqual(len(details), scenario)
-                if scenario in (1, "crossed extra"):
-                    self.assertEqual((harbor.exists(), runtime.tree(codex)), (False, runner.empty))
-                if isinstance(scenario, tuple):
-                    cli.assert_not_called()
-                if scenario in ("occupied garden", "occupied harbor", "changed first input"):
-                    if str(scenario).startswith("occupied"):
-                        self.assertEqual((home / scenario.split()[-1]).read_bytes(), b"sentinel")
-                    self.assertEqual([name for name, *_ in attempted], list(PUBLICATION)[:0 if scenario == "occupied garden" else 2])
+                if scenario in (1, "crossed extra", "mkdir garden"):
+                    self.assertEqual(((home / "harbor").exists(), runtime.tree(codex)), (False, runner.empty))
+                occupied = scenario in ("occupied garden", "occupied harbor")
+                if occupied:
+                    self.assertEqual((home / scenario.split()[-1]).read_bytes(), b"sentinel")
+                if occupied or collision or scenario == "changed first input":
+                    prefix = [] if scenario in ("occupied garden", "mkdir garden") else ["invented", "listing-final.json"]
+                    self.assertEqual([name for name, *_ in attempted], prefix, "attempted publication moves")
+                if occupied or collision or target is not None or scenario == "changed first input" or isinstance(scenario, tuple):
                     cli.assert_not_called()
                 if target is not None:
                     self.assertTrue(target.is_symlink())
-                    self.assertEqual(runtime.tree(foreign), unchanged)
                     if str(scenario).startswith("garden "):
                         self.assertEqual(events, [])
                         self.assertEqual(runtime.tree(displaced), before_swap)
                     else:
-                        expected_names = ["invented"] if scenario == "rename projects" else ["invented", "listing-final.json"]
-                        self.assertEqual(events, expected_names)
-                    cli.assert_not_called()
+                        self.assertEqual(events, ["invented"] if scenario == "rename projects" else ["invented", "listing-final.json"])
 
     def check_source_rejection(self, runner, cli):
         for args in ((), ("uninstall",)):
