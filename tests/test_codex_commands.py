@@ -465,3 +465,248 @@ def test_codex_scanner_limits():
             for sid, (_, expected) in cases.items():
                 for row in (sessions[sid], full[sid][0], codex.detail(sid, full)):
                     assert (row["state"], row["activity"]) == expected, (sid, row)
+
+
+PULL_URL = "https://github.com/orchard/bench/pull/42"
+CREATE = ["gh", "pr", "create"]
+SHELL_CREATE = ["/bin/zsh", "-lc", "./gh pr create --fill"]
+SWITCHES = ("--fill", "-f", "--fill-first", "--fill-verbose", "--draft", "-d", "--no-maintainer-edit")
+PAIRS = ("--title", "-t", "--body", "-b", "--body-file", "-F", "--base", "-B", "--head", "-H")
+INVALID_OPTIONS = (
+    ["operand"], ["--title"], ["--title", "--help"], ["--body", ""], ["-b", " \n "], ["-F", "-"],
+    ["--"], ["--title=Title"], ["-tTitle"], ["-df"], ["--unknown"], ["-R", "me/other"],
+    ["--repo", "me/other"], ["--editor"], ["-e"], ["--recover", "MARKER"],
+    ["--attach", "MARKER"], ["--fill-verbose", "extra"],
+    *(options for opt in ("--help", "-h", "--web", "-w", "--dry-run")
+      for options in ([opt, "--draft"], ["--draft", opt])),
+)
+
+
+def _pull_item(url=PULL_URL, *, command=CREATE, t=2):
+    return item("CommandExecution", t, command=command, exit_code=0, aggregated_output=url)
+
+
+def _assert_studio_pulls(rows, sid, expected):
+    pulls = rows[sid][0]["pulls"]
+    assert pulls == expected, (sid, pulls, expected)
+    assert codex.detail(sid, rows)["pulls"] == expected, sid
+
+
+def _check_pull_logs(cases):
+    now = BASE + 10
+    with tempfile.TemporaryDirectory() as tmp, codex_home(tmp) as home, inert_reader():
+        for sid, (records, _) in cases.items():
+            write_log(home, sid, running(*records), now)
+        rows = codex.read(now, studio=True)
+        for sid, (_, expected) in cases.items():
+            _assert_studio_pulls(rows, sid, expected)
+
+
+def test_studio_pull_commands():
+    valid = [CREATE, ["/usr/bin/gh", "pr", "create"], *[CREATE + [opt] for opt in SWITCHES],
+             *[CREATE + [opt, "An orchard"] for opt in PAIRS],
+             CREATE + ["-B", "main", "--draft", "-t", "An orchard", "-F", "/private/MARKER",
+                       "--body", "First line\nSecond line", "-t", "Replacement", "--draft"],
+             ["sh", "-c", "gh pr create"]]
+    invalid = ["gh pr create", ["env", *CREATE], ["sudo", *CREATE],
+               ["echo", *CREATE], ["gh", "api", "repos/orchard/bench/pulls", "-XPOST"],
+               ["gh", "pr", "view"], ["gh", "PR", "create"], ["gh", "pr create"], ["gh", "pr"],
+               [], [None, "pr", "create"], ["", "pr", "create"], ["  ", "pr", "create"],
+               ["gh\0", "pr", "create"], ["gh", "", "create"], ["gh", "pr", 1],
+               CREATE + ["-t", "x\0y"], CREATE + ["-t", 1]]
+    invalid += [CREATE + suffix for suffix in INVALID_OPTIONS]
+    cases = {f"valid-{i}": ([_pull_item(command=command)], [PULL_URL]) for i, command in enumerate(valid)}
+    cases.update({f"invalid-{i}": ([_pull_item(command=command)], []) for i, command in enumerate(invalid)})
+    _check_pull_logs(cases)
+
+
+def test_studio_shell_receipts():
+    import shlex
+
+    script = SHELL_CREATE[2]
+    cases = {"sample": ([_pull_item(PULL_URL + "\n", command=SHELL_CREATE)], [PULL_URL])}
+    lookalikes = [script, SHELL_CREATE + [""]]
+    for command in [SHELL_CREATE, *lookalikes]:
+        assert codex._command({"command": command}) == script
+    valid = [[prefix + name, flag, "gh pr create"] for prefix in ("", "/bin/")
+             for name in ("sh", "bash", "dash", "zsh") for flag in ("-c", "-lc")]
+    valid_scripts = [
+        "/usr/bin/gh pr create",
+        *[f"gh pr create {opt}" for opt in SWITCHES],
+        *[f'gh pr create {opt} "An orchard"' for opt in PAIRS],
+        """ \tgh\tpr create -B main --draft -t "An orchard" -b 'Two words' -F /private/MARKER -H team:fix-1 -t Again --draft\t """,
+        script.ljust(200_000),
+    ]
+    valid.extend(["sh", "-c", value] for value in valid_scripts)
+    valid.append(CREATE + ["-b", "An opaque $value;\nSecond line"])
+    invalid = [
+        *lookalikes, SHELL_CREATE + ["extra"], SHELL_CREATE[:2], ["/bin/zsh", "-lc", " \t"],
+        ["/bin/zsh", "-lc", None], [None, "-lc", script], ["/bin/zsh", 1, script],
+        ["sh", "-nc", script], ["sh", "-l", "-c", script], ["fish", "-c", script],
+        ["env", *SHELL_CREATE], ["sudo", *SHELL_CREATE],
+    ]
+    invalid_scripts = [
+        "sh -c 'gh pr create'", "echo gh pr create", "VAR=value gh pr create",
+        "gh api repos/orchard/bench/pulls -XPOST",
+        *["gh pr create " + " ".join(shlex.quote(word) for word in suffix) for suffix in INVALID_OPTIONS],
+        'gh pr create -t " "', 'gh pr create -t "-draft"',
+        "'gh' pr create", "gh 'pr' create", 'gh pr "create"', "gh pr create '--draft'",
+        "gh pr create -t 'A'B", 'gh pr create -t "A"\'B\'', "gh pr create -t 'A\"",
+        'gh pr create -t "unfinished', "gh pr create -t $(echo title)", "gh pr create -t ${TITLE}",
+        "gh pr create; gh pr create", "gh pr create && gh pr create",
+        script.ljust(200_001), script.ljust(200_000) + ";", 'gh pr create -t "'.ljust(199_999, "a"),
+    ]
+    for bad in ("\\", "$", "`", "*", "?", "[", "]", "~", "{", "}", "(", ")", "#",
+                ">", "<", "|", ";", "&", "\0", "\r", "\n", "\v", "\f", "\u00a0", "é"):
+        invalid_scripts.extend((f"gh{bad}pr create", f'gh pr create -t "A{bad}B"', script + bad))
+    invalid.extend(["sh", "-c", value] for value in invalid_scripts)
+    cases.update({f"valid-{i}": ([_pull_item(command=command)], [PULL_URL]) for i, command in enumerate(valid)})
+    cases.update({f"invalid-{i}": ([_pull_item(command=command)], []) for i, command in enumerate(invalid)})
+    _check_pull_logs(cases)
+
+
+def test_studio_pull_evidence():
+    for command in (CREATE, SHELL_CREATE):
+        _check_pull_evidence(command)
+
+
+def _check_pull_evidence(command):
+    exits = ("exit_code", "exitCode")
+    outputs = ("aggregated_output", "aggregatedOutput")
+
+    def completed(**fields):
+        return item("CommandExecution", 2, id="same", **fields)
+
+    cases = {}
+
+    def add(name, fields, expected=()):
+        cases[name] = ([completed(command=command, **fields)], list(expected))
+
+    for exit_key in exits:
+        for output_key in outputs:
+            for ending in ("", "\n", "\r\n"):
+                add(f"valid-{exit_key}-{output_key}-{ending!r}", {exit_key: 0, output_key: PULL_URL + ending}, [PULL_URL])
+    add("duplicate-aliases", dict.fromkeys(exits, 0) | dict.fromkeys(outputs, PULL_URL + "\r\n"), [PULL_URL])
+    add("missing-exit", {outputs[0]: PULL_URL})
+    add("missing-output", {exits[0]: 0})
+    for i, bad in enumerate((False, True, 0.0, None, "", "0", -1, 1, [], {})):
+        add(f"bad-exit-{i}", {exits[0]: bad, outputs[0]: PULL_URL})
+        for direction, values in enumerate(((bad, 0), (0, bad))):
+            add(f"exit-conflict-{i}-{direction}", dict(zip(exits, values)) | {outputs[0]: PULL_URL})
+    for i, bad in enumerate((None, "", 42, False, [], {}, PULL_URL + "\n", "https://github.com/orchard/bench/pull/43")):
+        for direction, values in enumerate(((bad, PULL_URL), (PULL_URL, bad))):
+            add(f"output-conflict-{i}-{direction}", {exits[0]: 0} | dict(zip(outputs, values)))
+
+    prefix = "https://github.com/"
+    valid = ("O/r/pull/1", "Orchard-Lab/Bench_v2.x/pull/42", f'{"a" * 39}/{"B" * 100}/pull/{"9" * 19}')
+    for i, suffix in enumerate(valid):
+        add(f"valid-path-{i}", {exits[0]: 0, outputs[0]: prefix + suffix}, [prefix + suffix])
+    invalid = (f'{"a" * 40}/b/pull/1', f'a/{"b" * 101}/pull/1', f'a/b/pull/{"9" * 20}',
+               "/b/pull/1", "a//pull/1", "a/./pull/1", "a/../pull/1", "-a/b/pull/1",
+               "a-/b/pull/1", "a--b/c/pull/1", "é/b/pull/1", "a/b/pull/１", "a/b/pull/0",
+               "a/b/pull/01", "a/%62/pull/1", "a/b/pull/1?x=y", "a/b/pull/1#fragment", "a/b/pull/1/")
+    decorated = [prefix + suffix for suffix in invalid]
+    decorated += [PULL_URL.replace("github.com", host) for host in
+                  ("github.com.example", "githubXcom", "github.com:443", "user@github.com", "GitHub.com")]
+    decorated += [PULL_URL.replace("https:", "http:"), "\x1b[0m" + PULL_URL, " " + PULL_URL,
+                  PULL_URL + " ", PULL_URL + "\r", PULL_URL + "\n\n", PULL_URL + "\r\n\r\n",
+                  "Created " + PULL_URL, '{"url":"' + PULL_URL + '"}', PULL_URL + "\n" + PULL_URL]
+    for i, value in enumerate(decorated):
+        add(f"decorated-{i}", {exits[0]: 0, outputs[0]: value})
+
+    fields = {"command": command, "exit_code": 0, "aggregated_output": PULL_URL}
+    for key in fields:
+        first, second = completed(**{key: fields[key]}), completed(**{k: v for k, v in fields.items() if k != key})
+        cases[f"split-{key}"] = ([first, second], [])
+        cases[f"split-reversed-{key}"] = ([second, first], [])
+    for i, record in enumerate((
+        ri("item_completed", 2, item={"type": "CommandExecution", **fields}),
+        ev("item_started", 2, item={"type": "CommandExecution", **fields}),
+        item("FileChange", 2, **fields), item("McpToolCall", 2, **fields),
+        ri("custom_tool_call_output", 2, call_id="same", output=PULL_URL),
+    )):
+        cases[f"wrong-item-{i}"] = ([record], [])
+
+    _check_pull_logs(cases)
+
+    at_limit = PULL_URL.ljust(20_000, "x")
+    over_limit = at_limit + "x"
+    cases = {"neighbor": ([_pull_item(command=command)], [PULL_URL])}
+    for size, value in ((20_000, at_limit), (20_001, over_limit), (1_000_000, PULL_URL.ljust(1_000_000, "x"))):
+        cases[f"length-{size}"] = ([_pull_item(value, command=command)], [])
+    for direction, values in enumerate(((PULL_URL, over_limit), (over_limit, PULL_URL))):
+        fields = dict(zip(outputs, values))
+        cases[f"oversized-alias-{direction}"] = ([completed(command=command, exit_code=0, **fields)], [])
+    with mock.patch.object(codex, "STUDIO_PULL", wraps=codex.STUDIO_PULL) as pattern:
+        _check_pull_logs(cases)
+    assert pattern.fullmatch.call_count == 2
+    assert {args[0] for args, _ in pattern.fullmatch.call_args_list} == {PULL_URL, at_limit}
+
+
+def test_studio_pull_order():
+    import test_codex as x
+    from test_codex_daily import daily_home, measurement, studio
+
+    now = BASE + 10
+    base = PULL_URL.rsplit("/", 1)[0] + "/"
+    accepted = [_pull_item(base + str(n)) for n in (1, 2, 3, 4, 5, 6, 7, 8, 6)]
+    mixed = accepted[:-2] + [_pull_item(base + str(n), command=SHELL_CREATE) for n in (8, 6)]
+    rejected = [_pull_item(base + str(n), command=CREATE + ["--dry-run"]) for n in range(91, 96)]
+    newer = [item("FileChange", 3, changes=[{"path": f"src/n{i}.py"}]) for i in range(10)]
+    newer.append(item("CommandExecution", 4, command=["pytest"], exit_code=1))
+    dense = [_pull_item(PULL_URL, command=CREATE + ["--web"])] * 3000
+
+    def full():
+        return codex.read(now)
+
+    def room():
+        return codex.read(now, studio=True)
+
+    def lightweight():
+        return by_id(codex.sessions(now))
+
+    for model in ("new-unlisted-model", "gpt-6.2-astra"):
+        for first in (room, full, lightweight):
+            for blocks, full_order in (
+                (accepted + rejected, [95, 94, 93, 92, 91]),
+                (rejected + accepted, [6, 8, 7, 5, 4]),
+                (mixed + rejected, [95, 94, 93, 92, 91]),
+                (rejected + mixed, [6, 8, 7, 5, 4]),
+            ):
+                with tempfile.TemporaryDirectory() as tmp, codex_home(tmp) as home, inert_reader(), \
+                        mock.patch.object(agents, "repository", return_value=None), \
+                        mock.patch.object(agents, "project", return_value=None):
+                    records = running(*blocks, *newer, model=model)
+                    path = write_log(home, "ordered", records, now)
+                    size = path.stat().st_size
+                    with x.count_reads() as reads:
+                        rows = first()
+                        room_rows = rows if first is room else room()
+                        expected = [base + str(n) for n in (6, 8, 7, 5, 4)]
+                        _assert_studio_pulls(room_rows, "ordered", expected)
+                        assert (rows if first is full else full())["ordered"][0]["pulls"] == [base + str(n) for n in full_order]
+                        assert (rows if first is lightweight else lightweight())["ordered"]["pulls"] == []
+                        room_rows["ordered"][0]["pulls"].clear()
+                        with mock.patch.object(codex, "_parts", side_effect=AssertionError("unexpected log scan")):
+                            _assert_studio_pulls(room(), "ordered", expected)
+                        assert room_rows["ordered"][0]["trouble"]
+                        assert sum(reads.values()) == size, reads
+
+    with tempfile.TemporaryDirectory() as tmp, codex_home(tmp) as home, inert_reader():
+        path = write_log(home, "dense", running(*accepted, *dense, *newer), now)
+        assert path.stat().st_size < agents.CAP
+        _assert_studio_pulls(room(), "dense", [base + str(n) for n in (6, 8, 7, 5, 4)])
+
+    with daily_home() as home, inert_reader():
+        noon = x.BASE
+        write_log(home, "a", [_pull_item(), measurement(), ev(
+            "token_count", 3, info={"last_token_usage": {"total_tokens": 25_000}, "model_context_window": 100_000},
+            rate_limits={"limit_id": "codex", "primary": {
+                "window_minutes": 300, "used_percent": 11, "resets_at": noon + 600}},
+        )], noon)
+        for _ in range(2):
+            rows = studio()
+            _assert_studio_pulls(rows, "a", [PULL_URL])
+            assert rows["a"][0]["context"] == 0.25
+            assert rows.tokens == {None: 9}
+            assert rows.limits == {"hours": {"used": 11, "resets": noon + 600}}

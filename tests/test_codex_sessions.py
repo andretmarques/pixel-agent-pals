@@ -672,3 +672,124 @@ def test_codex_alone_shows_its_sessions():
                     assert board.shared["state"] == {**good, "error": board.NOT_FOUND}, board.shared["state"]
         finally:
             locked.chmod(0o700)
+
+
+def test_keyed_codex_pulls():
+    from test_codex_commands import CREATE, SHELL_CREATE
+
+    _check_keyed_codex_pulls(CREATE + ["--title", "MARKER"], CREATE, CREATE + ["--dry-run"])
+    _check_keyed_codex_pulls(["sh", "-c", "gh pr create --title 'MARKER TITLE'"],
+                            SHELL_CREATE, ["sh", "-c", "gh pr create --dry-run"])
+
+
+def _check_keyed_codex_pulls(initial, creation, dry_run):
+    import test_refresh_availability as f
+    from test_agents import call as claude_call
+    from test_codex_commands import PULL_URL, _pull_item
+
+    sid = "019abcd0-1234-7123-89ab-0123456789ab"
+    path = f"agent/{sid}.json"
+    rejected = PULL_URL[:-2] + "99"
+    newer_url = PULL_URL[:-2] + "43"
+    claude_url = PULL_URL[:-2] + "76"
+    private_receipt = ("MARKER", rejected, "aggregated_output", "aggregatedOutput", '"command"',
+                       "gh pr create", "/bin/zsh", '"-lc"', '"-c"', "--title", "--fill", "--dry-run")
+    with f.studio() as (root, home, run, get):
+        cwd = make_repo(root, "garden")
+        now = time.time()
+        meta = {"id": sid, "cwd": str(cwd)}
+        log = write_log(home, sid, running(
+            _pull_item("MARKER " + rejected, command=creation),
+            _pull_item(command=initial, t=3),
+            item("FileChange", 4, changes=[{"path": "src/notes.py"}]),
+            ev("token_count", 5, info={"last_token_usage": {"total_tokens": 25_000}, "model_context_window": 100_000}),
+            ri("message", 6, role="assistant", content=[{"type": "output_text", "text": "Invented reply."}]),
+        ), now, meta)
+
+        def published(expected, action="codex"):
+            deadline = time.monotonic() + 5
+            state = f.keyed(get, "state.json", deadline)
+            panel = f.keyed(get, path, deadline)
+            desk, = (row for _, row in agents.people(state) if row["id"] == sid)
+            assert desk["pulls"] == panel["pulls"] == expected, (desk["pulls"], panel["pulls"], expected)
+            assert desk["id"] == panel["id"] == sid
+            assert desk["action"] == panel["action"] == action
+            if action == "codex":
+                assert desk["context"] == panel["context"]
+                assert desk["link"] is None and panel["link"] == "codex://threads/" + sid
+            public = json.dumps([state, panel])
+            for private in private_receipt:
+                assert private not in public, private
+            assert "steps" not in json.dumps(state) and "Invented reply." not in json.dumps(state)
+            return state, panel
+
+        deadline = time.monotonic() + 5
+        assert get(path, deadline)[0] == 404
+        board.refresh()
+        state, panel = published([PULL_URL])
+        for route in ("state.json", path):
+            for key in ("wrong-key", ""):
+                assert get(route, deadline, key)[0] == 404, (route, key)
+        assert panel["context"] == 0.25
+        assert panel["steps"] == ["Editing notes.py", "Running a command", "Running a command"]
+        assert panel["message"] == "Invented reply."
+        agents.record(agents.HISTORY, None, state, state["now"])
+        agents.record(agents.HISTORY, state, {"rooms": [], "home": []}, state["now"] + 10)
+        history = agents.HISTORY.read_text()
+        assert history.splitlines()
+        for private in (*private_receipt, PULL_URL, "steps", "Invented reply."):
+            assert private not in history, private
+
+        log.unlink()
+        with mock.patch.object(codex, "_parts", side_effect=AssertionError("unexpected log scan")), \
+                mock.patch.object(codex, "read", side_effect=AssertionError("unexpected log read")):
+            for _ in range(2):
+                assert f.keyed(get, path, time.monotonic() + 5) == panel
+
+        write_log(home, "duplicate-old", running(_pull_item(command=creation)), now + 1, meta)
+        write_log(home, "duplicate-new", running(_pull_item(newer_url, command=creation)), now + 2, meta)
+        board.refresh()
+        published([newer_url])
+        write_log(home, "duplicate-new", running(_pull_item(rejected, command=dry_run)), now + 3, meta)
+        with mock.patch.object(agents, "recap", side_effect=RuntimeError("fixture refresh failure")):
+            board.refresh()
+        failed, _ = published([newer_url])
+        assert failed["error"] == board.UNREADABLE
+        board.refresh()
+        published([])
+
+        write_log(home, "duplicate-new", running(_pull_item(newer_url, command=creation)), now + 4, meta)
+        board.refresh()
+        published([newer_url])
+        result = {"type": "user", "message": {"content": [
+            {"type": "tool_result", "tool_use_id": "create", "content": claude_url}]}}
+        f.claude_log(root, run, cwd, [claude_call("Bash", "create", command="gh pr create --fill"), result], sid=sid)
+        board.refresh()
+        published([claude_url], action="claude")
+
+
+def test_pull_ownership():
+    from test_codex_commands import PULL_URL, _pull_item
+    from test_helpers import CP, HELPER_KEYS, NOW, XC, XP, desks, mixed, sid
+
+    native_url = PULL_URL[:-2] + "85"
+    with mixed() as f:
+        write_log(f.home, sid(XC), running(_pull_item()), NOW, {"cwd": str(f.codex_room)})
+        write_log(f.home, "native-codex", running(_pull_item(native_url)), NOW,
+                  test_codex.spawned(sid(XP), "Native Codex"))
+        assert desks(f.snapshot())[sid(XC)]["pulls"] == agents.detail(sid(XC))["pulls"] == [PULL_URL]
+        f.save((CP, XC))
+        state = f.snapshot()
+        attached = desks(state)
+        assert sid(XC) not in attached and agents.detail(sid(XC)) is None
+        for parent, child in ((CP, sid(XC)), (XP, "native-codex")):
+            desk, panel = attached[sid(parent)], agents.detail(sid(parent))
+            assert desk["pulls"] == panel["pulls"] == []
+            assert panel["subagents"] == desk["subagents"]
+            assert set(next(helper for helper in panel["subagents"] if helper["id"] == child)) == HELPER_KEYS
+            assert all(set(helper) == HELPER_KEYS for helper in panel["subagents"])
+        assert PULL_URL not in json.dumps(state) and native_url not in json.dumps(state)
+        f.path.unlink()
+        restored = desks(f.snapshot())
+        assert {key: row["pulls"] for key, row in restored.items() if row["pulls"]} == {sid(XC): [PULL_URL]}
+        assert agents.detail(sid(XC))["pulls"] == [PULL_URL]
