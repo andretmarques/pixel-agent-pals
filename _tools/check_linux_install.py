@@ -189,8 +189,7 @@ def reserve() -> Account:
     raise RuntimeError
 
 
-def creator_sample(account: Account) -> str:
-    deadline = time.monotonic() + 1
+def creator_sample(account: Account, *, deadline) -> str:
     rows = {}
     try:
         result = run("/usr/bin/ps", "-e", "-o", "pid=,ppid=,s=,comm=", timeout=1, deadline=deadline)
@@ -232,8 +231,6 @@ def creator_sample(account: Account) -> str:
             return "unavailable"
         presence = "child" if any(parent == pid for parent, _, _ in rows.values()) else "live"
         label = f"{presence} {status}"
-    if time.monotonic() >= deadline:
-        return "unavailable"
     phase = creator_diagnostic(account, deadline=deadline)
     return f"{label} phase {phase}" if time.monotonic() < deadline else "unavailable"
 
@@ -247,7 +244,7 @@ def creator_diagnostic(account, passwd_path=Path("/etc/passwd"), *, deadline=Non
         return "unavailable"
     for label in ("absent", "account-only", "complete", "mismatch", "unavailable"):
         if result.returncode == 0 and result.stdout == (label + "\n").encode():
-            return "mismatch" if label == "account-only" and deadline is None else label
+            return label
     return "unavailable"
 
 
@@ -288,11 +285,13 @@ def provision(account: Account) -> None:
             "/usr/sbin/useradd", "--no-log-init", "--uid", str(account.uid),
             "--home-dir", str(account.home),
             "--create-home", "--gid", "users", "--password", "!", "--", account.name)
-    sample = "unavailable"
+    confirmed_sample = "unavailable"
 
     def capture():
-        nonlocal sample
-        sample = creator_sample(account)
+        nonlocal confirmed_sample
+        deadline = time.monotonic() + 1
+        sample = creator_sample(account, deadline=deadline)
+        confirmed_sample = sample if time.monotonic() < deadline else "unavailable"
 
     timer = threading.Timer(45, capture)
     timer.daemon = True
@@ -306,13 +305,14 @@ def provision(account: Account) -> None:
         print("fail creator-unconfirmed", flush=True)
         raise
     finally:
-        finished_sample = sample  # A running callback may finish after cancellation.
+        finished_sample = confirmed_sample  # A running callback may finish after cancellation.
         timer.cancel()
     if not 0 <= result.returncode <= 124:
         print("fail creator-unconfirmed", flush=True)
     if result.returncode == 124:
         print(f"creator sample {finished_sample}", flush=True)
-        print(f"creator diagnostic {creator_diagnostic(account)}", flush=True)
+        phase = creator_diagnostic(account)
+        print(f"creator diagnostic {'mismatch' if phase == 'account-only' else phase}", flush=True)
         print("fail creator-timeout", flush=True)
     result.check_returncode()
     require(lookup(account) == account)

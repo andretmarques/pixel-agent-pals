@@ -527,7 +527,7 @@ def test_creator_sample(runtime):
                     (), 0, rows, b"private-ps-stderr")) as ps, \
                 patch.object(runtime, "creator_diagnostic", return_value=phase) as diagnostic, \
                 redirect_stdout(output), redirect_stderr(stderr):
-            actual = runtime.creator_sample(account)
+            actual = runtime.creator_sample(account, deadline=101)
             assert actual == label, (actual, label)
         ps.assert_called_once_with("/usr/bin/ps", "-e", "-o", "pid=,ppid=,s=,comm=", timeout=1, deadline=101)
         if label == "unavailable":
@@ -542,7 +542,7 @@ def test_creator_sample(runtime):
         with patch.object(runtime, "run", side_effect=error), \
                 patch.object(runtime, "creator_diagnostic") as diagnostic, \
                 redirect_stdout(output), redirect_stderr(stderr):
-            assert runtime.creator_sample(account) == "unavailable"
+            assert runtime.creator_sample(account, deadline=101) == "unavailable"
         diagnostic.assert_not_called()
         assert output.getvalue() == stderr.getvalue() == ""
 
@@ -573,43 +573,72 @@ def test_creator_budget(runtime):
 
         with patch.object(time, "monotonic", side_effect=lambda: now), patch.object(os, "getpid", return_value=10), \
                 patch.object(subprocess, "run", side_effect=start):
-            actual = runtime.creator_sample(account)
+            actual = runtime.creator_sample(account, deadline=101)
         assert timeouts == expected_timeouts, (timeouts, expected_timeouts)
         assert actual == expected, (actual, expected)
 
 
 def test_creator_timer(runtime):
     account = runtime.Account("pals0123456789ab", 28765, Path("/home/pals0123456789ab"))
-    for timing in ("pending", "late", "start error"):
+    rows = b"10 1 S python3\n11 10 S sudo\n12 11 S timeout\n13 12 S useradd\n"
+    observe = runtime.creator_sample
+    for timing in ("pending", "late", "start error", "on time", "late store", "missing home"):
         output, stderr = StringIO(), StringIO()
         sampling, release = threading.Event(), threading.Event()
         worker = None
+        now = 55
+        timeouts = []
 
-        def sample(candidate):
+        def start(argv, **options):
+            nonlocal now
+            timeouts.append(options["timeout"])
+            if argv[0] == "/usr/bin/ps":
+                now = 100.75
+                return subprocess.CompletedProcess(argv, 0, rows, b"private-ps-stderr")
+            assert argv == (sys.executable, "-IB", runtime.__file__, "--creator-diagnostic")
+            if now == 100.75:
+                now = 100.875
+                return subprocess.CompletedProcess(argv, 0, b"account-only\n", b"private-early-stderr")
+            phase = b"account-only\n" if timing == "missing home" else b"complete\n"
+            return subprocess.CompletedProcess(argv, 0, phase, b"private-late-stderr")
+
+        def sample(candidate, **options):
+            nonlocal now
             assert candidate == account
+            if timing in ("on time", "late store"):
+                label = observe(candidate, **options)
+                assert label == "live sleeping phase account-only"
+                if timing == "late store":
+                    now = 101.125
+                return label
             sampling.set()
             assert release.wait(5)
             return "child sleeping phase complete"
 
         def admin(*args, **options):
-            nonlocal worker
+            nonlocal now, worker
             timer.return_value.start.assert_called_once_with()
+            now = 100
             if timing == "late":
                 worker = threading.Thread(target=timer.call_args.args[1], daemon=True)
                 worker.start()
                 assert sampling.wait(5)
+            elif timing in ("on time", "late store"):
+                timer.call_args.args[1]()
+                now = 115
             return subprocess.CompletedProcess(args, 124,
                                                b"private-creator-stdout", b"private-creator-stderr")
 
         with patch.object(threading, "Timer") as timer, patch.object(runtime, "admin", side_effect=admin), \
                 patch.object(runtime, "creator_sample", side_effect=sample) as snapshot, \
-                patch.object(runtime, "creator_diagnostic", return_value="complete") as diagnostic, \
+                patch.object(time, "monotonic", side_effect=lambda: now), \
+                patch.object(os, "getpid", return_value=10), patch.object(subprocess, "run", side_effect=start), \
                 patch.object(runtime, "records", return_value=(None, None)), \
                 patch.object(runtime, "present", return_value=False), \
                 patch.object(runtime, "manager_state", return_value=b"inactive\n"), \
-                patch.object(runtime, "lookup", return_value=account), \
-                patch.object(runtime, "start_manager"), patch.object(runtime, "run_fixture"), \
-                patch.object(runtime, "retire"), redirect_stdout(output), redirect_stderr(stderr):
+                patch.object(runtime, "lookup", return_value=account) as lookup, \
+                patch.object(runtime, "start_manager") as manager, patch.object(runtime, "run_fixture") as fixture, \
+                patch.object(runtime, "retire") as retire, redirect_stdout(output), redirect_stderr(stderr):
             if timing == "start error":
                 timer.return_value.start.side_effect = RuntimeError("private-timer-start")
             try:
@@ -623,11 +652,24 @@ def test_creator_timer(runtime):
                     assert not worker.is_alive()
         timer.return_value.cancel.assert_called_once_with()
         timer.return_value.join.assert_not_called()
-        assert snapshot.call_count == int(timing == "late")
+        assert snapshot.call_count == int(timing in ("late", "on time", "late store"))
+        assert timeouts == ([1, 0.25, 1] if timing in ("on time", "late store") else [1])
+        for operation in (lookup, manager, fixture, retire):
+            operation.assert_not_called()
         assert stderr.getvalue() == ""
-        diagnostic.assert_called_once_with(account)
-        assert output.getvalue() == ("creator sample unavailable\ncreator diagnostic complete\n"
-                                     "fail creator-timeout\nfail provision\n")
+        label = "live sleeping phase account-only" if timing == "on time" else "unavailable"
+        postmortem = "mismatch" if timing == "missing home" else "complete"
+        assert output.getvalue() == (f"creator sample {label}\ncreator diagnostic {postmortem}\n"
+                                     "fail creator-timeout\nfail provision\n"), (timing, output.getvalue())
+
+
+def test_creator_diagnostic_label(runtime):
+    account = runtime.Account("synthetic", 28765, Path("/synthetic-home"))
+    raw = subprocess.CompletedProcess((), 0, b"account-only\n", b"private-stderr")
+    with patch.object(runtime, "run", return_value=raw):
+        for deadline in (None, 101):
+            actual = runtime.creator_diagnostic(account, deadline=deadline)
+            assert actual == "account-only", (deadline, actual)
 
 
 def run(runtime):
@@ -689,18 +731,16 @@ def run(runtime):
         observed["lstat error"] = observe(Account(fixture.name, fixture.uid, invalid_home))
         expected = {case: "mismatch" for case in observed}
         expected.update(empty="absent", complete="complete", malformed="unavailable",
-                        **{"invalid gid": "unavailable", "out-of-range gid": "unavailable",
+                        **{"missing home": "account-only", "invalid gid": "unavailable", "out-of-range gid": "unavailable",
                            "out-of-range uid": "unavailable", "read error": "unavailable",
                            "lstat error": "unavailable"})
         for case, (early, later) in observed.items():
-            if case == "missing home":
-                assert early == "account-only" and later == "mismatch", (early, later)
-            else:
-                assert early == later == expected[case], (case, early, later, expected[case])
+            assert early == later == expected[case], (case, early, later, expected[case])
 
     test_creator_sample(runtime)
     test_creator_budget(runtime)
     test_creator_timer(runtime)
+    test_creator_diagnostic_label(runtime)
 
     account = Account("pals0123456789ab", 28765, Path("/home/pals0123456789ab"))
     live = b"10 1 S python3\n11 10 S sudo\n12 11 S timeout\n13 12 S useradd\n"
