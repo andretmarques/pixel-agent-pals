@@ -513,6 +513,199 @@ def test_a_long_whole_log_nobody_lists_for_a_day_keeps_its_place():
         assert not starts, "listed again, it is not read from its start"
 
 
+def test_completed_large_checkpoints_are_capped_at_128():
+    with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(agents._followed, clear=True):
+        root = use_root(tmp)
+        paths = []
+        for n in range(129):
+            log = root / "projects" / f"{n}.jsonl"
+            log.touch()
+            state = agents._followed[log] = agents._Followed()
+            state.offset, state.whole = agents.READ, True
+            paths.append(log)
+        with mock.patch.object(agents, "listing", return_value=agents._Listing()):
+            agents.snapshot()
+        assert list(agents._followed) == paths[1:], f"expected 128 checkpoints, got {len(agents._followed)}"
+        assert agents.FOLLOWED_LIMIT == 128
+
+
+def _panel_read_during_pruning(reopen):
+    at = 1_700_000_000
+    prefix, suffix = _transcript_pieces(at)
+    limit, eof = len(prefix), len(prefix) + len(suffix)
+    with tempfile.TemporaryDirectory() as tmp:
+        root = use_root(tmp)
+        paths = [root / "projects" / f"{n}.jsonl" for n in range(129)]
+        old, target, trigger = paths[:3]
+        reader = _TranscriptRead(target, limit)
+        hits, errors = [], []
+        modified = agents.modified
+        started = False
+
+        def read_panel(path):
+            nonlocal started
+            if path == trigger and not started:
+                started = True
+                hits.append(agents._cached(target, panel=True)["whole"])
+            return modified(path)
+
+        def refresh():
+            try:
+                agents.snapshot()
+            except BaseException as error:
+                errors.append(error)
+
+        with _follow_fixture(reader), mock.patch.object(agents, "READ", limit), \
+                mock.patch.object(agents, "listing", return_value=agents._Listing()):
+            for path in paths:
+                path.write_bytes(prefix + suffix)
+                assert agents._cached(path, panel=True)["whole"] is False
+                if path != target or reopen:
+                    assert agents._cached(path, panel=True)["whole"] is True
+            assert agents._cached(old)["whole"] is True
+            oldest, warm = agents._followed[old], agents._digests[old]
+            if reopen:
+                with target.open("ab") as f:
+                    f.write(prefix)
+            assert target not in agents._digests
+            reader.seeks.clear()
+            with mock.patch.object(agents, "modified", read_panel):
+                worker = threading.Thread(target=refresh, daemon=True)
+                worker.start()
+                worker.join(30)
+                assert not worker.is_alive(), "checkpoint pruning must allow a panel read during metadata lookup"
+                if errors:
+                    raise errors[0]
+
+            assert hits == [not reopen]
+            assert reader.seeks[:1] == [eof if reopen else limit], reader.seeks
+            assert agents._followed[target].offset == eof + (limit if reopen else 0)
+            assert all(not state.lock.locked() for state in (*agents._followed.values(), oldest))
+            completed = sum(state.whole and state.offset >= limit for state in agents._followed.values())
+            assert completed == 128, f"expected 128 completed checkpoints, got {completed}"
+            if reopen:
+                assert list(agents._followed) == paths
+                assert agents._followed[old] is oldest and agents._digests[old] is warm
+                reader.seeks.clear()
+                resumed = agents._cached(target, panel=True)
+                assert reader.seeks == [eof + limit], reader.seeks
+                assert (resumed["whole"], resumed["tasks"], resumed["trouble"]) == (True, [at], True)
+            else:
+                assert list(agents._followed) == paths[1:]
+                assert old not in agents._digests
+
+
+def test_panel_completes_during_pruning():
+    _panel_read_during_pruning(reopen=False)
+
+
+def test_panel_reopens_during_pruning():
+    _panel_read_during_pruning(reopen=True)
+
+
+def _checkpoint_listing(folder, *paths):
+    rows = agents._Listing()
+    for path in paths:
+        sid = path.stem
+        rows.logs[sid] = path
+        rows.append({"sessionId": sid, "cwd": folder, "name": sid, "status": "idle", "pid": 1})
+    return rows
+
+
+def test_relisting_protects_the_oldest_large_checkpoint():
+    with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(agents._followed, clear=True), \
+            mock.patch.dict(agents._digests, clear=True), mock.patch.object(agents, "FOLLOWED_LIMIT", 3):
+        root = use_root(tmp)
+        locked, relisted, partial, forgotten, newest = paths = [
+            root / "projects" / f"{name}.jsonl" for name in ("locked", "relisted", "partial", "forgotten", "newest")
+        ]
+        for log in paths:
+            log.touch()
+            state = agents._followed[log] = agents._Followed()
+            state.offset, state.whole = agents.READ, log != partial
+        old = int(time.time()) - 2 * agents.KEEP_SECONDS
+        os.utime(relisted, (old, old))
+        agents._digests[relisted] = (old, {**agents.EMPTY, "whole": True})
+
+        with mock.patch.object(agents, "listing", side_effect=agents.Pending):
+            try:
+                agents.snapshot()
+            except agents.Pending:
+                pass
+            else:
+                raise AssertionError("the listing should have failed")
+        assert list(agents._followed) == paths, "a failed listing must leave recency and checkpoints intact"
+        with mock.patch.object(agents, "listing", return_value=None):
+            agents.snapshot()
+        assert list(agents._followed) == paths, "an absent listing must leave recency and checkpoints intact"
+
+        with agents._followed[locked].lock, mock.patch.object(agents, "listing", return_value=_checkpoint_listing(tmp, relisted)):
+            agents.snapshot()
+        assert locked in agents._followed, "a reader holds this checkpoint"
+        assert partial in agents._followed, "an incomplete read must keep its checkpoint"
+        assert forgotten not in agents._followed, "the first eligible unlisted checkpoint should be evicted"
+        assert list(agents._followed) == [locked, partial, newest, relisted]
+
+
+def _return_after_checkpoint_eviction(changed):
+    at = int(time.time()) - 60
+    prefix, suffix = _transcript_pieces(at)
+    with tempfile.TemporaryDirectory() as tmp:
+        root = use_root(tmp)
+        log, neighbor, newcomer = (root / "projects" / f"{name}.jsonl" for name in ("returning", "neighbor", "newcomer"))
+        for path in (log, neighbor, newcomer):
+            path.write_bytes(prefix + suffix)
+        mtime = log.stat().st_mtime
+        reader, other = (_TranscriptRead(path, len(prefix)) for path in (log, neighbor))
+
+        def counted_open(path, mode):
+            return (other if path == neighbor else reader).open(path, mode)
+
+        with _follow_fixture(reader), mock.patch.object(agents, "open", counted_open), \
+                mock.patch.object(agents, "READ", len(prefix)), mock.patch.object(agents, "FOLLOWED_LIMIT", 2), \
+                mock.patch.object(agents, "listing", return_value=_checkpoint_listing(tmp, log, neighbor)) as listing:
+            agents.snapshot()
+            agents.snapshot()
+            assert agents._digests[log][0] == mtime
+            warm = agents._digests[log][1]
+            assert (warm["whole"], warm["tasks"], warm["trouble"]) == (True, [at], True)
+            neighbor_offset = agents._followed[neighbor].offset
+
+            listing.return_value = _checkpoint_listing(tmp, newcomer, neighbor)
+            agents.snapshot()
+            agents.snapshot()
+            checkpoint, cached = log in agents._followed, log in agents._digests
+            assert agents._followed[neighbor].offset == neighbor_offset
+
+            for path in (neighbor, log) if changed else (neighbor,):
+                with path.open("ab") as f:
+                    f.write(compact(finished("fixture")).encode() + b"\n")
+                newer = path.stat().st_mtime + 2
+                os.utime(path, (newer, newer))
+            if not changed:
+                assert log.stat().st_mtime == mtime
+
+            reader.seeks.clear()
+            other.seeks.clear()
+            listing.return_value = _checkpoint_listing(tmp, log, neighbor)
+            agents.snapshot()
+            assert reader.seeks[:1] == [0], f"expected a seek to byte zero, got {reader.seeks}"
+            assert other.seeks[:1] == [neighbor_offset], other.seeks
+            assert not checkpoint and not cached, "eviction must remove the checkpoint and its digest together"
+            agents.snapshot()
+            restored = agents._digests[log][1]
+            assert (restored["whole"], restored["tasks"], restored["trouble"]) == (True, [] if changed else [at], True)
+            assert agents._followed[neighbor].offset == neighbor.stat().st_size
+
+
+def test_an_evicted_unchanged_log_reads_from_byte_zero():
+    _return_after_checkpoint_eviction(changed=False)
+
+
+def test_an_evicted_changed_log_reads_from_byte_zero():
+    _return_after_checkpoint_eviction(changed=True)
+
+
 def test_a_half_read_log_that_is_deleted_is_forgotten_on_the_next_refresh():
     with tempfile.TemporaryDirectory() as tmp, mock.patch.object(agents, "PIECE", 1000), mock.patch.object(agents, "READ", 3000):
         root = use_root(tmp)

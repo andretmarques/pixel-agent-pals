@@ -161,6 +161,7 @@ class _Followed:
     """What `follow` keeps of one log between reads. `lock` is held during a read, so only another read of the same log waits."""
     def __init__(self):
         self.lock = threading.Lock()
+        self.whole = False  # last published completion at or above READ
         self.reset()
 
     def reset(self):
@@ -170,7 +171,9 @@ class _Followed:
         self.titles = {}  # kind of title record -> its newest readable title
 
 
-_followed = {}  # log -> _Followed
+_checkpoints = threading.Lock()
+_followed = collections.OrderedDict()  # log -> _Followed, oldest listed first
+FOLLOWED_LIMIT = 128
 TITLES = {"custom-title": "customTitle", "ai-title": "aiTitle"}  # kind of record -> its key; the custom title is shown first
 FOLLOW = re.compile(b"|".join(re.escape(n) for n in (b"backgroundTaskId", b"<task-id>", b'"Bash"', *(f'"{n}"'.encode() for n in (*TITLES.values(), *STOPS)))))
 RESULT_ID = re.compile(rb'"tool_use_id"\s*:\s*"([^"\\]*)"')
@@ -221,42 +224,51 @@ def follow(path):
     last byte), return (None, False, title). A complete log with no running commands returns [] for commands.
     A missing log returns ([], False, None). Resume at the saved offset unless the log was rewritten shorter.
     A refresh forgets deleted logs and checkpoints below READ after KEEP_SECONDS without a change, keeping positive
-    checkpoints for listed logs whose current read is incomplete."""
+    checkpoints for listed logs whose current read is incomplete. It caps completed large checkpoints by listing recency."""
     try:
-        path.stat()  # a log that is gone gets no state
-        state = _followed.setdefault(path, _Followed())
-        with state.lock:
-            if path.stat().st_size < state.offset:  # rewritten shorter. Asked under the lock: another thread may have just read on
-                state.reset()
-            if not state.offset:
-                with _naming:
-                    _names.pop(path, None)  # read from its start: its first request may be another one now
-            start, whole = state.offset, True  # whole: this read reached the end of the log
-            pieces = _pieces(path, state)
-            while True:
-                try:
-                    piece = next(pieces, None)
-                except OSError:
-                    whole = False
-                    break
-                if piece is None:
-                    break
-                for line in piece.split(b"\n"):
-                    if not (FOLLOW.search(line) or state.waiting and any(i.decode(errors="replace") in state.waiting for i in RESULT_ID.findall(line))):
+        while True:
+            path.stat()  # a log that is gone gets no state
+            with _checkpoints:
+                state = _followed.get(path)
+                if state is None:
+                    state = _followed[path] = _Followed()
+            with state.lock:
+                with _checkpoints:
+                    if _followed.get(path) is not state:
                         continue
+                if path.stat().st_size < state.offset:  # rewritten shorter. Asked under the lock: another thread may have just read on
+                    state.reset()
+                if not state.offset:
+                    with _naming:
+                        _names.pop(path, None)  # read from its start: its first request may be another one now
+                start, whole = state.offset, True  # whole: this read reached the end of the log
+                pieces = _pieces(path, state)
+                while True:
                     try:
-                        rec = parse(line)
-                    except ValueError:
-                        continue  # a line cut by a piece, or text quoted inside another record
-                    if isinstance(rec, dict) and not rec.get("isSidechain"):
-                        _note(state, rec)
-                if state.offset - start >= READ:
-                    whole = False
-                    break
-            title = next((state.titles[k] for k in TITLES if k in state.titles), None)
-            if not whole:
-                return None, False, title  # None: the log was not read to its end, so nothing is known about its commands
-            return sorted(t for k, t in state.launched.items() if k not in state.finished and t), state.newest[1], title
+                        piece = next(pieces, None)
+                    except OSError:
+                        whole = False
+                        break
+                    if piece is None:
+                        break
+                    for line in piece.split(b"\n"):
+                        if not (FOLLOW.search(line) or state.waiting and any(i.decode(errors="replace") in state.waiting for i in RESULT_ID.findall(line))):
+                            continue
+                        try:
+                            rec = parse(line)
+                        except ValueError:
+                            continue  # a line cut by a piece, or text quoted inside another record
+                        if isinstance(rec, dict) and not rec.get("isSidechain"):
+                            _note(state, rec)
+                    if state.offset - start >= READ:
+                        whole = False
+                        break
+                title = next((state.titles[k] for k in TITLES if k in state.titles), None)
+                with _checkpoints:
+                    state.whole = whole and state.offset >= READ
+                if not whole:
+                    return None, False, title  # None: the log was not read to its end, so nothing is known about its commands
+                return sorted(t for k, t in state.launched.items() if k not in state.finished and t), state.newest[1], title
     except OSError:
         return [], False, None
 
@@ -312,7 +324,9 @@ _digests, KEPT = {}, 64  # path -> (mtime, digest): only the newest version of a
 def _cached(path, helper=False, *, panel=False):
     if path is None:
         return EMPTY
-    mtime, kept = modified(path), _digests.get(path)
+    mtime = modified(path)
+    with _checkpoints:
+        kept = _digests.get(path)
     if kept and kept[0] == mtime:
         return kept[1]
     if panel:
@@ -892,11 +906,27 @@ def build_snapshot():
     for sid in [k for k, v in _rooms.items() if v[1] < now - KEEP_SECONDS]:  # not on one missed listing: the agent may be back
         del _rooms[sid]
     if here:
-        # Keep long checkpoints and short ones that this refresh can resume. Forget deleted logs immediately.
-        for log, f in list(_followed.items()):
+        with _checkpoints:
+            paths = list(_followed)
+        for log in paths:
             changed = modified(log)
-            if now - changed > KEEP_SECONDS and (not changed or (f.offset < READ and (not f.offset or log not in retry))):
-                _followed.pop(log, None)
+            if now - changed > KEEP_SECONDS:
+                # Forget deleted logs immediately and keep short ones that this refresh can resume.
+                with _checkpoints:
+                    f = _followed.get(log)
+                    if f is not None and (not changed or (not f.lock.locked() and f.offset < READ and (not f.offset or log not in retry))):
+                        _followed.pop(log)
+        with _checkpoints:
+            for _, log in listed:
+                with suppress(KeyError):
+                    _followed.move_to_end(log)
+            completed = [(log, f) for log, f in _followed.items() if f.whole]
+            excess = max(0, len(completed) - FOLLOWED_LIMIT)
+            # A reader that takes a lock now must check membership before reading.
+            idle = (log for log, f in completed if not f.lock.locked())
+            for log in itertools.islice(idle, excess):
+                _followed.pop(log)
+                _digests.pop(log, None)
     with_leads(rooms, accepted.leads)
     state = {"now": now, "today": None, "tokens": None if here else tokens(now, here=False), "plan": plan(now) if here else None,
              "home": sorted(home, key=lambda a: a["name"].lower()),
