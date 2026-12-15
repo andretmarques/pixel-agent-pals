@@ -965,5 +965,9 @@ if __name__ == "__main__":
             agents._labels.clear(), agents._known.clear()  # room names outlive a test's folders
             agents._loaded[0], agents._lookup = False, None
             agents.DATA = Path(no_data.name) / "missing"
-            fn()
+            try:
+                fn()
+            except SystemExit:
+                print(f"{getattr(fn, '__module__', None) or '<unknown>'}.{name}", file=sys.stderr, flush=True)
+                raise
     print("ok")
