@@ -11,7 +11,7 @@ INSTALLS, BUILDERS = {"install", "i", "add", "remove", "uninstall", "pip"}, {"ma
 BEFORE = re.compile(r"\w+=.*|-.*|\d[\d.]*[smhd]?|[!{]|if|then|else|elif|while|until|do|time|env|sudo|nice|nohup|exec|timeout|caffeinate|xargs|rtk")  # words that may stand before the program
 SHELL = re.compile(r"(?:^|[\s;&|(/])(?:ba|da|z)?sh(?!\S)[^;&|\n]*$")
 SHELL_C = re.compile(r"\b(?:ba|da|z)?sh(?:\s+[\w+-]+)*\s+-\w*c\s*$")
-QUOTES = re.compile(r"""\$'(?:[^'\\]|\\.)*'|'[^']*'|"[^"\\]*(?:\\.[^"\\]*)*"|\\.|\$\(\([^()]*\)\)|(?<!\S)#[^\n]*""", re.S)
+QUOTES = re.compile(r"""(?<![^ \t\n;&|])\$'(?:[^'\\]|\\.)*'|'[^']*'|"[^"\\]*(?:\\.[^"\\]*)*"|\\.|\$\(\([^()]*\)\)|(?<!\S)#[^\n]*""", re.S)
 WRITTEN = re.compile(r'"[^"<$]*\$\([^"<)]*(?=<<)|(?<![^ \t\n;&|])\(\((?:[\w \t=+*<-]|\([\w \t=+*<-]*\))*\)\)|'
                      + QUOTES.pattern + r"|(?<!<)<<(?!<)-?\s*(['\"]?)([A-Za-z_]\w*)\1")  # <<EOF outside quotes or in "$(: the lines up to EOF are text, unless a shell reads them
 SHELLS = {"sh", "bash", "dash", "zsh"}
@@ -32,12 +32,11 @@ def _runs_check(command):
         start = max(0, at - 100)
         if not SHELL.search(command, start, at):
             return False
-        if not simple:
+        # A clipped prefix can hide the opener of a quote or expansion.
+        if start or not simple:
             return True
         head = command[start:at]
         separator = max(map(head.rfind, "\n;&|"))
-        if separator < 0 and start:
-            return True
         if separator >= 0:
             unquoted = QUOTES.sub(lambda token: " " * len(token[0]), head)
             if (unquoted[separator] != head[separator] or "'" in unquoted or '"' in unquoted
@@ -91,7 +90,7 @@ def _runs_check(command):
         if not ansi and m[0][0] in "\\#$":
             return " " if m[0] == "\\\n" or m[0][0] == "#" else "_"
         if SHELL_C.search(command, max(0, m.start() - 60), m.start()):
-            return f"\n{inner}\n"
+            return "_" if ansi and "\\" in inner else f"\n{inner}\n"
         if m[0][0] == '"' and "$(" in inner:
             return "_" + inner[inner.index("$("):]
         return "_" if re.search(r"[\s;&|()`]", inner) else inner
