@@ -1,0 +1,21 @@
+name: Studio layout
+on:
+  push:
+    branches: [main]
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  studio-layout:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.14"
+      - run: python3 -m pip install 'playwright==1.65.3'
+      - run: python3 -m playwright install --with-deps chromium webkit firefox
+      - run: python3 tests/check_studio_layout.py --fit-only

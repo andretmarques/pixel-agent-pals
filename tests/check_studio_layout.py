@@ -211,7 +211,7 @@ def ready(page, state, errors):
 def scene(browser, url, case, state):
     fixture_rows(state)
     current = [state]
-    accessor = ACCESSOR
+    accessor = ACCESSOR + case.get("accessor", "")
     if "mode" in case:
         from studio_bubbles import BUBBLE_ACCESSOR, instrument_seat_draw
 
@@ -241,7 +241,7 @@ def scene(browser, url, case, state):
                     source = response.text()
                     if "mode" in case:
                         source = instrument_seat_draw(source)
-                    route.fulfill(response=response, body=root_size + clock + PREAMBLE + source + accessor)
+                    route.fulfill(response=response, body=root_size + clock + PREAMBLE + case.get("input", "") + source + accessor)
                 else:
                     route.continue_()
             except Exception as error:
@@ -879,7 +879,7 @@ def check_visit_matrix(bubbles, base, observations):
     return len(original), {tag: sum(row[0] == tag for row in actual) for tag in EXTRA_COUNTS}, fallback
 
 
-def run_engine(browser, url: str, bubbles_only: bool = False) -> None:
+def run_engine(browser, url: str, suite: str = "plates") -> None:
     engine = browser.browser_type.name
     print(f"engine {engine} version={browser.version}", flush=True)
     address = urlsplit(url)
@@ -890,7 +890,12 @@ def run_engine(browser, url: str, bubbles_only: bool = False) -> None:
             if response.status != 200:
                 raise RuntimeError(f"fixture seed HTTP {response.status}")
             base = json.load(response)
-    if bubbles_only:
+    if suite == "fit":
+        from studio_fit import check_fit, check_matrix, fit_cases
+
+        cases = list(fit_cases())
+        ids = case_ids(engine, cases, 40, "fit")
+    elif suite == "bubbles":
         from studio_bubbles import WALL40, WIDE, bubble_cases
 
         cases = list(bubble_cases())
@@ -900,9 +905,11 @@ def run_engine(browser, url: str, bubbles_only: bool = False) -> None:
             raise ValueError(f"{engine}: malformed visit case table")
         wide = next(case for case in visits if case["id"] == WIDE)
         cases.append(dict(wide, id=WALL40, height=502))
-    else:
+    elif suite == "plates":
         cases = list(plate_cases())
         ids = case_ids(engine, cases, 16, "plate")
+    else:
+        raise ValueError(f"{engine}: unknown suite {suite}")
 
     faults, measured, observations = [], [], []
 
@@ -923,7 +930,9 @@ def run_engine(browser, url: str, bubbles_only: bool = False) -> None:
         tag = case["id"]
         print(f"case {engine} {tag} viewport={case['width']}x{case['height']}", flush=True)
         with measure(tag):
-            if bubbles_only:
+            if suite == "fit":
+                check_fit(browser, url, case, base, scene, require, observations)
+            elif suite == "bubbles":
                 bubble_case(browser, url, case, base, observations, measure)
             else:
                 state, expected = plate_fixture(case, base)
@@ -932,11 +941,14 @@ def run_engine(browser, url: str, bubbles_only: bool = False) -> None:
         measured.append(tag)
     with measure("matrix"):
         coverage(measured, [case["id"] for case in cases], "matrix cases")
-        if bubbles_only:
+        if suite == "fit" and not faults:
+            summary = check_matrix(observations, coverage)
+            print(f"{engine} fit_cases={len(ids)} {summary} faults={len(faults)}", flush=True)
+        elif suite == "bubbles":
             original, extras, fallback = check_visit_matrix(cases, base, observations)
             print(f"{engine} bubble_cases={len(ids)} visit_cases={len(visits)} checked_settled_visits={original}"
                   f" extras={extras} witness_visible=41 witness_fallback={fallback} faults={len(faults)}", flush=True)
-    if not bubbles_only:
+    if suite == "plates":
         with measure("coordinator-slot"):
             check_coordinator_slot(browser, url, base)
             print(f"  coordinator-slot {engine} passed", flush=True)
@@ -948,9 +960,14 @@ def run_engine(browser, url: str, bubbles_only: bool = False) -> None:
 def main() -> int:
     parser = Arguments(description=__doc__)
     parser.add_argument("engine", nargs="?", choices=ENGINES)
+    parser.set_defaults(suite="plates")
     modes = parser.add_mutually_exclusive_group()
-    modes.add_argument("--plates-only", action="store_true", help="Run the plate matrix (default)")
-    modes.add_argument("--bubbles-only", action="store_true", help="Run the activity and visit matrices")
+    modes.add_argument("--plates-only", dest="suite", action="store_const", const="plates",
+                       help="Run the plate matrix (default)")
+    modes.add_argument("--bubbles-only", dest="suite", action="store_const", const="bubbles",
+                       help="Run the activity and visit matrices")
+    modes.add_argument("--fit-only", dest="suite", action="store_const", const="fit",
+                       help="Run the fit and Home Screen matrix")
     key = secrets.token_urlsafe(16)
     faults = []
     try:
@@ -964,7 +981,7 @@ def main() -> int:
                 except Exception as error:
                     raise RuntimeError(f"{engine} launch: {error}") from error
                 try:
-                    run_engine(browser, url, args.bubbles_only)
+                    run_engine(browser, url, args.suite)
                 except LayoutFault as error:
                     faults.append(str(error))
                 finally:
