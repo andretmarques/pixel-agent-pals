@@ -583,7 +583,6 @@ def test_creator_budget(runtime):
 @contextmanager
 def mock_skeleton(runtime):
     paths = []
-
     def allocate(*, dir):
         assert dir == "/tmp"
         path = Path(mkdtemp(dir=root))
@@ -592,6 +591,7 @@ def mock_skeleton(runtime):
 
     with TemporaryDirectory() as root, patch.object(runtime, "mkdtemp", side_effect=allocate):
         yield paths
+    assert not Path(root).exists(), "mock skeleton root leaked"
 
 
 def test_creator_timer(runtime, timings=("pending", "late", "start error", "on time", "late store", "missing home",
