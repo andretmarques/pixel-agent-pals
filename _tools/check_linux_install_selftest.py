@@ -6,7 +6,7 @@ import re
 import subprocess
 import sys
 import time
-from contextlib import redirect_stderr, redirect_stdout
+from contextlib import contextmanager, redirect_stderr, redirect_stdout
 from io import StringIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -100,6 +100,15 @@ def fails(action, errors=(RuntimeError,)):
     raise AssertionError("invalid fixture passed")
 
 
+@contextmanager
+def mock_claude_lookup(runtime, stub):
+    exists = Path.exists
+    system_paths = (Path("/opt/homebrew/bin/claude"), Path("/usr/local/bin/claude"))
+    with patch.object(Path, "exists", lambda path: path not in system_paths and exists(path)), \
+            patch.object(runtime.shutil, "which", side_effect=[None, str(stub)]):
+        yield
+
+
 def test_install_both(runtime):
     with TemporaryDirectory() as root:
         home = Path(root)
@@ -160,7 +169,7 @@ def test_install_both(runtime):
 
             with patch.object(Path, "home", return_value=home), patch.object(Path, "read_bytes", read), \
                     patch.dict(os.environ, env, clear=True), patch.object(runtime, "command_env", env), \
-                    patch.object(runtime.shutil, "which", side_effect=[None, str(stub)]), \
+                    mock_claude_lookup(runtime, stub), \
                     patch.object(runtime, "unit_properties", return_value=dict(LoadState="not-found", ActiveState="inactive")), \
                     patch.object(runtime, "install", side_effect=install), \
                     patch.object(runtime, "service", return_value=PID) as service, \
@@ -189,13 +198,50 @@ TIDE = dict(id="tide", family="codex-sol", message="The tide is rising.")
 GARDEN_PATH, TIDE_PATH = "agent/claude-desk.json", "agent/tide.json"
 
 
+def test_single_publication_clock_rollback(runtime):
+    assets = {"studio.css": "text/css", "studio.js": "text/javascript", "art.js": "text/javascript"}
+    for mode, desk, detail in (("codex", "tide", TIDE), ("claude", "garden", GARDEN)):
+        for stamp in (11, 10):
+            with TemporaryDirectory() as root:
+                home = Path(root)
+                if mode == "claude":
+                    claude = home / ".claude"
+                    (claude / "projects").mkdir(parents=True)
+                    (claude / "listing.json").write_bytes(b"[]")
+                    (claude / "listing-called").write_bytes(b"called\n")
+                states = iter((snapshot(10), snapshot(12), snapshot(stamp, desk)))
+
+                def fetch(port, key, path, deadline, status=200):
+                    if status == 404:
+                        return "application/json", b"{}"
+                    if path in ("", "scan"):
+                        return "text/html", b"<html>"
+                    if path in assets:
+                        return assets[path], path.encode()
+                    value = next(states) if path == "state.json" else detail
+                    return "application/json", json.dumps(value).encode()
+
+                with patch.object(Path, "home", return_value=home), patch.object(runtime, "fetch", side_effect=fetch), \
+                        patch.object(runtime, "archive_member", side_effect=lambda _, name: Path(name).name.encode()), \
+                        patch.object(runtime, "pause"), redirect_stdout(StringIO()) as output:
+                    def observe():
+                        return runtime.observe(PORT, KEY, home / "source.tar.gz", (runtime.CASES[mode],))
+
+                    if stamp == 11:
+                        assert len(observe()) == 2
+                    else:
+                        fails(observe)
+                        assert output.getvalue().endswith("fail desk\n")
+                    assert next(states, None) is None
+
+
 def test_publication(runtime):
     cases = (runtime.CASES["claude"], runtime.CASES["codex"])
     seed_garden, seed_tide = runtime.seed_claude, runtime.seed
     wrong = "A" + KEY[1:]
     for fault in ("", "pending", "error", "nonfinite", "malformed", "listing", "projects", "codex", "uncalled",
-                  "same time", "missing Garden", "state leak", "panel leak", "crossed ID", "Garden draft",
-                  "earlier Tide", "wrong key", "stalled"):
+                  "same time", "clock rollback", "missing Garden", "state leak", "panel leak", "crossed ID",
+                  "Garden draft", "earlier Tide", "wrong key", "stalled"):
         with TemporaryDirectory() as root:
             home = Path(root)
             claude, codex = home / ".claude", home / ".codex"
@@ -223,7 +269,7 @@ def test_publication(runtime):
             add(GARDEN_PATH, {}, status=404)
             add(TIDE_PATH, {}, status=404)
             requests.append("garden")
-            add("state.json", snapshot(1))
+            add("state.json", snapshot(3 if fault == "clock rollback" else 1))
             add("state.json", snapshot(1 if fault == "same time" else 2, "garden"))
             add(GARDEN_PATH, dict(GARDEN, message="Garden draft") if fault == "Garden draft" else GARDEN)
             requests.append("tide")
@@ -281,7 +327,7 @@ def test_publication(runtime):
 
 def test_reopen_both(runtime):
     cases = (runtime.CASES["claude"], runtime.CASES["codex"])
-    for fault in ("", "desk", "message", "pid", "environment", "port", "key", "regression", "stall", "root"):
+    for fault in ("listener", "", "desk", "message", "pid", "environment", "port", "key", "regression", "stall", "root"):
         with TemporaryDirectory() as root:
             home = Path(root)
             data, cli, _, _ = runtime.service_paths(home)
@@ -333,13 +379,16 @@ def test_reopen_both(runtime):
             with patch.object(Path, "home", return_value=home), patch.object(Path, "read_bytes", read), \
                     patch.object(runtime, "run", side_effect=open_cli), patch.object(runtime, "fetch", side_effect=fetch), \
                     patch.object(runtime, "main_pid", side_effect=[PID, PID + (fault == "pid"), PID, PID]), \
+                    patch.object(runtime, "listening", return_value=fault != "listener") as listening, \
                     patch.object(runtime, "pause", side_effect=[None, None, TimeoutError]):
                 if fault:
                     fails(lambda: runtime.reopen(PORT, KEY, PID, cases), (RuntimeError, ValueError, TimeoutError))
                 else:
                     runtime.reopen(PORT, KEY, PID, cases)
-                    assert paths == ["state.json", GARDEN_PATH, TIDE_PATH] * 3
                     assert not (home / "absent-codex").exists() and not (home / "absent-claude").exists()
+                if fault in ("", "listener"):
+                    assert paths == ["state.json", GARDEN_PATH, TIDE_PATH] * 3
+                    listening.assert_called_once_with(PID, PORT)
 
 
 def test_cleanup_both(runtime):
@@ -399,7 +448,7 @@ def test_cleanup_both(runtime):
             record = SimpleNamespace(pw_dir=str(home), pw_uid=os.getuid())
             with patch.object(Path, "home", return_value=home), patch.object(Path, "read_bytes", read), \
                     patch.dict(os.environ, env, clear=True), patch.object(runtime, "command_env", env), \
-                    patch.object(runtime.shutil, "which", side_effect=[None, str(stub)]), \
+                    mock_claude_lookup(runtime, stub), \
                     patch.object(runtime, "unit_properties", side_effect=[
                         dict(LoadState="not-found", ActiveState="inactive"),
                         dict(ActiveState="active" if fault == "active" else "inactive")]), \
@@ -541,6 +590,7 @@ def run(runtime):
     test_desks(runtime)
     test_modes(runtime)
     test_install_both(runtime)
+    test_single_publication_clock_rollback(runtime)
     test_publication(runtime)
     test_reopen_both(runtime)
     test_cleanup_both(runtime)

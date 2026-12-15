@@ -759,7 +759,8 @@ def observe(port: int, key: str, archive: Path, cases: tuple[Case, ...]) -> dict
                     previous = now
                     break
                 require(desk_matches(row, *cases[:index]) if index else not row["rooms"])
-                previous = now
+                if both:
+                    previous = now
                 pause(deadline)
             if index + 1 < len(cases):
                 detail = read_detail(port, key, deadline, item)
@@ -776,6 +777,7 @@ def observe(port: int, key: str, archive: Path, cases: tuple[Case, ...]) -> dict
 
 def reopen(port: int, key: str, pid: int, cases: tuple[Case, ...]) -> None:
     home = Path.home()
+    both = len(cases) == 2
     _, cli, _, _ = service_paths(home)
     missing = (home / "absent-codex", home / "absent-claude")
     absent = (*missing, home / ".codex") if cases == (CASES["claude"],) else missing
@@ -792,7 +794,7 @@ def reopen(port: int, key: str, pid: int, cases: tuple[Case, ...]) -> None:
         require(main_pid(deadline) == pid)
         row = state(port, key, deadline, cases[0])
         require(row["now"] is not None and desk_matches(row, *cases))
-        if len(cases) == 2:
+        if both:
             require(all(case.reply not in json.dumps(row) for case in cases))
         read_replies(port, key, deadline, cases)
         if previous is None:
@@ -801,6 +803,8 @@ def reopen(port: int, key: str, pid: int, cases: tuple[Case, ...]) -> None:
             require(main_pid(deadline) == pid and proc_env.read_bytes() == before
                     and not any(present(path) for path in absent))
             require(saved_link(result.stdout) == (port, key))
+            if both:
+                require(listening(pid, port))
             return
         else:
             require(row["now"] == previous)
