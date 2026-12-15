@@ -296,32 +296,88 @@ def _panel_paths(text):
     if "/" not in text or ("?" not in text and "#" not in text):
         return text
 
-    def strip_suffix(match):
-        token = match[1] or match[0]
-        slash = token.find("/")
-        if slash < 0:
-            return match[0]
-        suffix = re.search(r"[?#]", token[slash:])
-        if not suffix:
-            return match[0]
-        cut = slash + suffix.start()
-        path = token[:cut]
-        # A password can contain all three delimiters before the at-sign.
-        start = token.lstrip("]([<{\"'`*_")
-        if ("://" in path or BARE.match(start)
-                or (re.search("[:：﹕]", path) and any(c in token for c in AT))):
-            return match[0]
-        if start.startswith("//"):
-            if not start.startswith("///"):
-                return match[0]
-            path = path[:slash] + "/" + path[slash:].lstrip("/")
-        if match[1]:
-            return match[0][0] + path + match[0][-1]
-        marks = "*_" if token.startswith(("*", "_")) else ""
-        tail = token[cut:]
-        return path + tail[len(tail.rstrip(")]}>\"'`.,;:!?" + marks)):]
+    def strip_suffix(token, quoted=False):
+        body = token.lstrip("(<{*_")
+        outer = token[:len(token) - len(body)]
+        suffix = re.search(r"[?#]", body)
+        if not suffix or "/" not in body:
+            return token
+        cut = suffix.start()
+        path = body[:cut]
+        site = LOCATIONS.match(body)
+        if site and site["address"] and site.start("address") < cut:
+            return token
+        if "://" in path or body.startswith(("[", "![")):
+            return None
+        # A bare password may contain /, ? and #. A path can also carry an
+        # email in its query, so a site beyond the cut is ambiguous there.
+        login = BARE.match(body)
+        if login:
+            if quoted and path.startswith("/") and not path.startswith("//"):
+                return None
+            if login.start("address") < cut or "/" not in re.split("[:：﹕]", path, 1)[0]:
+                return token
+            return None
+        if re.search("[:：﹕]", path) and any(c in body[cut:] for c in AT) and re.search(_LOGIN, body[:cut + 1]):
+            return None
+        if path.startswith("///"):
+            path = "/" + path.lstrip("/")
+        elif path.startswith("//") and len(path) > 2 and BARE.match(body, 2):
+            return token
+        tail = body[cut:]
+        if quoted:
+            return outer + path
+        marks = "*_" if outer.startswith(("*", "_")) else ""
+        end = tail.rstrip(")]}>.,;:!?" + marks)
+        punctuation = []
+        depth = len(outer)
+        for char in tail[len(end):]:
+            if char in OPENS:
+                if not depth or outer[depth - 1] != OPENS[char]:
+                    continue
+                depth -= 1
+            punctuation.append(char)
+        return outer + path + "".join(punctuation)
 
-    return re.sub(QUOTED.pattern + r"|\S+?(?=\]\(|\s|$)", strip_suffix, text)
+    parts = []
+    opening = re.compile(r"""[(<{*_]*(["'`])(?=[^\s"'`]*/)""")
+    boundary = re.compile(r"[])}>.,;:!?*_]*(?=\s|$)")
+    span = re.compile(r"\s+|\S+")
+    pos = 0
+    while pos < len(text):
+        link = LINKS.match(text, pos)
+        if link:
+            label = link[1]
+            target = text[link.end(1) + 2:link.end() - 1]
+            if ("[" in label or "(" in target or "\n" in label or opening.search(label)
+                    or not boundary.match(text, link.end())):
+                return ""
+            words = [strip_suffix(word) for word in re.split(r"(\s+)", label)]
+            target = strip_suffix(target)
+            if None in words or target is None:
+                return ""
+            parts.extend((text[pos:link.start(1)], "".join(words), "](", target, ")"))
+            pos = link.end()
+            continue
+        quoted = opening.match(text, pos)
+        if quoted:
+            quote = quoted[1]
+            end = text.find(quote, quoted.end())
+            if end < 0 or not boundary.match(text, end + 1) or "\n" in text[pos:end]:
+                return ""
+            path = strip_suffix(text[quoted.end():end], quoted=True)
+            if path is None:
+                return ""
+            parts.extend((quoted[0], path, quote))
+            pos = end + 1
+            continue
+        word = span.match(text, pos)
+        cleaned = strip_suffix(word[0])
+        if cleaned is None:
+            return ""
+        parts.append(cleaned)
+        pos = word.end()
+    return "".join(parts)
 
 
 def _panel_source(text):

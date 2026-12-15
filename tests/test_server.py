@@ -592,7 +592,7 @@ def test_keyed_panel_text():
 
 def test_keyed_panel_paths():
     import clean
-    from test_agents import user
+    from test_agents import user, within
     from test_codex import asked, ev, write_log
     from test_refresh_availability import claude_log, keyed, studio
 
@@ -620,12 +620,93 @@ def test_keyed_panel_paths():
     assert clean.panel_text(clean.title_text("Read /a/notes#part"), clean.request_text("Read /b/notes?q=1"),
                             "Desk") == {"title": "Read notes"}
 
+    for value, title, headline in _panel_paths():
+        assert clean.title_text(value) == title, value
+        assert clean.request_text(value) == (headline or ""), value
+    with within(1):
+        for value, expected in (("[" * 100000 + "/api/recipes?q=x", None),
+                                ("/" * 100000 + "api/recipes?q=x", "recipes"),
+                                ('"/api/recipes?q=' + "'" * 100000, None)):
+            assert clean.title_text(value) == expected
+            assert clean.request_text(value) == (expected or "")
+
+
+def _panel_paths():
+    paths = [
+        ("///api/exports/notes?token=fixture", "notes"),
+        ("///api/exports/notes#part", "notes"),
+        ("///api/exports/recipes?token=fixture", "recipes"),
+        ("///api/recipes?token=fixture", "recipes"),
+        ("////api/recipes#fixture", "recipes"),
+        ("///api/exports/recipes?token=fixture-query", "recipes"),
+        ("////api/exports/recipes#fixture-query", "recipes"),
+        ("/api/http://foo?token=fixture", None),
+        ("/api/users:123?token=fixture&to=a@foo.example", "users:123"),
+        ("/api:exports/recipes?token=x@fixture-query.example", None),
+        ('"/api/recipes?next=a\'fixture-tail"', '"recipes"'),
+        ("'/api/recipes?next=a\"fixture-tail'", "'recipes'"),
+        ("/api/recipes?next=/a](/fixture-tail", "recipes"),
+        ("/api/recipes", "recipes"),
+        ('"./api/recipes?x=a b"', '"./api/recipes"'),
+        ('"https://bot:fake@reports.example/path?q=x"', '"reports.example"'),
+        ('"//bot:fake@reports.example/path?q=x"', '"reports.example"'),
+        ('"bot:fa/ke?x#z@reports.example/path"', '"reports.example"'),
+        ('"/api/bot:fake@reports.example/path?q=x"', None),
+        ('"/api/recipes?x=a"tail"', None),
+        ('("/my notes/recipes?x=a b")', '("recipes")'),
+        ("(/api/recipes?next=(a))", "(recipes)"),
+        ("/api/users:123?url=https://a@foo.example", "users:123"),
+        ("/api/recipes?next=/a](/fixture-tail)", "recipes"),
+        ("/api/recipes?x=a[abc](url)", "recipes"),
+        ('"/api/recipes?next=a\'fixture-tail', None),
+        ("'/api/recipes?next=a\"fixture-tail", None),
+        ("[/api/recipes?x=a/b](missing", None),
+        ('["/api/recipes?q=a tail"](url)', None),
+        ("[nested [label](/api/recipes?q=x)](url)", None),
+        ('"/api/recipes?q=a!"', '"recipes"'),
+        ("[/api/recipes?q=x](url)tail", None),
+        ("/bot:fa/ke?x#z@reports.example/path", None),
+        ("https://bot:fake@reports.example/path?q=x", "reports.example"),
+        ("//bot:fake@reports.example/path?q=x", "reports.example"),
+        ("//reports.example/path?q=x", "//reports.example"),
+        ("/api/bot:fake@reports.example/path?q=x", "reports.example"),
+        ("bot:fa/ke?x#z@reports.example/path", "reports.example"),
+        ("user:p/ss@example.com/KEY", "example.com"),
+        ("u:p?s#s@a.co/KEY", "a.co"),
+    ]
+    decimal = str.maketrans({c: f"&#{ord(c)};" for c in "/?#:@&'\"]("})
+    for path, leaf in paths:
+        for form in (path, path.translate(decimal)):
+            for before, after in (("", ""), ("Open ", " today"), ("Read ", "")):
+                expected = before + leaf + after if leaf else None
+                yield before + form + after, expected, expected
+    for value, title, headline in [
+        ("Open [see /api/recipes?x=a/b](https://reports.example/a) today",
+         "Open [see recipes](reports.example) today", "Open see recipes today"),
+        ("Open [/api/recipes?x=a/b](https://reports.example/a) today",
+         "Open [recipes](reports.example) today", "Open recipes today"),
+        ("Open [recipe notes](https://bot:fake@reports.example/path?q=x) today",
+         "Open [recipe notes](reports.example) today", "Open recipe notes today"),
+        ("Open /api/recipes?x=a. Next task", "Open recipes. Next task", "Open recipes."),
+        ("Open /api/recipes?x=a! Next task", "Open recipes! Next task", "Open recipes!"),
+    ]:
+        yield value, title, headline
+        yield value.translate(decimal), title, headline
+    for mark in ("&#35;", "&#x23;", "&#63;", "&amp;#63;", "&#6\u200b3;"):
+        yield "Open /api/recipes" + mark + "fixture today", "Open recipes today", "Open recipes today"
+    for path, leaf in [
+        ("&quot;/api/recipes?x=a' tail&quot;", '"recipes"'),
+        ('&#39;/api/recipes?x=a" tail&#39;', "'recipes'"),
+        ("/api/recipes?next=/a&#93;&#40;/fixture-tail", "recipes"),
+        ("/api/users:123?to=a&#64;foo.example", "users:123"),
+        ("/api/recipes?x=a, then read /api/notes#f", "recipes, then read notes"),
+        ("/api/recipes?x=" + "a" * 4001 + "@foo.example", "recipes"),
+    ]:
+        yield "Open " + path + " today", "Open " + leaf + " today", "Open " + leaf + " today"
+
 
 def test_keyed_panel_controls():
     import clean
-    from test_agents import compact, user
-    from test_codex import asked, item, write_log
-    from test_refresh_availability import claude_log, keyed, studio
 
     phrase = "Review recipe import before the community cookbook goes live."
     address = "https://bot:fake@reports.example/path?q=hidden"
@@ -657,19 +738,37 @@ def test_keyed_panel_controls():
               ("Which recipe?", "Which recipe?"), ("Read # Notes today", "Read # Notes today"),
               ("Open /local/notes/recipe.md today", "Open recipe.md today"),
               ("check " * 800, ("check " * 9).strip() + "…"), ("x" * 4001, "x" * 59 + "…")]
+    cases += [("x" * n, "x" * n if n <= 60 else "x" * 59 + "…") for n in (59, 60, 61, 4000)]
+    matrix = [(value, expected, expected) for value, expected in cases] + list(_panel_paths())
+    for start in range(0, len(matrix), 50):
+        _check_panel_fields(matrix[start:start + 50], phrase)
+
+
+def _check_panel_fields(cases, phrase):
+    from test_agents import compact, user
+    from test_codex import asked, item, write_log
+    from test_refresh_availability import claude_log, keyed, studio
+
     with studio() as (root, home, run, get):
         deadline = time.monotonic() + 10
         path = claude_log(root, run, root, [], sid="one")
         (agents.SESSIONS / "one.json").write_text('{"sessionId":"one","nameSource":"derived"}')
         index = home / "session_index.jsonl"
-        for field in ("title", "request", "fallback"):
-            for value, expected in cases:
+        for field in ("title", "request", "fallback", "previous"):
+            previous = field == "previous"
+            rows = [("/api/http://foo?token=fixture", None, "Earlier request")] if previous else cases
+            for value, heading, headline in rows:
+                expected = heading if field == "title" else headline
                 broken = "\n" in value and "fake" not in value and "fa\nke" in value and field == "request"
                 blocks = ([{"type": "text", "text": part} for part in value.split("\n")] if broken else None)
                 claude_user = user(blocks if blocks is not None else value)
                 codex_user = item("UserMessage", 1, content=blocks) if blocks is not None else asked(value)
                 title = value if field == "title" else phrase
-                records = [] if field == "title" else [claude_user]
+                records = [user("Safe request")] if field == "title" else [claude_user]
+                codex_records = [asked("Safe request")] if field == "title" else [codex_user]
+                if previous:
+                    records.insert(0, user("Earlier request"))
+                    codex_records.insert(0, asked("Earlier request"))
                 if field != "fallback":
                     records.append({"type": "ai-title", "aiTitle": title})
                     index.write_text(json.dumps({"id": "two", "thread_name": title}) + "\n")
@@ -678,14 +777,17 @@ def test_keyed_panel_controls():
                 path.write_text("")
                 agents.follow(path)
                 path.write_text("".join(compact(record) + "\n" for record in records))
-                write_log(home, "two", [] if field == "title" else [codex_user], time.time())
+                write_log(home, "two", codex_records, time.time())
                 board.refresh()
                 for sid in ("one", "two"):
                     detail = keyed(get, f"agent/{sid}.json", deadline)
-                    key = "title" if field == "fallback" else field
-                    assert detail.get(key) == expected, (sid, field, value[:100], detail.get(key))
-                    if field == "request":
-                        assert "title" in detail
+                    key = "request" if field in ("request", "previous") else "title"
+                    assert (key in detail) == (expected is not None) and detail.get(key) == expected, (
+                        sid, field, value[:100], detail.get(key), expected)
+                    if field == "title":
+                        assert detail["request"] == "Safe request"
+                    if field in ("request", "previous"):
+                        assert detail["title"] == "Review recipe import before the community cookbook goes…"
                     if field == "fallback":
                         assert "request" not in detail
                     if value.startswith(phrase):
