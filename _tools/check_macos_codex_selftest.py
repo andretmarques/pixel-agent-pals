@@ -1,4 +1,5 @@
 """Mocked checks for native installs that include Codex."""
+import ctypes
 import errno
 import io
 import json
@@ -10,7 +11,7 @@ import subprocess
 import sys
 import tarfile
 import unittest
-from contextlib import redirect_stdout
+from contextlib import contextmanager, redirect_stdout
 from io import StringIO
 from pathlib import Path
 from types import SimpleNamespace
@@ -36,6 +37,126 @@ class CodexChecks(unittest.TestCase):
                     setup.assert_not_called()
                     self.assertIn("skipped cleanup", output.getvalue().splitlines())
 
+    def record_default_pin(self, runner, path, value, pins):
+        roots = [Path(".codex")]
+        if runner.mixed:
+            roots.extend((Path(".claude"), Path(".claude/projects")))
+        if path in [runner.home / name for name in roots]:
+            self.assertEqual(pins.keys(), set(roots), "final pin preceded scratch directory pins")
+        elif path in [runner.root / name for name in roots]:
+            pins.setdefault(path.relative_to(runner.root), value)
+
+    def check_exclusive(self):
+        fixtures = self.runtime.fixtures
+        for error in (0, errno.EEXIST, errno.ENOTSUP):
+            with self.subTest(rename_errno=error), patch.object(ctypes, "CDLL") as library, \
+                 patch.object(ctypes, "get_errno", return_value=error) as get_errno:
+                rename = library.return_value.renameatx_np
+                rename.return_value = -1 if error else 0
+                if error:
+                    with self.assertRaises(OSError) as exc:
+                        fixtures.rename_exclusive(31, 47, ".codex")
+                    self.assertEqual(exc.exception.errno, error)
+                    get_errno.assert_called_once_with()
+                else:
+                    fixtures.rename_exclusive(31, 47, ".codex")
+                    get_errno.assert_not_called()
+                library.assert_called_once_with(None, use_errno=True)
+                self.assertEqual(rename.argtypes,
+                                 (ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint))
+                self.assertIs(rename.restype, ctypes.c_int)
+                rename.assert_called_once_with(31, b".codex", 47, b".codex", 4)
+
+    def move_into_home(self, runner, src_fd, dst_fd, name):
+        fixtures = self.runtime.fixtures
+        self.assertIn(name, (".codex", ".claude"))
+        self.assertEqual(fixtures.fingerprint(os.fstat(src_fd), None), runner.scratch)
+        self.assertEqual(fixtures.fingerprint(os.fstat(dst_fd), None), runner.home_pin)
+        self.assertFalse(os.path.lexists(runner.home / name))
+        os.rename(name, name, src_dir_fd=src_fd, dst_dir_fd=dst_fd)
+
+    @contextmanager
+    def default_moves(self, runner, scenario, pins):
+        runtime = self.runtime
+        fixtures = runtime.fixtures
+        roots = [".codex", ".claude"] if runner.mixed else [".codex"]
+        completed, attempted, staged, descriptors = [], [], {}, set()
+        real_open, pinned_dir, empty_claude = os.open, fixtures.pinned_dir, runner.empty_claude
+        final_dirs = set()
+
+        def capture_open(path, flags, *args, **kwargs):
+            fd = real_open(path, flags, *args, **kwargs)
+            if flags & os.O_DIRECTORY or path == "listing.json":
+                descriptors.add(fd)
+            return fd
+
+        def move(src_fd, dst_fd, name):
+            self.assertEqual(name, roots[len(attempted)])
+            self.assertEqual(fixtures.fingerprint(os.fstat(src_fd), None), runner.scratch)
+            self.assertEqual(fixtures.fingerprint(os.fstat(dst_fd), None), runner.home_pin)
+            attempted.append(name)
+            if len(attempted) == 1:
+                staged.update((leaf, runtime.tree(runner.root / leaf)) for leaf in roots)
+                for entries in staged.values():
+                    self.assertEqual(entries["."][3], stat.S_IFDIR | 0o700)
+                self.assertEqual(staged[".codex"], {".": pins[Path(".codex")]})
+                self.assertEqual(staged[".codex"], runner.empty)
+                if runner.mixed:
+                    claude = staged[".claude"]
+                    self.assertEqual(claude["."], pins[Path(".claude")])
+                    self.assertEqual(claude["projects"], pins[Path(".claude/projects")])
+                    self.assertEqual(claude, runner.claude_empty)
+                    self.assertEqual(set(claude), {".", "projects", "listing.json"})
+                    self.assertEqual(claude["listing.json"][3:], (stat.S_IFREG | 0o600, b"[]"))
+                    self.assertEqual(claude["projects"][3], stat.S_IFDIR | 0o700)
+            if scenario == f"{name[1:]} occupied":
+                raise FileExistsError(errno.EEXIST, "mock occupied destination")
+            if scenario == "unsupported":
+                raise OSError(errno.ENOTSUP, "mock unsupported exclusive move")
+            self.move_into_home(runner, src_fd, dst_fd, name)
+            completed.append(name)
+
+        def verify_dir(stack, pin, path, expected, *, parent=None):
+            fd = pinned_dir(stack, pin, path, expected, parent=parent)
+            if parent is not None:
+                final_dirs.add(path)
+            return fd
+
+        def verify_claude():
+            self.assertIn(runner.claude_root / "projects", final_dirs, "final projects descriptor was not verified")
+            empty_claude()
+
+        with patch.object(os, "open", side_effect=capture_open), \
+             patch.object(os, "rename", wraps=os.rename) as rename, \
+             patch.object(fixtures, "rename_exclusive", side_effect=move), \
+             patch.object(fixtures, "pinned_dir", side_effect=verify_dir), \
+             patch.object(runner, "empty_claude", side_effect=verify_claude):
+            yield
+            for fd in descriptors:
+                with self.assertRaises(OSError) as exc:
+                    os.fstat(fd)
+                self.assertEqual(exc.exception.errno, errno.EBADF)
+            if scenario == "unsupported" or scenario.endswith((" occupied", " inode")):
+                self.assertEqual(rename.call_count, len(completed), "unexpected fallback rename")
+        if scenario in ("clean", "banner", "claude occupied", "claude inode", "projects inode") or scenario.startswith("late ") \
+                or scenario in ("CLAUDE_CONFIG_DIR", "CODEX_HOME"):
+            self.assertEqual(attempted, roots)
+        elif scenario in ("codex occupied", "codex inode", "unsupported", "extra", "replaced"):
+            self.assertEqual(attempted, [".codex"])
+        else:
+            self.assertEqual(attempted, [])
+        if scenario in ("clean", "unsupported") or scenario.endswith((" occupied", " inode")):
+            for name in roots:
+                if name in completed:
+                    self.assertFalse((runner.root / name).exists())
+                    self.assertEqual(runtime.tree(runner.home / name), staged[name])
+                else:
+                    self.assertFalse(os.path.lexists(runner.home / name))
+                    self.assertEqual(runtime.tree(runner.root / name), staged[name])
+
+    def changed_inode(self, value):
+        return value[0], value[1] + 1, *value[2:]
+
     def test_default(self):
         runtime = self.runtime
         installer = b"fixture installer"
@@ -45,7 +166,7 @@ class CodexChecks(unittest.TestCase):
             entry.size = len(installer)
             payload.addfile(entry, io.BytesIO(installer))
         for scenario in ("clean", "label", "harbor", "existing", "link", "foreign", "extra", "replaced",
-                         "settings", "command", "fallback", "override"):
+                         "settings", "command", "fallback", "override", "codex occupied", "unsupported", "codex inode"):
             home = self.root / scenario
             home.mkdir()
             source = home / ".codex"
@@ -58,6 +179,7 @@ class CodexChecks(unittest.TestCase):
             if scenario == "fallback":
                 target.parent.mkdir(parents=True)
             real_pin, real_info = runtime.pin, runtime.info
+            pins = {}
 
             def free_port():
                 if scenario in ("existing", "foreign"):
@@ -78,6 +200,10 @@ class CodexChecks(unittest.TestCase):
 
             def pin(path, kind):
                 value = real_pin(path, kind)
+                self.record_default_pin(runner, path, value, pins)
+                if scenario == "codex inode" and path == source:
+                    changed.append(path)
+                    return self.changed_inode(value)
                 if path == source and not (source / "added").exists() and not (home / "old").exists():
                     if scenario == "extra":
                         (source / "added").write_bytes(b"occupied")
@@ -110,7 +236,8 @@ class CodexChecks(unittest.TestCase):
                 return subprocess.CompletedProcess(args, 0, b"It shows your Codex sessions.\n" +
                     f"The studio: http://localhost:7357/{'A' * 22}/\n".encode(), b"")
 
-            with self.subTest(scenario=scenario), redirect_stdout(StringIO()), \
+            changed = []
+            with self.subTest(scenario=scenario), redirect_stdout(StringIO()), self.default_moves(runner, scenario, pins), \
                  patch.dict(os.environ, {"USER": "host", "PATH": str(bin_dir)}, clear=True), \
                  patch.object(runtime, "git", return_value=archive.getvalue()) as git, \
                  patch.object(runtime.r, "free_port", side_effect=free_port), \
@@ -118,25 +245,35 @@ class CodexChecks(unittest.TestCase):
                  patch.object(runtime, "label_absent", return_value=scenario != "label"), \
                  patch.object(runtime, "pin", side_effect=pin), patch.object(runtime, "info", side_effect=info), \
                  patch("pathlib.Path.home", return_value=home), patch.object(runner, "identity"), \
-                 patch.object(runtime, "invoke", side_effect=install) as invoke:
+                 patch.object(runtime, "invoke", side_effect=install) as invoke, patch.object(runtime, "probe") as probe:
                 if scenario == "clean":
                     runner.install()
+                    self.assertEqual(runner.empty["."], pins[Path(".codex")])
                     git.assert_called_once_with("archive", "--format=tar.gz", "--prefix=pixel-agent-pals/", "a" * 40)
                     invoke.assert_called_once()
+                elif scenario in ("codex occupied", "unsupported"):
+                    with self.assertRaises(OSError) as exc:
+                        runner.install()
+                    self.assertEqual(exc.exception.errno, errno.ENOTSUP if scenario == "unsupported" else errno.EEXIST)
+                    invoke.assert_not_called()
                 else:
                     with self.assertRaises(RuntimeError):
                         runner.install()
                     invoke.assert_not_called()
+                probe.assert_not_called()
+                self.assertEqual(changed, [source] if scenario == "codex inode" else [])
             self.assertEqual(sentinel.read_bytes(), b"keep")
 
         self.mixed_defaults(archive.getvalue())
+        self.check_exclusive()
 
     def mixed_defaults(self, archive):
         runtime = self.runtime
         scenarios = ("clean", "claude link", "codex link", "garden", "harbor", "projects link",
                      "late garden", "late harbor", "late command", "late PATH", "CLAUDE_CONFIG_DIR",
                      "CODEX_HOME", "late settings", "late install", "late label", "late scratch",
-                     "late stub", "late script", "late claude", "late codex", "late projects", "late listing", "banner")
+                     "late stub", "late script", "late claude", "late codex", "late projects", "late listing", "banner",
+                     "codex occupied", "claude occupied", "unsupported", "codex inode", "claude inode", "projects inode")
         for scenario in scenarios:
             with self.subTest(mixed=scenario), redirect_stdout(StringIO()):
                 home = self.root / ("mixed-" + scenario.replace(" ", "-"))
@@ -144,6 +281,18 @@ class CodexChecks(unittest.TestCase):
                 runner = runtime.Run(home, "a" * 40, runtime.r.CASES["claude"], runtime.r.CASES["codex"])
                 claude, codex = home / ".claude", home / ".codex"
                 projects = claude / "projects"
+                pins, changed, real_pin = {}, [], runtime.pin
+                staged_projects = runner.root / ".claude/projects"
+                first_failure = {"codex inode": codex, "claude inode": claude, "projects inode": projects}.get(scenario)
+
+                def pin(path, kind):
+                    value = real_pin(path, kind)
+                    self.record_default_pin(runner, path, value, pins)
+                    if path == first_failure:
+                        changed.append(path)
+                        return self.changed_inode(value)
+                    return value
+
                 foreign = home / "foreign"
                 foreign.mkdir()
                 (foreign / "keep").write_bytes(b"keep")
@@ -206,20 +355,32 @@ class CodexChecks(unittest.TestCase):
 
                 def open_path(path, flags, *args, **kwargs):
                     if path == "projects" and scenario == "projects link":
-                        projects.rename(home / "displaced")
-                        projects.symlink_to(foreign, target_is_directory=True)
+                        staged_projects.rename(home / "displaced")
+                        staged_projects.symlink_to(foreign, target_is_directory=True)
                     return open_dir(path, flags, *args, **kwargs)
 
                 label = [True, scenario != "late label"]
-                with patch.dict(os.environ, {"USER": "host", "PATH": str(bin_dir)}, clear=True), \
+                with patch.object(os, "open", side_effect=open_path), self.default_moves(runner, scenario, pins), \
+                     patch.dict(os.environ, {"USER": "host", "PATH": str(bin_dir)}, clear=True), \
                      patch.object(runtime, "git", return_value=archive), patch.object(runtime.r, "free_port", return_value=7357), \
                      patch.object(runtime, "domain_status", return_value=runner.domain), \
-                     patch.object(runtime, "label_absent", side_effect=label), patch.object(os, "open", side_effect=open_path), \
+                     patch.object(runtime, "label_absent", side_effect=label), \
+                     patch.object(runtime, "pin", side_effect=pin), \
                      patch.object(runtime, "probe", side_effect=refusal) as probe, patch.object(runner, "identity"), \
                      patch.object(runtime, "invoke", side_effect=install) as invoke, patch("pathlib.Path.home", return_value=home):
                     try:
                         if scenario == "clean":
                             runner.install()
+                            self.assertEqual(runner.empty["."], pins[Path(".codex")])
+                            self.assertEqual(runner.claude_empty["."], pins[Path(".claude")])
+                            self.assertEqual(runner.claude_empty["projects"], pins[Path(".claude/projects")])
+                        elif scenario in ("codex occupied", "claude occupied", "unsupported"):
+                            with self.assertRaises(OSError) as exc:
+                                runner.install()
+                            self.assertEqual(exc.exception.errno, errno.ENOTSUP if scenario == "unsupported" else errno.EEXIST)
+                        elif first_failure is not None:
+                            with self.assertRaises(RuntimeError):
+                                runner.install()
                         else:
                             with self.assertRaises((RuntimeError, OSError)):
                                 runner.install()
@@ -228,13 +389,16 @@ class CodexChecks(unittest.TestCase):
                             invoke.assert_called_once()
                         else:
                             invoke.assert_not_called()
-                    if scenario in ("claude link", "codex link", "garden", "harbor", "projects link"):
+                    if scenario in ("claude link", "codex link", "garden", "harbor", "projects link", "unsupported") \
+                            or scenario.endswith((" occupied", " inode")):
                         probe.assert_not_called()
                     else:
                         probe.assert_called_once()
+                    self.assertEqual(changed, [first_failure] if first_failure is not None else [])
                 if scenario == "projects link":
-                    self.assertTrue(projects.is_symlink())
-                    self.assertFalse((claude / "listing.json").exists())
+                    self.assertTrue(staged_projects.is_symlink())
+                    self.assertFalse((staged_projects.parent / "listing.json").exists())
+                    self.assertFalse(os.path.lexists(claude) or os.path.lexists(codex))
                 self.assertEqual(runtime.tree(foreign), unchanged)
 
     def codex_installed(self, *, mixed=False):
@@ -425,8 +589,10 @@ class CodexChecks(unittest.TestCase):
     def start_mixed(self, home):
         with patch.object(self, "root", home):
             runner, answers = self.codex_installed(mixed=True)
-        self.start_codex(runner)
-        runner.prepare_claude()
+        runtime = self.runtime
+        runner.installer_pins = runner.archive_inputs()
+        with patch.object(runtime.fixtures, "rename_exclusive", side_effect=lambda *args: self.move_into_home(runner, *args)):
+            runtime.fixtures.prepare_defaults(runner, runtime.pin)
         (runner.root / "listing-refusal").write_bytes(b"refused\n")
         runner.stub_pins = runner.claude_stub()
         runner.original = runner.identity()

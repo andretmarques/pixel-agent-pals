@@ -458,6 +458,7 @@ class Run:
         self.plist = home / f"Library/LaunchAgents/{LABEL}.plist"
         self.app, self.launcher = self.data / "app", self.data / "run"
         self.domain = f"gui/{os.getuid()}"
+        self.home_pin = pin(home, stat.S_ISDIR)
         self.root = Path(tempfile.mkdtemp(prefix=".pals-install-", dir=home))
         self.scratch = pin(self.root, stat.S_ISDIR)
         require(stat.S_IMODE(self.scratch[3]) == 0o700)
@@ -524,24 +525,11 @@ class Run:
     def claude_stub(self):
         return tree(self.stub.parent), pin(self.root / "listing-refusal", stat.S_ISREG)
 
-    def make_codex_root(self):
-        source = self.home / ".codex"
-        source.mkdir(mode=0o700)
-        self.empty = {".": pin(source, stat.S_ISDIR)}
-        require(stat.S_IMODE(self.empty["."][3]) == 0o700)
-        with ExitStack() as stack:
-            require(not os.listdir(fixtures.pinned_dir(stack, pin, source, self.empty["."])))
-        self.empty_codex()
-
     def prepare_claude(self):
         source = self.claude_root
-        projects = source / "projects"
-        if not self.mixed:
-            projects.mkdir(parents=True)
-            (source / "listing.json").write_bytes(b"[]")
-            self.empty = tree(source)
-            return
-        fixtures.prepare_mixed_claude(self, pin)
+        (source / "projects").mkdir(parents=True)
+        (source / "listing.json").write_bytes(b"[]")
+        self.empty = tree(source)
 
     def install(self):
         claude = r.CASES["claude"] in self.cases
@@ -559,8 +547,9 @@ class Run:
                     self.original_path = os.environ["PATH"]
                     self.port = r.free_port()
                     self.before_install()
-                    self.make_codex_root()
-                self.prepare_claude()
+                    fixtures.prepare_defaults(self, pin)
+                else:
+                    self.prepare_claude()
                 self.stub.parent.mkdir()
                 self.stub.write_bytes(STUB)
                 self.stub.chmod(0o700)
@@ -589,7 +578,7 @@ class Run:
                 providers(self.home, os.environ["PATH"])
                 absent(self.home, self.home / "harbor")
                 require(self.archive_inputs() == self.installer_pins)
-                self.make_codex_root()
+                fixtures.prepare_defaults(self, pin)
             result = invoke("/bin/sh", str(self.script), "--local", "--port", str(self.port),
                             env=env, cwd=self.root, timeout=90)
             if result.returncode and any(line.startswith(b"The studio didn't start.") for line in result.stderr.splitlines()):
