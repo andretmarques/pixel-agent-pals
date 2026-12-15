@@ -93,6 +93,8 @@ Pick the project you want to check, then open a desk for details that may be hid
 
 A session keeps the name you gave it, falling back to the tool’s session title or its first request. For example, Pals shortens `a Supercalifragilisticexpialidocious breaks` to `a Supercalifragilistice…` and `================ERROR: fix the login page` to `ERROR: fix the login…`. A web address in those names usually shows just the site. `Open example.com./guide now` becomes `Open example.com now`. [Which addresses can keep the path](SECURITY.md#what-is-exposed) In a custom title, `See **one.example/demo** now` becomes `See **one.example** now`. A first request gives `See one.example now`.
 
+Pals can keep a full-width colon in a long request or title with no spaces, as in `修复：检查所有按钮和链接是否正…`, when the cleaned text is at most 8,000 characters.
+
 If Claude Code’s projects folder is slow to open at login, you can still open Codex desks and read their replies. A desk can appear in No project until the studio can read its project name.
 
 If Claude Code’s projects folder becomes slow or inaccessible after both tools have loaded, the studio shows a warning and keeps updating Codex desks. Claude Code desks stay visible, and their panels keep the last sampled reply and steps. Cross-tool helpers can still detach if a report expires, another launch conflicts or a session becomes ineligible. When discovery works again, Claude Code desks refresh and panels resume reading live replies. Claude Code chimes and TV close-ups resume after the first fresh desk update. Codex alerts continue throughout.
