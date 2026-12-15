@@ -1,0 +1,50 @@
+"""Checks for separators between shortened session-name labels."""
+from pathlib import Path
+
+import agents, clean
+from test_names import derived_names
+
+
+def test_adjacent_address_labels():
+    cases = [
+        ("see example.com/a/<colon>ab@example.com", None, "see example.com/example.com", "see example.com/example…"),
+        ("see example.com/a/:ab@example.com", None, "see example.com/example.com", "see example.com/example…"),
+        ("see [::1]/a/b/c", "see [::1]/c", "see [::1]/c", "see [::1]/c"),
+        ("Test [::1]:8080,/a@host.example", None, "Test [::1],host.example", "Test [::1],host.example"),
+    ]
+    for i, (raw, stage, full, desk) in enumerate(cases):
+        first = clean.LOCATIONS.sub(clean._location, raw)
+        assert first == (stage or raw), (raw, "LOCATIONS", first)
+        second = clean.BARE.sub(lambda m: clean._location(m, raw), first)
+        assert second == full, (raw, "BARE", second)
+        assert clean._shorten(raw) == clean._headline(raw) == clean._title(raw) == full, raw
+        names = derived_names(raw, f"address-label-{i}")
+        assert names == [desk] * 4, (raw, names)
+        assert clean.title_pair(raw, True) == (desk, None), raw
+        assert clean.request_text(raw) == "", raw
+
+
+def test_adjacent_address_privacy():
+    cases = [
+        ("see a.co/Hide8/:Mask9@b.io", "see a.co/b.io"),
+        ("see a.co/Hide8/<colon>Mask9@b.io", "see a.co/b.io"),
+        ("see [::1]/Hide8/Hide7/c.md", "see [::1]/c.md"),
+        ("Test [::1]:8080,/Mask9@host.example?q=Hide7", "Test [::1],host.example"),
+        ("see a.co/Hide8/:Mask9@b.io/Trap6?q=Hide7", "see a.co"),
+        ("see a.co/?to=:Mask9@Trap6.io", "see a.co"),
+        ("see a.co/Hide8/user:Mask9@Trap6.io", "see a.co"),
+        ("Test [::1]:Mask9@host.example", "Test [::1]host.example"),
+        ("see /a/b/c", "see c"),
+        ("see [::1]/x", "see [::1]/x"),
+        ("see a.co/login@corp.io/x", "see a.co"),
+        ("Test [::1]:8080,/" + "a" * 122 + "@host.example", "Test [::1],host.example"),
+    ]
+    for i, (raw, expected) in enumerate(cases):
+        names = [clean._shorten(raw), clean._headline(raw), clean._title(raw)]
+        names.extend(derived_names(raw, f"address-privacy-{i}"))
+        assert names == [expected] * 7, (raw, names)
+        desk, title = clean.title_pair(raw, True)
+        request = clean.request_text(raw)
+        for value in (*names, desk, title, request):
+            if value is not None:
+                assert all(marker not in value for marker in ("Mask9", "Hide8", "Hide7", "Trap6", "@")), (raw, value)

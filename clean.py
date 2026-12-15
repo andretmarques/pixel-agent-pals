@@ -110,6 +110,8 @@ PLAIN_CONTINUATION = re.compile(r"(?: [A-Za-z ]*\.?)?")
 PREFIX, SENTENCE_MIN = 4000, 8  # characters of a request read; shortest sentence
 OPENS = {")": "(", "]": "[", "}": "{", ">": "<"}  # a closing bracket and the one that opens it
 ADDRESS_MARKS = ("*", "**", "__")
+BRACKETED_HOST = re.compile(r"(?<!\S)" + _V6 + r"\Z")
+ADJACENT_SITE = re.compile(r"/[A-Za-z0-9]+/(?:<colon>|:)[A-Za-z0-9]{1,200}@(" + _HOST + r")")
 
 
 def _shorten(said):
@@ -177,6 +179,18 @@ def _display(plain, first, second):
     return "".join(parts)
 
 
+def _after_bracketed_host(text, end):
+    if end and text[end - 1] == "]":
+        host = BRACKETED_HOST.search(text, max(0, end - 47), end)
+        return host is not None and ":" in host[0]
+    return False
+
+
+def _whole_token(text, start, end):
+    return ((start == 0 or text[start - 1].isspace())
+            and (end == len(text) or text[end].isspace()))
+
+
 def _location(m, original=None, pending=None):
     if m["address"]:  # only the site: the rest can hold a key
         body = m["address"]
@@ -208,11 +222,31 @@ def _location(m, original=None, pending=None):
                 if (start >= 0 and (start == 0 or m.string[start - 1].isspace())
                         and m.string[start:start + len(marks)] == marks):
                     pending.append((start, len(site), next(mark for mark in ADDRESS_MARKS if mark == marks)))
+        if m.re is BARE:
+            start, end = m.span()
+            if (re.fullmatch(r":[0-9]{1,5},/[A-Za-z0-9]{1,200}@", m.string[start:m.start("address")])
+                    and _after_bracketed_host(m.string, start)):
+                return "," + site + tail
+            if (m[0] == body and parts[0] == site and original is not None
+                    and _whole_token(m.string, start, end) and original.startswith(body, start)
+                    and _whole_token(original, start, end)):
+                adjacent = ADJACENT_SITE.fullmatch(body, len(site))
+                if adjacent:
+                    host = adjacent[1]
+                    _, dot, ending = host.rpartition(".")
+                    if (dot and ending.isalpha() and not re.fullmatch(FILES, ending, re.I)
+                            and not host.lower().startswith("www.")):
+                        return site + "/" + host
         return (site or (m[0][:5].lower() == "file:" and re.split(r"[?#]", address)[0].rstrip("/").rsplit("/", 1)[-1]) or "link") + tail
     if m["quoted"]:
         return m["q"] + m["quoted"].rstrip("/").rsplit("/", 1)[-1] + m["q"]
     body = m[0].rstrip(".!")
-    return (body.rstrip("/").rsplit("/", 1)[-1] or m[0]) + m[0][len(body):]  # the sentence's own dot stays
+    leaf = body.rstrip("/").rsplit("/", 1)[-1] or m[0]
+    if (_after_bracketed_host(m.string, m.start())
+            and (m.end() == len(m.string) or m.string[m.end()].isspace())
+            and re.fullmatch(r"(?:/[\w.-]+){2,}", body)):
+        leaf = "/" + leaf
+    return leaf + m[0][len(body):]  # the sentence's own dot stays
 
 
 def _fit(said):
