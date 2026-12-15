@@ -127,6 +127,10 @@ CHECK_COMMAND_CASES = (
     (True, "bash -c $'make\\n'", None),
     (False, "echo " + "x" * 95 + "\ncat sh<<E\nmake\nE", None),
     (True, "bash -s ${fixture:-" + "x" * 110 + "\ncat sh arg} <<E\nmake\nE", None),
+    (False, "echo " + "x" * 95 + "\ntrue && cat sh<<E\nmake\nE", None),
+    (True, r"bash -c $'echo \'done\'; make'", None),
+    (False, r"""bash -lc $'echo \'"x; make"\''""", None),
+    (False, r"""bash -c $'echo \"foo; make\"'""", None),
 )
 
 

@@ -11,7 +11,8 @@ INSTALLS, BUILDERS = {"install", "i", "add", "remove", "uninstall", "pip"}, {"ma
 BEFORE = re.compile(r"\w+=.*|-.*|\d[\d.]*[smhd]?|[!{]|if|then|else|elif|while|until|do|time|env|sudo|nice|nohup|exec|timeout|caffeinate|xargs|rtk")  # words that may stand before the program
 SHELL = re.compile(r"(?:^|[\s;&|(/])(?:ba|da|z)?sh(?!\S)[^;&|\n]*$")
 SHELL_C = re.compile(r"\b(?:ba|da|z)?sh(?:\s+[\w+-]+)*\s+-\w*c\s*$")
-QUOTES = re.compile(r"""(?<![^ \t\n;&|])\$'(?:[^'\\]|\\.)*'|'[^']*'|"[^"\\]*(?:\\.[^"\\]*)*"|\\.|\$\(\([^()]*\)\)|(?<!\S)#[^\n]*""", re.S)
+ORDINARY = re.compile(r"""'[^']*'|"[^"\\]*(?:\\.[^"\\]*)*"|\\.|\$\(\([^()]*\)\)|(?<!\S)#[^\n]*""", re.S)
+QUOTES = re.compile(r"""(?<![^ \t\n;&|])\$'(?:[^'\\]|\\.)*'|""" + ORDINARY.pattern, re.S)
 WRITTEN = re.compile(r'"[^"<$]*\$\([^"<)]*(?=<<)|(?<![^ \t\n;&|])\(\((?:[\w \t=+*<-]|\([\w \t=+*<-]*\))*\)\)|'
                      + QUOTES.pattern + r"|(?<!<)<<(?!<)-?\s*(['\"]?)([A-Za-z_]\w*)\1")  # <<EOF outside quotes or in "$(: the lines up to EOF are text, unless a shell reads them
 SHELLS = {"sh", "bash", "dash", "zsh"}
@@ -37,7 +38,7 @@ def _runs_check(command):
         head = command[start:at]
         separator = max(map(head.rfind, "\n;&|"))
         # A clipped window needs a newline after a plain prefix from the start of the command.
-        if start and not (separator >= 0 and head[separator] == "\n" and row <= plain_prefix_rows):
+        if start and not ("\n" in head and row <= plain_prefix_rows):
             return True
         if separator >= 0:
             unquoted = QUOTES.sub(lambda token: " " * len(token[0]), head)
@@ -94,8 +95,8 @@ def _runs_check(command):
         inner = m[0][2 if ansi else 1:-1]
         if not ansi and m[0][0] in "\\#$":
             return " " if m[0] == "\\\n" or m[0][0] == "#" else "_"
-        if SHELL_C.search(command, max(0, m.start() - 60), m.start()):
-            return "_" if ansi and re.search(r"""\\['"]""", inner) else f"\n{inner}\n"
+        if SHELL_C.search(m.string, max(0, m.start() - 60), m.start()):
+            return ORDINARY.sub(plain, m[0]) if ansi and re.search(r"""\\['"]""", inner) else f"\n{inner}\n"
         if m[0][0] == '"' and "$(" in inner:
             return "_" + inner[inner.index("$("):]
         return "_" if re.search(r"[\s;&|()`]", inner) else inner
