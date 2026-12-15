@@ -57,6 +57,7 @@ jobs:
         include:
           - { name: macos-install-claude, mode: claude }
           - { name: macos-install-codex, mode: codex }
+          - { name: macos-install-both, mode: both }
     runs-on: macos-latest
     timeout-minutes: 10
     steps:
