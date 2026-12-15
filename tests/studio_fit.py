@@ -42,15 +42,28 @@ MEASURE = """({evening, calls, bubbleId}) => {
     };
     const rect = node => box(node.getBoundingClientRect());
     const all = (node, selector) => [...node.querySelectorAll(selector)];
+    if (bubbleId && typeof Element.prototype.checkVisibility !== "function") {
+        throw new Error("fit requires Element.checkVisibility");
+    }
+    const visible = node => node.checkVisibility({opacityProperty: true, visibilityProperty: true});
+    let activity = null;
     const rooms = all(stage, '.rooms > section').map(room => ({
         signs: all(room, '.sign').map(sign => [sign.textContent, rect(sign),
             sign.scrollWidth - sign.clientWidth]),
         plates: all(room, '.plate').map(plate => [plate.dataset.open, rect(plate)]),
-        bubbles: all(room, '.bubble').map(activity)
+        bubbles: all(room, '.bubble').map(bubble => {
+            if (bubbleId && bubble.dataset.for === bubbleId && bubble.matches('.bubble:not(.ask)')) {
+                const clip = bubble.querySelector('.clip');
+                activity = {visible: visible(bubble), clip: clip && {
+                    visible: visible(clip), text: clip.textContent, rect: rect(clip)
+                }};
+            }
+            return [bubble.dataset.for, rect(bubble)];
+        })
     }));
     return {viewport: [innerWidth, innerHeight], standalone: navigator.standalone, hour: studio.hour(),
         dusk: studio.isEvening(), night: studio.isNight(),
-        canvas: [canvas.width, canvas.height], canvasRect: rect(canvas), rooms,
+        canvas: [canvas.width, canvas.height], canvasRect: rect(canvas), rooms, activity,
         stage: rect(stage),
         counts: ['.sign', '.plate', '.bubble', '.tag'].map(selector => all(stage, selector).length),
         scale: plan.scale, band: plan.band, lobby: plan.lobby,
@@ -60,21 +73,6 @@ MEASURE = """({evening, calls, bubbleId}) => {
         overflow: document.documentElement.scrollHeight - innerHeight,
         calls: all(stage, '.call').map(call => calls ? question(call) : {id: call.dataset.open}),
         ink: evening ? [...canvas.getContext('2d').getImageData(32, 0, 1, 1).data] : null};
-
-    function styles(node) {
-        const {display, visibility, opacity} = getComputedStyle(node);
-        return {display, visibility, opacity: Number(opacity)};
-    }
-
-    function activity(bubble) {
-        const row = [bubble.dataset.for, rect(bubble)];
-        if (bubbleId && row[0] === bubbleId) {
-            const clip = bubble.querySelector('.clip');
-            row.push({...styles(bubble), ordinary: bubble.matches('.bubble:not(.ask)'),
-                clip: clip && {...styles(clip), text: clip.textContent, rect: rect(clip)}});
-        }
-        return row;
-    }
 
     function question(call) {
         const name = call.querySelector('b'), clip = call.querySelector('.clip');
@@ -224,19 +222,18 @@ def lobby_bounds(actual, require):
 
 def check_activity(side, label, require):
     rows = [row for room in side["rooms"] for row in room["bubbles"]]
-    detail = f"expected visible bubble {DROPPED_BAND_BUBBLE} in {label}, rows={rows} stage={side['stage']}"
-    require(len(rows) == 1 and rows[0][0] == DROPPED_BAND_BUBBLE and len(rows[0]) == 3,
-            "band-geometry", detail)
-    _, box, bubble = rows[0]
-    clip = bubble and bubble.get("clip")
-    require(clip and bubble.get("ordinary") and clip.get("text") == ACTS["short"]
-            and all(node.get("display") not in (None, "none") and node.get("visibility") == "visible"
-                    and isinstance(node.get("opacity"), (int, float)) and node["opacity"] > 0
-                    for node in (bubble, clip))
+    activity = side.get("activity")
+    clip = activity and activity.get("clip")
+    detail = (f"expected visible bubble {DROPPED_BAND_BUBBLE} in {label}, rows={rows} "
+              f"activity={activity} stage={side['stage']}")
+    require(len(rows) == 1 and rows[0][0] == DROPPED_BAND_BUBBLE, "band-geometry", detail)
+    box = rows[0][1]
+    require(clip and activity.get("visible") is True and clip.get("visible") is True
+            and clip.get("text") == ACTS["short"]
             and positive_box(box) and inside(box, side["stage"])
             and positive_box(clip.get("rect") or []) and inside(clip["rect"], box),
             "band-geometry", detail)
-    return rows[0]
+    return rows[0], activity
 
 
 def check_band(tab: dict, standalone: dict, require, case_id: str) -> None:
