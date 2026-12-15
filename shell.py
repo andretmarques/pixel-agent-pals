@@ -1,5 +1,5 @@
 """Recognize checks and direct or literal shell pull request commands in local logs."""
-import bisect, itertools, re
+import itertools, re
 
 
 CHECKS = re.compile(r"(?<![\w-])(?:test|tests|pytest|jest|vitest|mocha|rspec|tox|nox|tsc|lint|eslint|ruff|mypy|build|make|cargo|gradle|mvn|xcodebuild|ctest)(?![\w-])")
@@ -64,13 +64,7 @@ def _runs_check(command):
                             and re.fullmatch(r"(?:[ \t]*[\w./+-][\w./+ \t-]*(?:&&|\|\||[;&|]))?", prefix)
                             and m.end() == starts[row] + len(lines[row].rstrip(" \t"))
                             and delimiter == m[1] + m[2] + m[1]):
-                        # The legacy scanner strips more whitespace from the first closer.
-                        candidates = closing_rows[m[2]]
-                        closer = lines[candidates[bisect.bisect_right(candidates, row)]]
-                        if m[0].startswith("<<-"):
-                            closer = closer.lstrip("\t")
-                        if closer == m[2]:
-                            return False  # The heredoc feeds the script's standard input.
+                        return None  # Script input needs an exact first closer.
         if words[:2] == ["sudo", "-u"] and len(words) >= 3 and re.fullmatch(r"[\w.-]+", words[2]):
             words = words[3:]
         owner = next(itertools.dropwhile(BEFORE.fullmatch, words), "")
@@ -81,22 +75,27 @@ def _runs_check(command):
         return not re.fullmatch(r"(?:[\w./-]*/)?(?:cat|echo)", owner)
 
     lines = command.split("\n")
-    last, closing_rows, plain_prefix_rows = {}, {}, 0
+    last, plain_prefix_rows = {}, 0
     for i, line in enumerate(lines):
-        stripped = line.strip()
-        last[stripped] = i  # a text needs a closing line after its opener
-        if simple and stripped:
-            closing_rows.setdefault(stripped, []).append(i)
+        last[line.strip()] = i  # a text needs a closing line after its opener
         if simple and i == plain_prefix_rows and re.fullmatch(r"[\w./+ \t-]*", line):
             plain_prefix_rows += 1
     starts = list(itertools.accumulate((len(line) + 1 for line in lines), initial=0))
     dropped, row, at, m, inside = set(), 0, 0, WRITTEN.search(command), False
+    dropped_text = False
     while m:  # over the whole command at once: a quote may span lines
         row, at = row + command.count("\n", at, m.start()), m.start()
         if inside and m[0][0] == '"':  # the " that ends a "$( with a text in it
             inside, m = False, WRITTEN.search(command, at + 1)
-        elif m[2] and last.get(m[2], -1) > row and not reads(at):
+        elif m[2] and last.get(m[2], -1) > row and (reader := reads(at)) is not True:
             end = next(j for j in range(row + 1, len(lines)) if lines[j].strip() == m[2])
+            if reader is None:
+                closer = lines[end].lstrip("\t") if m[0].startswith("<<-") else lines[end]
+                if closer != m[2]:
+                    m = WRITTEN.search(command, m.end())
+                    continue
+            else:
+                dropped_text = True
             dropped.update(range(row + 1, end + 1))
             row, at = end + 1, starts[end + 1]
             m = WRITTEN.search(command, at)
@@ -107,7 +106,7 @@ def _runs_check(command):
     if simple and ("'" in command or '"' in command):
         residue = QUOTES.sub("", command)
         if ("'" in residue or '"' in residue) and command.count("<<") <= 1:
-            if "<<" not in command or dropped:
+            if "<<" not in command or dropped_text:
                 return False
             # An open quote can consume the opener up to the delimiter's first quote.
             if "<<" not in residue:

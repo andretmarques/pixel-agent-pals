@@ -172,6 +172,9 @@ CHECK_COMMAND_CASES = (
     (True, "bash -s <& bash orchard <<E\nmake\nE", None),
     (False, "bash orchard <<B\nA\nmake\nB", None),
     (False, "true\nbash orchard <<B\nA\nmake\nB", None),
+    (True, "bash orchard <<E\ndata\nE\nvalue=$'it\\'s'\nmake", None),
+    (False, "cat <<E\ndata\nE\nvalue=$'it\\'s'\nmake", None),
+    (False, "bash orchard <<E\nmake\nE\nvalue=$'it\\'s'", None),
 )
 
 
