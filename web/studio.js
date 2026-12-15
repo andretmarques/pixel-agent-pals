@@ -33,7 +33,8 @@ const isEvening = () => hour() >= 19 || hour() < 7;
 const isNight = () => hour() >= 21 || hour() < 7;
 const everyone = () => data.rooms.flatMap((r) => r.agents);
 /** The sprite a mascot wears: a coordinator has a look of its own, whatever model it runs on. */
-const look = (a) => (a?.team ? 'lead' : a?.family);
+const spriteLook = (a) => (a?.team ? 'lead' : a?.family);
+const spriteLookById = (id) => spriteLook(everyone().find((a) => a.id === id));
 const projectOf = (id) => data.rooms.find((r) => r.agents.some((a) => a.id === id))?.project ?? data.home.find((a) => a.id === id)?.project;
 /** fetch that gives up after 15 seconds, also on older iPads. */
 function get(url) {
@@ -429,12 +430,12 @@ function labels() {
       const visit = visits.get(a.id), thread = visit && everyone().find((t) => t.id === visit.id), stand = thread && actors.get(a.id);
       if (visit?.kind === 'ask' && stand?.visit) {   // the coordinator holds up a question mark beside the thread that waits for you
         const where = stand.path.at(-1) ?? stand, zone = where.zone === 'lobby' ? plan.lobby : plan.zones.find((r) => r.project === where.zone);
-        const ask = put(el('p', stand.path.length ? 'bubble ask walking' : 'bubble ask', '?', el('span', 'hidden', ` ${thread.name} needs you`)), zone, where.x, where.y - art.height(look(a)) - (low ? 8 : 10));
+        const ask = put(el('p', stand.path.length ? 'bubble ask walking' : 'bubble ask', '?', el('span', 'hidden', ` ${thread.name} needs you`)), zone, where.x, where.y - art.height(spriteLook(a)) - (low ? 8 : 10));
         ask.dataset.for = a.id;
         item.append(ask);
         if (zone !== plan.lobby) roomAsks.push([ask, zone, where]);
       } else if (!a.team && (a.state === 'Working' || a.state === 'Waiting') && a.activity && !stand?.visit) {
-        const bubble = put(el('p', tight ? 'bubble one' : 'bubble', el('span', 'clip', a.activity)), z, seat.x, seat.y - art.height(look(a)) - (low ? 2 : 4));
+        const bubble = put(el('p', tight ? 'bubble one' : 'bubble', el('span', 'clip', a.activity)), z, seat.x, seat.y - art.height(spriteLook(a)) - (low ? 2 : 4));
         bubble.style.maxWidth = `${z.slot * s - 12}px`;
         bubble.dataset.for = a.id;
         item.append(bubble);
@@ -551,15 +552,15 @@ function drawRoom(z, t, flip, evening, lights) {
   const inside = [...actors].filter(([, actor]) => actor.zone === z.project);
   // Anyone walking at desk height passes behind the desks.
   for (const [id, actor] of inside) {
-    if (actor.path.length && !actor.helper && !atDesk(actor)) walker(actor, look(everyone().find((a) => a.id === id)), flip);
-    else if (actor.visit && !actor.path.length) visitor(actor, look(everyone().find((a) => a.id === id)));
+    if (actor.path.length && !actor.helper && !atDesk(actor)) walker(actor, spriteLookById(id), flip);
+    else if (actor.visit && !actor.path.length) visitor(actor, spriteLookById(id));
   }
   const order = z.agents.map((_, i) => i).sort((p, q) => !z.agents[p].team - !z.agents[q].team);   // a coordinator first, so a thread is drawn over it
   order.forEach((i) => {
     const a = z.agents[i], s = z.seats[i], actor = actors.get(a.id), seated = !a.leaving && !actor.visit && actor.zone === z.project && !actor.path.length, busy = seated && a.state === 'Working';
     if (a.team) {   // a coordinator has no desk: it stands in its strip, its name tag at its feet
-      if (seated) { art.drawMascot(ctx, actor.x, s.y + 3, look(a), 'stand', 0, (t + i * 1.7) % 4.3 < 0.15); art.clipboard(ctx, actor.x - 17, s.y - 14); }
-      else if (atDesk(actor)) art.drawMascot(ctx, s.x, s.y + 3, look(a), 'wave', flip(3));
+      if (seated) { art.drawMascot(ctx, actor.x, s.y + 3, spriteLook(a), 'stand', 0, (t + i * 1.7) % 4.3 < 0.15); art.clipboard(ctx, actor.x - 17, s.y - 14); }
+      else if (atDesk(actor)) art.drawMascot(ctx, s.x, s.y + 3, spriteLook(a), 'wave', flip(3));
       return;
     }
     const laptop = !(a.leaving && actor.wave <= 0);   // it takes the laptop when it starts walking
@@ -640,11 +641,11 @@ function drawLobby(t, flip, evening, lights) {
     art.frontDesk(ctx, Math.max(19, bell), z.h - 6, ringing && t % 2 < 0.5 && flip(8));
   }
   for (const [id, actor] of visiting) {
-    const family = look(everyone().find((a) => a.id === id));
+    const family = spriteLookById(id);
     if (actor.path.length) walker(actor, family, flip); else visitor(actor, family);
   }
   for (const [id, actor] of waiting) {
-    const family = look(everyone().find((a) => a.id === id));
+    const family = spriteLookById(id);
     if (actor.path.length) walker(actor, family, flip); else art.drawMascot(ctx, actor.x, actor.y, family, 'wave', flip(3));
   }
   lights.push([z.x + (plan.phone ? 20 : bell), z.y + z.h - 20, 50, ringing ? art.LIGHT.call : art.LIGHT.lamp, 1]);
@@ -847,7 +848,7 @@ function pick(a, sub) {
 
 /** A Claude project's coordinator: where it runs, and the threads it started on this computer. */
 function fillLead(a, note) {
-  const portrait = art.mascot(look(a), 'stand'), face = document.createElement('canvas');
+  const portrait = art.mascot(spriteLook(a), 'stand'), face = document.createElement('canvas');
   face.width = portrait.width; face.height = portrait.height; face.getContext('2d').drawImage(portrait, 0, 0); face.setAttribute('aria-hidden', 'true');
   const project = projectOf(a.id), parts = [el('div', 'who', face, el('div', '', heading(a.name), el('p', '', [a.model, project].filter(Boolean).join(' · '))))];
   if (note) parts.push(el('p', 'asking', note));

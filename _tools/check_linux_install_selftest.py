@@ -1,4 +1,5 @@
 """Mocked tests for the hosted Linux install fixture."""
+import dis
 import errno
 import json
 import os
@@ -9,6 +10,7 @@ import threading
 import time
 from contextlib import contextmanager, redirect_stderr, redirect_stdout
 from io import StringIO
+from itertools import product
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
@@ -484,19 +486,24 @@ def test_cleanup_both(runtime):
 
 
 def test_creator_sample(runtime):
+    account = runtime.Account("synthetic", 28765, Path("/synthetic-home"))
     root = b"10 1 S python3\n"
     wrappers = b"11 10 S sudo\n12 11 S timeout\n"
     creator = b"13 12 S useradd\n"
     tree = root + wrappers + creator
     foreign = b"90 1 S sudo\n91 90 S timeout\n92 91 S useradd\n93 92 S private-foreign-child\n"
+    child = b"14 13 S private-child\n"
+    states = ((b"R", "running"), (b"S", "sleeping"), (b"D", "uninterruptible"))
     for label, rows in (
-        ("exited", tree.replace(b"S useradd", b"Z useradd") + foreign),
-        ("exited", tree.replace(b"S useradd", b"Z useradd <defunct>") + b"14 13 S private-child\n"),
-        ("child", tree + b"14 13 S private-child\n15 14 S private-grandchild\n" + foreign),
-        ("child", tree.replace(b"S useradd", b"D useradd") + b"14 13 S private-child\n"),
-        ("live", tree + foreign + b"14 12 S private-timeout-child\n15 14 S private-grandchild\n"),
-        ("live", tree.replace(b"S useradd", b"R useradd")),
-        ("live", root + b"11 10 S sudo-rs\n14 11 S sudo-rs\n12 14 S coreutils\n" + creator),
+        *((f"{prefix} {label} phase absent", tree.replace(b"S useradd", state + b" useradd") + extra)
+          for state, label in states for prefix, extra in (("live", b""), ("child", child))),
+        ("exited phase complete", tree.replace(b"S useradd", b"Z useradd") + foreign),
+        ("exited phase complete", tree.replace(b"S useradd", b"Z useradd <defunct>") + b"14 13 S private-child\n"),
+        ("child sleeping phase absent", tree + b"14 13 S private-child\n15 14 S private-grandchild\n" + foreign),
+        ("child uninterruptible phase absent", tree.replace(b"S useradd", b"D useradd") + b"14 13 S private-child\n"),
+        ("live sleeping phase absent", tree + foreign + b"14 12 S private-timeout-child\n15 14 S private-grandchild\n"),
+        ("live running phase absent", tree.replace(b"S useradd", b"R useradd")),
+        ("live sleeping phase absent", root + b"11 10 S sudo-rs\n14 11 S sudo-rs\n12 14 S coreutils\n" + creator),
         ("unavailable", b""),
         ("unavailable", root + foreign),
         ("unavailable", wrappers + creator),
@@ -515,52 +522,182 @@ def test_creator_sample(runtime):
         ("unavailable", tree + b"14 1 SS private-state\n"),
     ):
         output, stderr = StringIO(), StringIO()
-        with patch.object(os, "getpid", return_value=10), \
+        phase = "complete" if label.startswith("exited") else "absent"
+        with patch.object(os, "getpid", return_value=10), patch.object(time, "monotonic", return_value=100), \
                 patch.object(runtime, "run", return_value=subprocess.CompletedProcess(
-                    (), 0, rows, b"private-ps-stderr")) as ps, redirect_stdout(output), redirect_stderr(stderr):
-            assert runtime.creator_sample() == label, (label, rows)
-        ps.assert_called_once_with("/usr/bin/ps", "-e", "-o", "pid=,ppid=,s=,comm=", timeout=1)
+                    (), 0, rows, b"private-ps-stderr")) as ps, \
+                patch.object(runtime, "creator_diagnostic", return_value=phase) as diagnostic, \
+                redirect_stdout(output), redirect_stderr(stderr):
+            actual = runtime.creator_sample(account, deadline=101)
+            assert actual == label, (actual, label)
+        ps.assert_called_once_with("/usr/bin/ps", "-e", "-o", "pid=,ppid=,s=,comm=", timeout=1, deadline=101)
+        if label == "unavailable":
+            diagnostic.assert_not_called()
+        else:
+            diagnostic.assert_called_once_with(account, deadline=101)
         assert output.getvalue() == stderr.getvalue() == ""
 
     for error in (OSError("private-error"), subprocess.CalledProcessError(1, "private-ps"),
                   subprocess.TimeoutExpired("private-ps", 1, output=b"private-partial")):
         output, stderr = StringIO(), StringIO()
-        with patch.object(runtime, "run", side_effect=error), redirect_stdout(output), redirect_stderr(stderr):
-            assert runtime.creator_sample() == "unavailable"
+        with patch.object(runtime, "run", side_effect=error), \
+                patch.object(runtime, "creator_diagnostic") as diagnostic, \
+                redirect_stdout(output), redirect_stderr(stderr):
+            assert runtime.creator_sample(account, deadline=101) == "unavailable"
+        diagnostic.assert_not_called()
         assert output.getvalue() == stderr.getvalue() == ""
 
 
-def test_creator_timer(runtime):
+def test_creator_budget(runtime):
+    account = runtime.Account("synthetic", 28765, Path("/synthetic-home"))
+    rows = b"10 1 S python3\n11 10 S sudo\n12 11 S timeout\n13 12 S useradd\n"
+    for ps_done, phase_done, expected_timeouts, expected in (
+        (100.75, 100.875, [1, 0.25], "live sleeping phase complete"),
+        (101, None, [1], "unavailable"),
+        (100.75, 101, [1, 0.25], "unavailable"),
+        (100.75, None, [1, 0.25], "live sleeping phase unavailable"),
+    ):
+        now = 100
+        timeouts = []
+
+        def start(argv, **options):
+            nonlocal now
+            timeouts.append(options["timeout"])
+            if argv[0] == "/usr/bin/ps":
+                now = ps_done
+                return subprocess.CompletedProcess(argv, 0, rows)
+            assert argv == (sys.executable, "-IB", runtime.__file__, "--creator-diagnostic")
+            if phase_done is None:
+                raise OSError("private-child-error")
+            now = phase_done
+            return subprocess.CompletedProcess(argv, 0, b"complete\n")
+
+        with patch.object(time, "monotonic", side_effect=lambda: now), patch.object(os, "getpid", return_value=10), \
+                patch.object(subprocess, "run", side_effect=start):
+            actual = runtime.creator_sample(account, deadline=101)
+        assert timeouts == expected_timeouts, (timeouts, expected_timeouts)
+        assert actual == expected, (actual, expected)
+
+
+def test_creator_timer(runtime, timings=("pending", "late", "start error", "on time", "late store", "missing home",
+                                         "certification pending", "before store")):
     account = runtime.Account("pals0123456789ab", 28765, Path("/home/pals0123456789ab"))
-    for timing in ("pending", "late", "start error"):
+    rows = b"10 1 S python3\n11 10 S sudo\n12 11 S timeout\n13 12 S useradd\n"
+    observe = runtime.creator_sample
+    for timing in timings:
         output, stderr = StringIO(), StringIO()
         sampling, release = threading.Event(), threading.Event()
+        early = timing in ("on time", "late store", "certification pending", "before store")
+        sampled = False
         worker = None
+        now = 55
+        timeouts = []
 
-        def sample():
+        def start(argv, **options):
+            nonlocal now
+            timeouts.append(options["timeout"])
+            if argv[0] == "/usr/bin/ps":
+                now = 100.75
+                return subprocess.CompletedProcess(argv, 0, rows, b"private-ps-stderr")
+            assert argv == (sys.executable, "-IB", runtime.__file__, "--creator-diagnostic")
+            if now == 100.75:
+                now = 100.875
+                return subprocess.CompletedProcess(argv, 0, b"account-only\n", b"private-early-stderr")
+            phase = b"account-only\n" if timing == "missing home" else b"complete\n"
+            return subprocess.CompletedProcess(argv, 0, phase, b"private-late-stderr")
+
+        def sample(candidate, **options):
+            nonlocal now, sampled
+            assert candidate == account
+            if early:
+                label = observe(candidate, **options)
+                assert label == "live sleeping phase account-only"
+                if timing == "late store":
+                    now = 101.125
+                sampled = True
+                return label
             sampling.set()
             assert release.wait(5)
-            return "child"
+            return "child sleeping phase complete"
+
+        def clock():
+            reading = now
+            if timing == "certification pending" and sampled and threading.current_thread() is worker:
+                sampling.set()
+                assert release.wait(5)
+            return reading
+
+        def capture_before_store():
+            capture = timer.call_args.args[1]
+            offset = next(op.offset for op in dis.get_instructions(capture) if op.opname == "STORE_DEREF")
+
+            def at_instruction(_, instruction):
+                nonlocal now
+                if instruction == offset:
+                    sampling.set()
+                    now = 101.125
+
+            if hasattr(sys, "monitoring"):
+                monitoring = sys.monitoring
+                tool = monitoring.DEBUGGER_ID
+                event = monitoring.events.INSTRUCTION
+                monitoring.use_tool_id(tool, "creator timer self-test")
+                try:
+                    monitoring.register_callback(tool, event, at_instruction)
+                    monitoring.set_local_events(tool, capture.__code__, event)
+                    capture()
+                finally:
+                    monitoring.set_local_events(tool, capture.__code__, 0)
+                    monitoring.register_callback(tool, event, None)
+                    monitoring.free_tool_id(tool)
+                return
+
+            def trace(frame, event, _):
+                if frame.f_code is not capture.__code__:
+                    return None
+                if event == "call":
+                    frame.f_trace_opcodes = True
+                elif event == "opcode":
+                    at_instruction(frame.f_code, frame.f_lasti)
+                return trace
+
+            previous_trace = sys.gettrace()
+            sys.settrace(trace)
+            try:
+                capture()
+            finally:
+                sys.settrace(previous_trace)
 
         def admin(*args, **options):
-            nonlocal worker
+            nonlocal now, worker
             timer.return_value.start.assert_called_once_with()
-            if timing == "late":
+            now = 100
+            if timing in ("late", "certification pending"):
                 worker = threading.Thread(target=timer.call_args.args[1], daemon=True)
                 worker.start()
                 assert sampling.wait(5)
+                if early:
+                    now = 115
+            elif timing == "before store":
+                capture_before_store()
+                assert sampling.is_set()
+                now = 115
+            elif early:
+                timer.call_args.args[1]()
+                now = 115
             return subprocess.CompletedProcess(args, 124,
                                                b"private-creator-stdout", b"private-creator-stderr")
 
         with patch.object(threading, "Timer") as timer, patch.object(runtime, "admin", side_effect=admin), \
                 patch.object(runtime, "creator_sample", side_effect=sample) as snapshot, \
-                patch.object(runtime, "creator_diagnostic", return_value="complete") as diagnostic, \
+                patch.object(time, "monotonic", side_effect=clock), \
+                patch.object(os, "getpid", return_value=10), patch.object(subprocess, "run", side_effect=start), \
                 patch.object(runtime, "records", return_value=(None, None)), \
                 patch.object(runtime, "present", return_value=False), \
                 patch.object(runtime, "manager_state", return_value=b"inactive\n"), \
-                patch.object(runtime, "lookup", return_value=account), \
-                patch.object(runtime, "start_manager"), patch.object(runtime, "run_fixture"), \
-                patch.object(runtime, "retire"), redirect_stdout(output), redirect_stderr(stderr):
+                patch.object(runtime, "lookup", return_value=account) as lookup, \
+                patch.object(runtime, "start_manager") as manager, patch.object(runtime, "run_fixture") as fixture, \
+                patch.object(runtime, "retire") as retire, redirect_stdout(output), redirect_stderr(stderr):
             if timing == "start error":
                 timer.return_value.start.side_effect = RuntimeError("private-timer-start")
             try:
@@ -573,11 +710,25 @@ def test_creator_timer(runtime):
                     worker.join(5)
                     assert not worker.is_alive()
         timer.return_value.cancel.assert_called_once_with()
-        assert snapshot.call_count == int(timing == "late")
+        timer.return_value.join.assert_not_called()
+        assert snapshot.call_count == int(early or timing == "late")
+        assert timeouts == ([1, 0.25, 1] if early else [1])
+        for operation in (lookup, manager, fixture, retire):
+            operation.assert_not_called()
         assert stderr.getvalue() == ""
-        diagnostic.assert_called_once_with(account)
-        assert output.getvalue() == ("creator sample unavailable\ncreator diagnostic complete\n"
-                                     "fail creator-timeout\nfail provision\n")
+        label = "live sleeping phase account-only" if timing == "on time" else "unavailable"
+        postmortem = "mismatch" if timing == "missing home" else "complete"
+        assert output.getvalue() == (f"creator sample {label}\ncreator diagnostic {postmortem}\n"
+                                     "fail creator-timeout\nfail provision\n"), (timing, output.getvalue())
+
+
+def test_creator_diagnostic_label(runtime):
+    account = runtime.Account("synthetic", 28765, Path("/synthetic-home"))
+    raw = subprocess.CompletedProcess((), 0, b"account-only\n", b"private-stderr")
+    with patch.object(runtime, "run", return_value=raw):
+        for deadline in (None, 101):
+            actual = runtime.creator_diagnostic(account, deadline=deadline)
+            assert actual == "account-only", (deadline, actual)
 
 
 def run(runtime):
@@ -585,23 +736,34 @@ def run(runtime):
     creator_diagnostic = runtime.creator_diagnostic
     exercise = runtime.exercise
     run = runtime.run
-    test_creator_sample(runtime)
-    test_creator_timer(runtime)
-
     with TemporaryDirectory() as root:
         passwd_path = Path(root) / "private-passwd"
         home = Path(root) / "private-home"
         fixture = Account("private-name", os.getuid(), home)
         row = f"{fixture.name}:x:{fixture.uid}:100:private-gecos:{home}:/bin/sh\n"
         observed = {}
+
+        def observe(account=fixture, source=passwd_path):
+            later = creator_diagnostic(account, source)
+            early = creator_diagnostic(account, source, deadline=time.monotonic() + 1)
+            return early, later
+
+        passwd_path.write_text(row)
+        data = json.dumps((fixture.name, fixture.uid, str(home), str(passwd_path))).encode()
+        raw = run(sys.executable, "-IB", runtime.__file__, "--creator-diagnostic", data=data, timeout=1)
+        assert raw.stdout == b"account-only\n", raw.stdout
         for case, content in (
-            ("empty", ""), ("missing home", row), ("malformed", "bad:private-passwd\n"),
+            ("empty", ""), ("missing home", row), ("duplicate without home", row * 2),
+            ("malformed", "bad:private-passwd\n"),
         ):
             passwd_path.write_text(content)
-            observed[case] = creator_diagnostic(fixture, passwd_path)
+            observed[case] = observe()
         passwd_path.write_text(row)
         home.touch()
-        observed["non-directory home"] = creator_diagnostic(fixture, passwd_path)
+        observed["non-directory home"] = observe()
+        home.unlink()
+        home.symlink_to(passwd_path.parent, target_is_directory=True)
+        observed["symlink home"] = observe()
         home.unlink()
         home.mkdir()
         for case, content in (
@@ -618,18 +780,26 @@ def run(runtime):
             ("orphan home", ""),
         ):
             passwd_path.write_text(content)
-            observed[case] = creator_diagnostic(fixture, passwd_path)
+            observed[case] = observe()
         other_owner = Account(fixture.name, fixture.uid + 1, home)
         passwd_path.write_text(row.replace(f":{fixture.uid}:", f":{other_owner.uid}:", 1))
-        observed["wrong owner"] = creator_diagnostic(other_owner, passwd_path)
-        observed["read error"] = creator_diagnostic(fixture, home)
+        observed["wrong owner"] = observe(other_owner)
+        observed["read error"] = observe(source=home)
+        invalid_home = passwd_path / "child"
+        passwd_path.write_text(row.replace(str(home), str(invalid_home)))
+        observed["lstat error"] = observe(Account(fixture.name, fixture.uid, invalid_home))
         expected = {case: "mismatch" for case in observed}
         expected.update(empty="absent", complete="complete", malformed="unavailable",
-                        **{"invalid gid": "unavailable", "out-of-range gid": "unavailable",
-                           "out-of-range uid": "unavailable"})
-        expected["read error"] = "unavailable"
-        assert observed == expected, {case: (value, expected[case]) for case, value in observed.items()
-                                      if value != expected[case]}
+                        **{"missing home": "account-only", "invalid gid": "unavailable", "out-of-range gid": "unavailable",
+                           "out-of-range uid": "unavailable", "read error": "unavailable",
+                           "lstat error": "unavailable"})
+        for case, (early, later) in observed.items():
+            assert early == later == expected[case], (case, early, later, expected[case])
+
+    test_creator_sample(runtime)
+    test_creator_budget(runtime)
+    test_creator_timer(runtime)
+    test_creator_diagnostic_label(runtime)
 
     account = Account("pals0123456789ab", 28765, Path("/home/pals0123456789ab"))
     live = b"10 1 S python3\n11 10 S sudo\n12 11 S timeout\n13 12 S useradd\n"
@@ -637,22 +807,23 @@ def run(runtime):
     child_row = b"  14   13 D synthetic-child\n"
     malformed_child = b"14 13\rD synthetic-child\n"
     malformed = zombie + b"private-malformed\n"
-    for status, rows, sample_label, diagnostic_label in (
-        (123, None, "", ""), (123, live + child_row, "", ""),
-        (125, None, "", ""),
-        (124, zombie, "exited", "absent"),
-        (124, zombie, "exited", "complete"),
-        (124, zombie, "exited", "mismatch"),
-        (124, malformed, "unavailable", "unavailable"),
-        (124, live + child_row, "child", "complete"),
-        (124, live, "live", "complete"),
-        (124, live + malformed_child, "unavailable", "complete"),
-        (124, live + child_row + b"\n", "unavailable", "complete"),
-        (124, live + b"14 13 Q synthetic-child\n", "unavailable", "complete"),
-        (0, None, "", ""), (0, live, "", ""),
-        ("lookup", live, "", ""), ("interrupt", live + child_row, "", ""),
-        (None, None, "", ""), (None, zombie, "", ""),
-    ):
+    cases = (
+        (123, None, "", None, ""), (123, live + child_row, "", "complete", ""),
+        (125, None, "", None, ""),
+        (124, zombie, "exited phase complete", "complete", "absent"),
+        (124, zombie, "exited phase unavailable", "unavailable", "complete"),
+        (124, zombie, "exited phase absent", "absent", "mismatch"),
+        (124, malformed, "unavailable", None, "unavailable"),
+        (124, live + child_row, "child sleeping phase complete", "complete", "unavailable"),
+        (124, live, "live sleeping phase account-only", "account-only", "complete"),
+        (124, live + malformed_child, "unavailable", None, "complete"),
+        (124, live + child_row + b"\n", "unavailable", None, "complete"),
+        (124, live + b"14 13 Q synthetic-child\n", "unavailable", None, "complete"),
+        (0, None, "", None, ""), (0, live, "", "complete", ""),
+        ("lookup", live, "", "complete", ""), ("interrupt", live + child_row, "", "complete", ""),
+        (None, None, "", None, ""), (None, zombie, "", "complete", ""),
+    )
+    for mode, (status, rows, sample_label, phase_label, diagnostic_label) in product(runtime.FIXTURE_SWITCHES, cases):
         output, stderr = StringIO(), StringIO()
         creator = subprocess.CompletedProcess((), 0 if status == "lookup" else status,
                                               b"creator stdout", b"creator stderr")
@@ -673,9 +844,13 @@ def run(runtime):
         def run_child(*args, **options):
             if args[0] == "/usr/bin/ps":
                 return subprocess.CompletedProcess(args, 0, rows, b"private-ps-stderr")
-            return subprocess.CompletedProcess(args, 0, (diagnostic_label + "\n").encode(), b"private-diagnostic-stderr")
+            assert args == (sys.executable, "-IB", runtime.__file__, "--creator-diagnostic")
+            assert options["timeout"] == 1 and options["check"] is False
+            label = diagnostic_label if options["deadline"] is None else phase_label
+            return subprocess.CompletedProcess(args, 0, (label + "\n").encode(), b"private-diagnostic-stderr")
 
         with patch.object(threading, "Timer") as timer, patch.object(os, "getpid", return_value=10), \
+                patch.object(time, "monotonic", return_value=100), patch.object(runtime, "run_mixed") as mixed, \
                 patch(runtime.__name__ + ".admin", side_effect=admin) as sudo, \
                 patch(runtime.__name__ + ".records", return_value=(None, None)), \
                 patch(runtime.__name__ + ".present", return_value=False), \
@@ -687,7 +862,7 @@ def run(runtime):
                 patch(runtime.__name__ + ".run", side_effect=run_child) as child, \
                 redirect_stdout(output), redirect_stderr(stderr):
             try:
-                exercise(account, b"", "claude")
+                exercise(account, b"", mode)
             except subprocess.CalledProcessError as error:
                 assert error.returncode == status
             except subprocess.TimeoutExpired as error:
@@ -696,6 +871,7 @@ def run(runtime):
                 assert error is (interruption or lookup_failure)
             else:
                 assert status == 0, "creator failure did not propagate"
+        assert sudo.call_count == 1
         assert sudo.call_args.args == (
             "/usr/bin/timeout", "--foreground", "--kill-after=1s", "60s", "/usr/sbin/useradd",
             "--no-log-init", "--uid", "28765", "--home-dir", "/home/pals0123456789ab",
@@ -706,7 +882,8 @@ def run(runtime):
         timer.return_value.cancel.assert_called_once_with()
         if status == 0:
             manager.assert_called_once_with(account)
-            fixture.assert_called_once_with(account, b"", "claude")
+            fixture.assert_called_once_with(account, b"", mode)
+            assert mixed.call_count == int(mode == "codex")
             retire.assert_called_once_with(account)
             stop.assert_called_once_with(account)
             remove.assert_called_once_with(account)
@@ -720,6 +897,7 @@ def run(runtime):
                 check_account.assert_not_called()
             manager.assert_not_called()
             fixture.assert_not_called()
+            mixed.assert_not_called()
             retire.assert_not_called()
             stop.assert_not_called()
             remove.assert_not_called()
@@ -728,23 +906,30 @@ def run(runtime):
                         "lookup": "", "interrupt": ""}
             assert output.getvalue() == expected[status] + "fail provision\n", (status, output.getvalue())
         assert stderr.getvalue() == ""
-        assert child.call_count == (rows is not None) + (status == 124)
-    with patch(runtime.__name__ + ".run", return_value=subprocess.CompletedProcess((), 0, b"absent\n", b"")) as runner:
-        assert creator_diagnostic(account) == "absent"
-    assert runner.call_args.kwargs["timeout"] == 1
+        ps_calls = [call for call in child.call_args_list if call.args[0] == "/usr/bin/ps"]
+        diagnostics = [call.kwargs["deadline"] for call in child.call_args_list if call.args[0] != "/usr/bin/ps"]
+        assert len(ps_calls) == int(rows is not None)
+        assert diagnostics == ([101] if phase_label is not None else []) + ([None] if status == 124 else [])
+    with patch(runtime.__name__ + ".run", return_value=subprocess.CompletedProcess((), 0, b"absent\n", b"private-stderr")) as runner:
+        for deadline in (None, time.monotonic() + 1):
+            assert creator_diagnostic(account, deadline=deadline) == "absent"
+            assert runner.call_args.kwargs["timeout"] == 1
+            assert runner.call_args.kwargs["deadline"] == deadline
     real_run = run
     for case, code in (
         ("timeout", "import time; time.sleep(3)"),
         ("child error", "print('complete'); raise SystemExit(7)"),
         ("invalid output", "print('complete\\nprivate-child-marker')"),
+        ("partial output", "print('complete', end='')"),
     ):
         def controlled_child(*argv, **options):
             return real_run(sys.executable, "-IB", "-c", code, **options)
 
-        started = time.monotonic()
-        with patch(runtime.__name__ + ".run", side_effect=controlled_child):
-            assert creator_diagnostic(account) == "unavailable", case
-        assert time.monotonic() - started < 2.5, case
+        for early in (False, True):
+            started = time.monotonic()
+            with patch(runtime.__name__ + ".run", side_effect=controlled_child):
+                assert creator_diagnostic(account, deadline=started + 1 if early else None) == "unavailable", case
+            assert time.monotonic() - started < 2.5, case
     test_desks(runtime)
     test_modes(runtime)
     test_install_both(runtime)

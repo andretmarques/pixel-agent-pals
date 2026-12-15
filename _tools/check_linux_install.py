@@ -2,7 +2,6 @@
 import errno
 import hashlib
 import http.client
-import importlib.util
 import json
 import math
 import os
@@ -190,10 +189,10 @@ def reserve() -> Account:
     raise RuntimeError
 
 
-def creator_sample() -> str:
+def creator_sample(account: Account, *, deadline) -> str:
     rows = {}
     try:
-        result = run("/usr/bin/ps", "-e", "-o", "pid=,ppid=,s=,comm=", timeout=1)
+        result = run("/usr/bin/ps", "-e", "-o", "pid=,ppid=,s=,comm=", timeout=1, deadline=deadline)
         for line in result.stdout.removesuffix(b"\n").split(b"\n"):
             if re.search(rb"[\x00-\x1f\x7f]", line):
                 return "unavailable"
@@ -225,20 +224,25 @@ def creator_sample() -> str:
         return "unavailable"
     pid, state = matches[0]
     if state == b"Z":
-        return "exited"
-    if state in (b"R", b"S", b"D"):
-        return "child" if any(parent == pid for parent, _, _ in rows.values()) else "live"
-    return "unavailable"
+        label = "exited"
+    else:
+        status = {b"R": "running", b"S": "sleeping", b"D": "uninterruptible"}.get(state)
+        if status is None:
+            return "unavailable"
+        presence = "child" if any(parent == pid for parent, _, _ in rows.values()) else "live"
+        label = f"{presence} {status}"
+    phase = creator_diagnostic(account, deadline=deadline)
+    return f"{label} phase {phase}" if time.monotonic() < deadline else "unavailable"
 
 
-def creator_diagnostic(account, passwd_path=Path("/etc/passwd")):
+def creator_diagnostic(account, passwd_path=Path("/etc/passwd"), *, deadline=None):
     data = json.dumps((account.name, account.uid, str(account.home), str(passwd_path))).encode()
     try:
         result = run(sys.executable, "-IB", __file__, "--creator-diagnostic",
-                     data=data, timeout=1, check=False)
+                     data=data, timeout=1, deadline=deadline, check=False)
     except (OSError, subprocess.TimeoutExpired):
         return "unavailable"
-    for label in ("absent", "complete", "mismatch", "unavailable"):
+    for label in ("absent", "account-only", "complete", "mismatch", "unavailable"):
         if result.returncode == 0 and result.stdout == (label + "\n").encode():
             return label
     return "unavailable"
@@ -262,6 +266,8 @@ def observe_creator():
     try:
         info = Path(home).lstat()
     except FileNotFoundError:
+        if matches == 1 and exact:
+            return "account-only"
         return "mismatch" if matches else "absent"
     if matches == 1 and exact and stat.S_ISDIR(info.st_mode) and info.st_uid == uid:
         return "complete"
@@ -279,11 +285,13 @@ def provision(account: Account) -> None:
             "/usr/sbin/useradd", "--no-log-init", "--uid", str(account.uid),
             "--home-dir", str(account.home),
             "--create-home", "--gid", "users", "--password", "!", "--", account.name)
-    sample = "unavailable"
+    provisional_sample, certified = "unavailable", False
 
     def capture():
-        nonlocal sample
-        sample = creator_sample()
+        nonlocal provisional_sample, certified
+        deadline = time.monotonic() + 1
+        provisional_sample = creator_sample(account, deadline=deadline)
+        certified = time.monotonic() < deadline  # Timestamp the already stored sample.
 
     timer = threading.Timer(45, capture)
     timer.daemon = True
@@ -297,13 +305,14 @@ def provision(account: Account) -> None:
         print("fail creator-unconfirmed", flush=True)
         raise
     finally:
-        finished_sample = sample  # A running callback may finish after cancellation.
+        finished_sample = provisional_sample if certified else "unavailable"
         timer.cancel()
     if not 0 <= result.returncode <= 124:
         print("fail creator-unconfirmed", flush=True)
     if result.returncode == 124:
         print(f"creator sample {finished_sample}", flush=True)
-        print(f"creator diagnostic {creator_diagnostic(account)}", flush=True)
+        phase = creator_diagnostic(account)
+        print(f"creator diagnostic {'mismatch' if phase == 'account-only' else phase}", flush=True)
         print("fail creator-timeout", flush=True)
     result.check_returncode()
     require(lookup(account) == account)
@@ -983,18 +992,9 @@ def main():
     return 0
 
 
-def self_test():
-    tests_spec = importlib.util.spec_from_file_location(
-        "linux_install_selftest", Path(__file__).with_name("check_linux_install_selftest.py")
-    )
-    tests = importlib.util.module_from_spec(tests_spec)
-    sys.modules[tests_spec.name] = tests
-    tests_spec.loader.exec_module(tests)
-    tests.run(sys.modules[__name__])
-
-
 if __name__ == "__main__":
     if sys.argv[1:] == ["--self-test"]:
-        self_test()
+        script = Path(__file__).with_name("check_linux_install_selftest.py")
+        runpy.run_path(str(script))["run"](sys.modules[__name__])
     else:
         sys.exit(main())
