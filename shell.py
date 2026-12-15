@@ -152,13 +152,23 @@ def _direct_pull(words):
     return True
 
 
-def _creation_command(raw, command):
+def _argv_command(raw, *, exact):
+    if not isinstance(raw, list) or not raw or any(not isinstance(word, str) or "\0" in word for word in raw):
+        return ""
+    if not raw[0].strip():
+        return ""
+    if raw[0].rsplit("/", 1)[-1] not in SHELLS:
+        return raw
+    if len(raw) < 3 or (exact and len(raw) != 3) or raw[1] not in ("-c", "-lc"):
+        return ""
+    return raw[2] if exact or raw[2].strip() else ""
+
+
+def _creation_command(raw):
+    command = _argv_command(raw, exact=True)
     if isinstance(command, list):
         return _creation_args(command)
-    if not isinstance(command, str) or not command or not isinstance(raw, list) or len(raw) != 3:
-        return False
-    # Codex normalizes a list to nonempty text only for a recognized shell operand.
-    if len(command) > COMMAND:
+    if not command or len(command) > COMMAND:
         return False
     script = command.lstrip(" \t")
     words = []

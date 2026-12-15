@@ -298,14 +298,7 @@ def _command(item):
     command = item.get("command")
     if not isinstance(command, list):
         return _text(command)
-    if not command or any(not isinstance(word, str) or "\0" in word for word in command) or not command[0].strip():
-        return ""
-    name = command[0].rsplit("/", 1)[-1]
-    if name in shell.SHELLS:
-        if len(command) >= 3 and command[1] in ("-c", "-lc") and command[2].strip():
-            return command[2]
-        return ""
-    return command
+    return shell._argv_command(command, exact=False)
 
 
 def _changes(item):
@@ -564,9 +557,7 @@ def _pull_made(command):
     return shell._direct_pull(command)
 
 
-def _receipt(item, command):
-    if not shell._creation_command(item.get("command"), command):
-        return None
+def _receipt(item):
     codes = [item[key] for key in ("exit_code", "exitCode") if key in item]
     if not codes or any(type(code) is not int or code != 0 for code in codes):
         return None
@@ -574,7 +565,8 @@ def _receipt(item, command):
     if not outputs or any(not isinstance(output, str) or len(output) > PULL_OUTPUT for output in outputs):
         return None
     if outputs[0] == outputs[-1] and (link := STUDIO_PULL.fullmatch(outputs[0])):
-        return link[1]
+        if shell._creation_command(item.get("command")):
+            return link[1]
 
 
 def _safe_path(path, home):
@@ -709,7 +701,7 @@ def _parse(path, size, now, daily):
                 if what != "McpToolCall":
                     calls.append((what == "FileChange", _call_paths(what, item, command)))
             if what == "CommandExecution" and len(studio_pulls) < agents.PULLS:
-                if (receipt := _receipt(item, command)) and receipt not in studio_pulls:
+                if (receipt := _receipt(item)) and receipt not in studio_pulls:
                     studio_pulls.append(receipt)
             if what == "CommandExecution" and len(pulls) < agents.PULLS:
                 output = _text(item.get("aggregated_output")) or _text(item.get("aggregatedOutput"))

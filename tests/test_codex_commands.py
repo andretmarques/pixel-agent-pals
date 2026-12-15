@@ -565,6 +565,50 @@ def test_studio_shell_receipts():
     _check_pull_logs(cases)
 
 
+def test_studio_receipt_provenance():
+    for decoy in (SHELL_CREATE[2], CREATE):
+        _check_receipt_provenance(decoy)
+
+
+def _check_receipt_provenance(decoy):
+    shell, flag, script = SHELL_CREATE
+    matching = SHELL_CREATE if isinstance(decoy, str) else CREATE
+    invalid = {
+        "bad-flag": ["sh", "-nc", script],
+        "fish": ["fish", "-c", script],
+        "short": SHELL_CREATE[:2],
+        "extra": SHELL_CREATE + ["extra"],
+        "extra-empty": SHELL_CREATE + [""],
+        "split-flags": [shell, "-l", "-c", script],
+        "bad-executable": [None, flag, script],
+        "bad-option": [shell, 1, script],
+        "bad-script": [shell, flag, None],
+        "nul-executable": [shell + "\0", flag, script],
+        "nul-option": [shell, flag + "\0", script],
+        "nul-script": [shell, flag, script + "\0"],
+        "blank-script": [shell, flag, " \t"],
+        "different-script": [shell, flag, "echo nope"],
+        "view": ["gh", "pr", "view"],
+        "api": ["gh", "api", "repos/orchard/bench/pulls", "-XPOST"],
+        "blank-direct": [" ", "pr", "create"],
+        "nul-direct": ["gh", "pr", "create\0"],
+        "bad-direct": ["gh", "pr", 1],
+        "empty": [],
+        "null": None,
+        "freeform": script,
+    }
+    cases = {"matching": ([_pull_item(PULL_URL + "\n", command=matching)], [PULL_URL])}
+    cases.update({sid: ([_pull_item(command=command)], []) for sid, command in invalid.items()})
+    cases["missing"] = ([item("CommandExecution", 2, exit_code=0, aggregated_output=PULL_URL)], [])
+
+    with mock.patch.object(codex, "_command", return_value=decoy) as normalize:
+        _check_pull_logs(cases)
+    normalize.assert_has_calls(
+        [mock.call(record["payload"]["item"]) for records, _ in cases.values() for record in records],
+        any_order=True,
+    )
+
+
 def test_studio_pull_evidence():
     for command in (CREATE, SHELL_CREATE):
         _check_pull_evidence(command)
@@ -641,6 +685,66 @@ def _check_pull_evidence(command):
         _check_pull_logs(cases)
     assert pattern.fullmatch.call_count == 2
     assert {args[0] for args, _ in pattern.fullmatch.call_args_list} == {PULL_URL, at_limit}
+
+
+def test_studio_receipt_tokenization():
+    script = SHELL_CREATE[2].ljust(200_000)
+    argv = ["/bin/zsh", "-lc", script]
+
+    def completed(**fields):
+        return item("CommandExecution", 2, id="same", command=argv, **fields)
+
+    oversized = PULL_URL.ljust(20_001, "x")
+    rejected = [
+        completed(exit_code=1, aggregated_output=PULL_URL),
+        completed(exit_code=False, aggregated_output=PULL_URL),
+        completed(aggregated_output=PULL_URL),
+        completed(exit_code=0, exitCode=1, aggregated_output=PULL_URL),
+        completed(exit_code=0, exitCode=False, aggregated_output=PULL_URL),
+        completed(exit_code=0),
+        completed(exit_code=0, aggregated_output=42),
+        completed(exit_code=0, aggregated_output=PULL_URL, aggregatedOutput=PULL_URL[:-2] + "43"),
+        completed(exit_code=0, aggregated_output=PULL_URL + "\n", aggregatedOutput=PULL_URL + "\r\n"),
+        completed(exit_code=0, aggregated_output=oversized, aggregatedOutput=PULL_URL),
+        completed(exit_code=0, aggregated_output=PULL_URL, aggregatedOutput=oversized),
+        completed(exit_code=0, aggregated_output="Created " + PULL_URL),
+    ]
+    assert sum(len(json.dumps(record)) + 1 for record in rejected) < agents.CAP - codex.HEAD
+    cases = {"failed-wrappers": (rejected, [])}
+    for i, fragment in enumerate((
+        item("CommandExecution", 2, id="same", exit_code=0),
+        item("CommandExecution", 2, id="same", aggregated_output=PULL_URL),
+        ri("custom_tool_call_output", 2, call_id="same", output=PULL_URL),
+    )):
+        cases[f"failed-then-fragment-{i}"] = ([rejected[0], fragment], [])
+        cases[f"fragment-then-failed-{i}"] = ([fragment, rejected[0]], [])
+
+    with mock.patch.object(codex.shell, "CREATION_TOKEN", wraps=codex.shell.CREATION_TOKEN) as spy:
+        _check_pull_logs(cases)
+        assert spy.match.call_count == 0, ("early-tokenization", spy.match.call_count)
+
+        canonical = PULL_URL + "\n"
+        valid = completed(exit_code=0, exitCode=0, aggregated_output=canonical, aggregatedOutput=canonical)
+        _check_pull_logs({"valid-wrapper": ([valid], [PULL_URL])})
+        assert [args[1] for args, _ in spy.match.call_args_list] == [0, 5, 8, 15]
+
+        _check_pull_logs({
+            "valid-direct": ([_pull_item()], [PULL_URL]),
+            "overlong-wrapper": ([_pull_item(command=["/bin/zsh", "-lc", script + " "])], []),
+        })
+        assert spy.match.call_count == 4
+
+    class OversizedOutput(str):
+        def __eq__(self, other):
+            raise AssertionError("oversized output compared")
+
+        __ne__ = __eq__
+
+    record = completed(exit_code=0, aggregated_output=OversizedOutput(oversized),
+                       aggregatedOutput=OversizedOutput(oversized))
+    with mock.patch.object(codex, "STUDIO_PULL", wraps=codex.STUDIO_PULL) as pattern:
+        assert codex._receipt(record["payload"]["item"]) is None
+        pattern.fullmatch.assert_not_called()
 
 
 def test_studio_pull_order():
