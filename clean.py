@@ -308,9 +308,13 @@ def _panel_paths(text):
         path = token[:cut]
         # A password can contain all three delimiters before the at-sign.
         start = token.lstrip("]([<{\"'`*_")
-        if (start.startswith("//") or "://" in path or BARE.match(start)
+        if ("://" in path or BARE.match(start)
                 or (re.search("[:：﹕]", path) and any(c in token for c in AT))):
             return match[0]
+        if start.startswith("//"):
+            if not start.startswith("///"):
+                return match[0]
+            path = path[:slash] + "/" + path[slash:].lstrip("/")
         if match[1]:
             return match[0][0] + path + match[0][-1]
         marks = "*_" if token.startswith(("*", "_")) else ""

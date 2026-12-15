@@ -651,6 +651,7 @@ def test_keyed_panel_controls():
               ("Open /recipes?x=1 today", "Open /recipes today"),
               ("Open reports.example/path?q=x today", "Open reports.example today"),
               ("Open //reports.example/path?q=x today", "Open //reports.example today"),
+              ("Open ///api/exports/recipes?token=fixture today", "Open recipes today"),
               ("Open bot:fa/ke?x#z@reports.example/path today", "Open reports.example today"),
               ("Open /api/recipes_?", "Open recipes_?"),
               ("Which recipe?", "Which recipe?"), ("Read # Notes today", "Read # Notes today"),
