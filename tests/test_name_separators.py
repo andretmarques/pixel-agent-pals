@@ -5,6 +5,12 @@ import agents, clean
 from test_names import derived_names
 
 
+def _bare_scan(raw, first):
+    match = clean.LOCATIONS.search(raw)
+    limit = match.start() if match else len(raw)
+    return clean.BARE.sub(lambda m: clean._location(m, raw, unshifted=m.end() <= limit), first)
+
+
 def test_adjacent_address_labels():
     cases = [
         ("see example.com/a/<colon>ab@example.com", None, "see example.com/example.com", "see example.com/example…"),
@@ -15,7 +21,7 @@ def test_adjacent_address_labels():
     for i, (raw, stage, full, desk) in enumerate(cases):
         first = clean.LOCATIONS.sub(clean._location, raw)
         assert first == (stage or raw), (raw, "LOCATIONS", first)
-        second = clean.BARE.sub(lambda m: clean._location(m, raw), first)
+        second = _bare_scan(raw, first)
         assert second == full, (raw, "BARE", second)
         assert clean._shorten(raw) == clean._headline(raw) == clean._title(raw) == full, raw
         names = derived_names(raw, f"address-label-{i}")
@@ -63,7 +69,7 @@ def test_adjacent_address_scan_controls():
     for raw, stage, expected in cases:
         first = clean.LOCATIONS.sub(clean._location, raw)
         assert first == (stage or raw), (raw, "LOCATIONS", first)
-        second = clean.BARE.sub(lambda m: clean._location(m, raw), first)
+        second = _bare_scan(raw, first)
         assert second == expected, (raw, "BARE", second)
         shortened = clean._shorten(raw)
         assert shortened == expected, (raw, shortened)
@@ -71,6 +77,16 @@ def test_adjacent_address_scan_controls():
     # The URL loses exactly one token and a space, aligning the two copies.
     token = "a.co/x/:u@b.io"
     url = "https://x.co/pppppp"
-    shifted = clean._shorten(f"{url} {token} {token}")
+    raw = f"{url} {token} {token}"
+    first = clean.LOCATIONS.sub(clean._location, raw)
+    assert first == f"x.co {token} {token}", first
+    standalone = clean.BARE.sub(lambda m: clean._location(m, raw), first)
+    assert standalone == "x.co a.co a.co", standalone
+    assert _bare_scan(raw, first) == "x.co a.co a.co"
+    shifted = clean._shorten(raw)
     assert shifted == "x.co a.co a.co", shifted
-    assert clean._shorten(f"{token} {url} {token}") == "a.co/b.io x.co a.co"
+
+    raw = f"{token} {url} {token}"
+    first = clean.LOCATIONS.sub(clean._location, raw)
+    assert _bare_scan(raw, first) == "a.co/b.io x.co a.co"
+    assert clean._shorten(raw) == "a.co/b.io x.co a.co"

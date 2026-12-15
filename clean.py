@@ -203,7 +203,7 @@ def _whole_token(text, start, end):
             and (end == len(text) or text[end].isspace()))
 
 
-def _location(m, original=None, pending=None, *, unshifted=True):
+def _location(m, original=None, pending=None, *, unshifted=False):
     if m["address"]:  # only the site: the rest can hold a key
         body = m["address"]
         address = body.rstrip(")]}>\"'`.,;:!?*_")
