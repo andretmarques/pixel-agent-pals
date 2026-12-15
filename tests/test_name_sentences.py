@@ -49,6 +49,12 @@ def test_greeting_sources():
         ("Hi there. Please! Can you? Go. Then reset the build.", "Go. Then reset…"),
         ("Hi there. Please! [hello!!!](https://host.example/hidden) Fix login", "hello!!!"),
         ("Hi there.\n" + "=" * 60 + " Fix login\nReset tests", "Reset tests"),
+        ("Hi there.\n[1.](https://example.com) Hello there! Fix login", "Fix login"),
+        ("Hi there.\n[\n1.\u200b](https://example.com) Hello there! Fix login", "Fix login"),
+        ("Hi there.\n[**1.**](https://example.com) Hello there! Fix login", "Fix login"),
+        ("Hi there.\n[1.\nhello!\n](https://example.com) Hello there! Fix login", "hello!"),
+        ("Hi there. Can you?! Fix login", "Fix login"),
+        ("Hi there. Can you!? Fix login", "Fix login"),
     )
     for i, (raw, want) in enumerate(cases):
         got = derived_names(raw, f"source{i}")[::2]
@@ -77,6 +83,7 @@ def test_greeting_bounds():
         ("Hi there. Please! Can you? Kindly!", "Hi there."),
         (lead.ljust(clean.PREFIX - 5, "\n") + "Reset", "Reset"),
         (lead.ljust(clean.PREFIX - 4, "\n") + "Reset", "Hi there."),
+        ("Hi there. Can you?!", "Hi there."),
     )
     for i, (raw, want) in enumerate(cases):
         got = derived_names(raw, f"bound{i}")[::2]

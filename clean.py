@@ -236,41 +236,50 @@ def _honorific_period(line, stop):
     return initial.isalpha() and initial.isupper()
 
 
-def _headline_lines(said, label=r"\1"):
-    projected = INVISIBLE.sub("", MARKERS.sub("", LINKS.sub(label, said)))
-    for index, line in enumerate(projected.splitlines()):
+def _headline_lines(said, *, protect=False):
+    visible = LINKS.sub(r"\1", said)
+    comparison = visible
+    if protect and visible != said:
+        comparison = LINKS.sub(lambda m: re.sub(r"\S", "x", m[1]), said)
+    for pattern in (MARKERS, INVISIBLE):
+        if visible == comparison:
+            visible = comparison = pattern.sub("", visible)
+            continue
+        # A label can contain markup, so cut both strings where the visible text matches.
+        keep = []
+        start = 0
+        for match in pattern.finditer(visible):
+            keep.append(slice(start, match.start()))
+            start = match.end()
+        keep.append(slice(start, None))
+        visible = "".join(visible[span] for span in keep)
+        comparison = "".join(comparison[span] for span in keep)
+
+    for line, masked in zip(visible.splitlines(), comparison.splitlines()):
         if line.lstrip().startswith(("```", "~~~")):
             continue
-        line = MARKS.sub("", line, 1).strip()
+        left, right = MARKS.match(line).end(), len(line.rstrip())
+        line = line[left:right]
         if any(c.isalnum() for c in line):
-            yield index, line
+            yield line, masked[left:right]
 
 
 def _work_after_greeting(said, first, lines):
-    index, line = first
+    line, comparison = first
     opening = GREETING_SENTENCE.match(line)
-    if not opening:
+    if not opening or opening[0] != comparison[:opening.end()]:
         return
-    masked = None
-    if LINKS.search(said):
-        # Keep projected line numbers while hiding words that came from link labels.
-        masked = dict(_headline_lines(said, lambda m: re.sub(r"\S", "x", m[1])))
-        comparison = masked.get(index, "")
-        literal = GREETING_SENTENCE.match(comparison)
-        if not literal or literal[0] != opening[0]:
-            return
-        masked[index] = comparison[literal.end():].lstrip()
 
     rest = line[opening.end():].lstrip()
-    for index, line in chain(((index, rest),), lines):
-        comparison = line if masked is None else masked.get(index, "")
+    offset = len(line) - len(rest)
+    for line, comparison in chain(((rest, comparison[offset:]),), lines):
         start = 0
         for end in chain((stop.end() for stop in SENTENCE.finditer(line)), (len(line),)):
             if start == end:
                 break
             segment = line[start:end]
-            # Let the filler matcher recognize a final unpunctuated greeting.
-            probe = segment.lstrip().rstrip("?？") + "."
+            # Use one stop for the filler check, including at the end of unpunctuated text.
+            probe = segment.lstrip().rstrip(".!?？") + "."
             if segment != comparison[start:end] or not FILLER.fullmatch(probe):
                 yield line[start:].lstrip()
                 break
@@ -280,12 +289,12 @@ def _work_after_greeting(said, first, lines):
 def _headline(said, *, panel=False):
     """Fit the first readable request sentence, keeping the opening in panel previews."""
     said = _head(said)
-    lines = _headline_lines(said)
+    lines = _headline_lines(said, protect=not panel)
     first = next(lines, None)
     if first is None:
         return ""
     work = () if panel else _work_after_greeting(said, first, lines)
-    for candidate, after_greeting in chain(((line, True) for line in work), ((first[1], False),)):
+    for candidate, after_greeting in chain(((line, True) for line in work), ((first[0], False),)):
         line = _shorten(candidate)
         for stop in SENTENCE.finditer(line):
             if stop.end() >= SENTENCE_MIN and not _honorific_period(line, stop):
