@@ -67,3 +67,10 @@ def test_adjacent_address_scan_controls():
         assert second == expected, (raw, "BARE", second)
         shortened = clean._shorten(raw)
         assert shortened == expected, (raw, shortened)
+
+    # The URL loses exactly one token and a space, aligning the two copies.
+    token = "a.co/x/:u@b.io"
+    url = "https://x.co/pppppp"
+    shifted = clean._shorten(f"{url} {token} {token}")
+    assert shifted == "x.co a.co a.co", shifted
+    assert clean._shorten(f"{token} {url} {token}") == "a.co/b.io x.co a.co"

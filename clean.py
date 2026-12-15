@@ -117,17 +117,22 @@ ADJACENT_SITE = re.compile(r"/[A-Za-z0-9]+/(?:<colon>|:)[A-Za-z0-9]{1,200}@(" + 
 
 def _shorten(said):
     """Web addresses cut to their site and folder paths to their last part: those with a scheme, www. or a slash first, then bare ones."""
+    first_cut = len(said)
+
     def scan(pattern, text, original):
         records = []
         shift = 0
 
         def replace(m):
-            nonlocal shift
+            nonlocal shift, first_cut
             pending = []
-            replacement = _location(m, original, pending)
+            replacement = _location(m, original, pending, unshifted=m.end() <= first_cut)
             delta = len(replacement) - (m.end() - m.start())
             start, width, mark = pending[0] if pending else (m.start(), None, "")
             if pattern is LOCATIONS:
+                # After a cut, a duplicate can match the original text at the wrong offset.
+                if delta and m.start() < first_cut:
+                    first_cut = m.start()
                 # Both lists use coordinates in the output of this scan.
                 left = start + shift
                 right = m.start() + shift + len(replacement)
@@ -198,7 +203,7 @@ def _whole_token(text, start, end):
             and (end == len(text) or text[end].isspace()))
 
 
-def _location(m, original=None, pending=None):
+def _location(m, original=None, pending=None, *, unshifted=True):
     if m["address"]:  # only the site: the rest can hold a key
         body = m["address"]
         address = body.rstrip(")]}>\"'`.,;:!?*_")
@@ -234,7 +239,7 @@ def _location(m, original=None, pending=None):
             if (re.fullmatch(r":[0-9]{1,5},/[A-Za-z0-9]{1,200}@", m.string[start:m.start("address")])
                     and _after_bracketed_host(m.string, start)):
                 return "," + site + tail
-            if (m[0] == body and parts[0] == site and original is not None
+            if (unshifted and m[0] == body and parts[0] == site and original is not None
                     and _whole_token(m.string, start, end) and original.startswith(body, start)
                     and _whole_token(original, start, end)):
                 adjacent = ADJACENT_SITE.fullmatch(body, len(site))
