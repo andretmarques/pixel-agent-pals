@@ -626,6 +626,7 @@ def test_keyed_panel_paths():
     with within(1):
         for value, expected in (("[" * 100000 + "/api/recipes?q=x", None),
                                 ("/" * 100000 + "api/recipes?q=x", "recipes"),
+                                ('"/api/recipes?q=' + r'\"' * 50000, None),
                                 ('"/api/recipes?q=' + "'" * 100000, None)):
             assert clean.title_text(value) == expected
             assert clean.request_text(value) == (expected or "")
@@ -681,6 +682,29 @@ def _panel_paths():
                 expected = before + leaf + after if leaf else None
                 yield before + form + after, expected, expected
     for value, title, headline in [
+        ('Read "my notes/recipes?x=a b" today', 'Read "my notes/recipes" today', 'Read "my notes/recipes" today'),
+        ('Read "my notes/recipes#x=a b" today', 'Read "my notes/recipes" today', 'Read "my notes/recipes" today'),
+        ('Read "my notes/recipes?x=a" today', 'Read "my notes/recipes" today', 'Read "my notes/recipes" today'),
+        ('Open path="/api/recipes?x=a fixture" today', None, None),
+        ('Open "/api/recipes?x=a\\" fixture" today', 'Open "recipes" today', 'Open "recipes" today'),
+        ('Open "https://reports.example/r?x=a fixture" today', None, None),
+        ('Open "//reports.example/r?x=a fixture" today', None, None),
+        ('Open "https://reports.example/path?q=one fixture-tail" today', None, None),
+        ('Open "/api/recipes?q=one\\" fixture-tail" today', 'Open "recipes" today', 'Open "recipes" today'),
+        ('Open ([recipe](/api/recipes?q=fixture)) today', 'Open ([recipe](recipes)) today', 'Open (recipe) today'),
+        ('Open "/api/recipes?x=a\\" today', None, None),
+        ('Open "/api/recipes?x=a\\\\" today', 'Open "recipes" today', 'Open "recipes" today'),
+        ('Open "//reports.example/r#one fixture" today', None, None),
+        ('Open "//reports.example/r?x=a" today', 'Open "//reports.example" today', 'Open "//reports.example" today'),
+        ('Open ([recipe](/api/recipes?q=fixture))tail today', None, None),
+        ('Open ([recipe](/api/recipes?q=fixture) today', None, None),
+        ('Open "/api/recipes?q=' + "x" * 4001 + r'\" tail" today', 'Open "recipes" today', 'Open "recipes" today'),
+        ('Open "reports.example/r?x=a，fixture" today', None, None),
+        ('Open "reports.example /r?x=a fixture" today', None, None),
+        ('Open " reports.example/r?x=a fixture" today', None, None),
+        ("Open ([recipe notes](/api/recipes?q=x today", None, None),
+        (r"Open \[recipe](/api/recipes?q=x) today", None, None),
+        ("Don't skip /api/recipes?q=x today", "Don't skip recipes today", "Don't skip recipes today"),
         ("Open [see /api/recipes?x=a/b](https://reports.example/a) today",
          "Open [see recipes](reports.example) today", "Open see recipes today"),
         ("Open [/api/recipes?x=a/b](https://reports.example/a) today",
@@ -815,18 +839,35 @@ def test_panel_relay_budget():
 
 def test_claude_panel_sampling():
     import turns
-    from test_agents import result, user
+    from test_agents import compact, result, user
     from test_refresh_availability import claude_log, keyed, studio
 
     with studio() as (root, home, run, get):
         relay = '<relay from="Coordinator" session="invented">Header<note>Read the recipe notes</note></relay>'
         valid = dict(user(relay), isMeta=True)
         invalid = [dict(user(value), isMeta=True) for value in (
+            "<relay><relay><note>Fixture metadata</note></relay>",
+            "<relay><relay><note>Wrong</note></relay></relay>",
+            "<relay><note>Wrong</note></relay></relay>",
+            "<relay><note>Wrong</note><note>Other</note></relay>",
+            "<relay><note>Wrong</note></relay><note>Outside</note>",
+            "<relay><note>  </note></relay>",
+            "<relay from=wrong><note>Wrong</note></relay>",
+            "<relay><note>Wrong<note>Nested</note></note></relay>",
+            "<relay><note>Wrong</note><note extra='x'></relay>",
             "<relay></note><note>Wrong</relay>",
             "<relay><note>Wrong</relay></note>",
             "<relay>Header</relay><note>Wrong</note>Outside",
         )]
+        assert turns.claude_request(invalid[0]) == ("Fixture metadata", None)
+        assert turns.claude_request(invalid[0], naming=False) == (None, None)
+        first = agents._first_request([compact(invalid[0]).encode()])
+        assert agents._title_values(first) == ("Fixture metadata", None)
+        encoded = dict(user("<relay>Header<note>&lt;Check&gt; /api/recipes?q=x</note></relay>"), isMeta=True)
+        literal = dict(user("<relay><note><b>Read</b> recipes</note></relay>"), isMeta=True)
         for naming in (True, False):
+            assert turns.claude_request(encoded, naming=naming)[1] == "<Check> recipes"
+            assert turns.claude_request(literal, naming=naming)[1] == "<b>Read</b> recipes"
             assert turns.claude_request(valid, naming=naming)[1] == "Read the recipe notes"
             for rec in invalid:
                 assert turns.claude_request(rec, naming=naming)[1] is None, rec

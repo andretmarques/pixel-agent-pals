@@ -296,7 +296,11 @@ def _panel_paths(text):
     if "/" not in text or ("?" not in text and "#" not in text):
         return text
 
+    embedded = re.compile(r"""["`]|(?<!\w)'|'(?!\w)""")
+
     def strip_suffix(token, quoted=False):
+        if not quoted and embedded.search(token):
+            return None
         body = token.lstrip("(<{*_")
         outer = token[:len(token) - len(body)]
         suffix = re.search(r"[?#]", body)
@@ -304,9 +308,15 @@ def _panel_paths(text):
             return token
         cut = suffix.start()
         path = body[:cut]
+        if quoted and ("\\" in path or embedded.search(path)):
+            return None
+        if quoted and any(c.isspace() for c in body):
+            if ("/" not in path or path.startswith("//") or PANEL_ADDRESS.search(path)
+                    or BARE.match("".join(path.split()))):
+                return None
         site = LOCATIONS.match(body)
         if site and site["address"] and site.start("address") < cut:
-            return token
+            return token if not quoted or site.end() == len(body) else None
         if "://" in path or body.startswith(("[", "![")):
             return None
         # A bare password may contain /, ? and #. A path can also carry an
@@ -316,14 +326,14 @@ def _panel_paths(text):
             if quoted and path.startswith("/") and not path.startswith("//"):
                 return None
             if login.start("address") < cut or "/" not in re.split("[:：﹕]", path, 1)[0]:
-                return token
+                return token if not quoted or login.end() == len(body) else None
             return None
         if re.search("[:：﹕]", path) and any(c in body[cut:] for c in AT) and re.search(_LOGIN, body[:cut + 1]):
             return None
         if path.startswith("///"):
             path = "/" + path.lstrip("/")
-        elif path.startswith("//") and len(path) > 2 and BARE.match(body, 2):
-            return token
+        elif path.startswith("//") and len(path) > 2 and (authority := BARE.match(body, 2)):
+            return token if not quoted or authority.end() == len(body) else None
         tail = body[cut:]
         if quoted:
             return outer + path
@@ -340,37 +350,46 @@ def _panel_paths(text):
         return outer + path + "".join(punctuation)
 
     parts = []
-    opening = re.compile(r"""[(<{*_]*(["'`])(?=[^\s"'`]*/)""")
+    outer = re.compile(r"[(<{*_]*")
+    closers = str.maketrans("(<{", ")>}")
     boundary = re.compile(r"[])}>.,;:!?*_]*(?=\s|$)")
+    incomplete = re.compile(r"\\?!?\[[^\]]{0,200}\]\(")
     span = re.compile(r"\s+|\S+")
     pos = 0
     while pos < len(text):
-        link = LINKS.match(text, pos)
+        start = outer.match(text, pos).end()
+        link = LINKS.match(text, start)
         if link:
             label = link[1]
             target = text[link.end(1) + 2:link.end() - 1]
-            if ("[" in label or "(" in target or "\n" in label or opening.search(label)
-                    or not boundary.match(text, link.end())):
+            closing = text[pos:start][::-1].translate(closers)
+            end = link.end() + len(closing)
+            if ("[" in label or "(" in target or "\n" in label or "\\" in link[0]
+                    or not text.startswith(closing, link.end()) or not boundary.match(text, end)):
                 return ""
             words = [strip_suffix(word) for word in re.split(r"(\s+)", label)]
             target = strip_suffix(target)
             if None in words or target is None:
                 return ""
-            parts.extend((text[pos:link.start(1)], "".join(words), "](", target, ")"))
-            pos = link.end()
+            parts.extend((text[pos:link.start(1)], "".join(words), "](", target, ")", closing))
+            pos = end
             continue
-        quoted = opening.match(text, pos)
-        if quoted:
-            quote = quoted[1]
-            end = text.find(quote, quoted.end())
-            if end < 0 or not boundary.match(text, end + 1) or "\n" in text[pos:end]:
+        if start < len(text) and text[start] in "\"'`":
+            quote = text[start]
+            end = start + 1
+            while end < len(text) and text[end] != quote:
+                end += 2 if text[end] == "\\" else 1
+            body = text[start + 1:end]
+            if end >= len(text) or not boundary.match(text, end + 1) or (body and body.splitlines() != [body]):
                 return ""
-            path = strip_suffix(text[quoted.end():end], quoted=True)
+            path = strip_suffix(body, quoted=True)
             if path is None:
                 return ""
-            parts.extend((quoted[0], path, quote))
+            parts.extend((text[pos:start + 1], path, quote))
             pos = end + 1
             continue
+        if incomplete.match(text, start):
+            return ""
         word = span.match(text, pos)
         cleaned = strip_suffix(word[0])
         if cleaned is None:

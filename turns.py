@@ -141,6 +141,10 @@ def panel_fields(turns):
     return steps, message
 
 
+RELAY = re.compile(r"""<relay(?:\s+[a-zA-Z_:][\w.:-]*\s*=\s*(?:"[^"<>]*"|'[^'<>]*'))*\s*>""")
+RELAY_MARK = re.compile(r"<\s*(?:/\s*)?(?:relay|note)\b>?")
+
+
 def claude_request(rec, *, naming=True):
     if (not isinstance(rec, dict) or rec.get("type") != "user"
             or any(rec.get(k) for k in ("isSidechain", "isCompactSummary", "isVisibleInTranscriptOnly"))):
@@ -155,13 +159,16 @@ def claude_request(rec, *, naming=True):
     if role != "user" or rec.get("isSynthetic") or any(i.get("type") in ("tool_use", "tool_result") for i in items):
         return desk, None
     if rec.get("isMeta"):
-        relay, end, _ = leading.partition("</relay>")
-        tag = clean.TAG.match(relay)
-        if not (end and tag and tag[1] == "relay"):
+        relay = leading.rstrip()
+        opening = RELAY.match(relay)
+        if not opening or not relay.endswith("</relay>"):
             return desk, None
-        note = relay.find("<note>", tag.end())
-        if note < 0 or relay.find("</note>", note + len("<note>")) < 0:
+        marks = RELAY_MARK.finditer(relay, opening.end(), len(relay) - len("</relay>"))
+        start, end = next(marks, None), next(marks, None)
+        if not start or start[0] != "<note>" or not end or end[0] != "</note>" or next(marks, None):
             return desk, None
+        note = relay[start.end():end.start()].strip()
+        return desk, clean._headline(clean._panel_source(note)) or None
     return desk, clean.request_text(said)
 
 
