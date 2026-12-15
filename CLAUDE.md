@@ -20,7 +20,7 @@ Shows Claude Code and Codex sessions in a pixel studio on any screen on the loca
 - [qr.py](qr.py): the QR code for the link.
 - `web/`: the page. `studio.css` holds the color and size tokens, `studio.js` layout, movement and refresh. [bubbles.js](web/bubbles.js) fits room activity and question bubbles. [today.js](web/today.js) shares provider labels and available counts between the whiteboard and dialog. The dialog uses one timeline for both tools and includes projects with reported tokens alone. `panel-action.js` renders the action in both panels and checks the URL against the explicit action kind (`claude` or `codex`). If a current detail response has the wrong desk ID or action kind, the panel uses the published row and discards older responses. The warning uses the refresh error. Claude desk updates are silent while `claudePending` is true. The first fresh Claude desks establish an alert baseline after any intervening empty frames. Codex alerts continue throughout. `art.js` all pixel art and canvas colors, `scan.html` the page that opens after installing.
 - [install.sh](install.sh): install and update. `.gitattributes` keeps `docs/`, `tests/`, `_tools/` and `.github/` out of the download.
-- `tests/`: `test_agents.py` provides shared fixtures and runs the standard-library `test_*.py` suite. `test_readme.py` checks page coverage, links and picture freshness. `test_labels` exercises the browser label functions. `test_codex_mtime` covers log order and cache precision. `test_refresh_availability`, `test_refresh_outage` and `test_refresh_budget` cover keyed publication, recovery, deadlines and reader clock isolation. [test_studio_layout.py](tests/test_studio_layout.py) opts into [browser layout checks](tests/check_studio_layout.py).
+- `tests/`: `test_agents.py` shares fixtures and runs standard-library tests. `test_readme.py` checks coverage, links and picture freshness. `test_labels` checks browser labels. `test_codex_mtime` covers log order and cache precision. `test_refresh_*` covers keyed publication, recovery, deadlines and clock isolation. [test_studio_layout.py](tests/test_studio_layout.py) opts into [plate checks](tests/check_studio_layout.py). [studio_fit.py](tests/studio_fit.py) defines fit cases.
 - `_tools/`: `pictures.py` makes every picture in `docs/` and records what they were made from in `docs/pictures.json`; `stamp.py` computes that record. Never edit those by hand.
   - [check_macos_install.py](_tools/check_macos_install.py) checks release-format archive installs in two jobs, `macos-install-claude` and `macos-install-codex`. The Codex job uses the runner account's default `~/.codex`. Run only the mocked `--self-test` locally. Native checks need disposable GitHub-hosted Macs because the installer uses the fixed `pixel-agent-pals` launchd label for the login user.
   - [check_linux_install.py](_tools/check_linux_install.py) checks clean release-format archive installs in `linux-install` (Codex), `linux-install-claude` (Claude Code) and `linux-install-both` (both at default paths). Only `linux-install` runs the recovery worker after its clean install check. Run the mocked `--self-test` locally. Native checks use disposable GitHub-hosted Ubuntu accounts.
@@ -31,8 +31,8 @@ At login, a one-second Claude discovery timeout lets Codex publish by itself whe
 
 ## Run and check
 
-- `python3 tests/test_agents.py` prints `ok`. It never reads the real `~/.claude` or `~/.codex`, and installs nothing.
-- The optional Studio plate check uses Playwright 1.65.3 in an isolated Python environment. Run these commands from the repository root.
+- `python3 tests/test_agents.py` prints `ok` without installs or reads from the real `~/.claude` or `~/.codex`.
+- Set up the browser checks from the repository root.
 
   ```sh
   layout_env=$(mktemp -d)
@@ -43,11 +43,13 @@ At login, a one-second Claude discovery timeout lets Codex publish by itself whe
   PALS_STUDIO_LAYOUT=1 python3 tests/test_agents.py
   ```
 
-- Direct `python3 tests/check_studio_layout.py` and `--plates-only` check 16 plate cases in each browser. `--bubbles-only` checks 48 activity cases, 144 settled visits and 25 additional low-wall, cross-room and resize visits per engine. The runner exits 0 on success, 1 for a measured layout or coverage fault and 2 for an input, setup or browser error.
-
+- `python3 tests/check_studio_layout.py` defaults to `--plates-only` (16 cases plus the coordinator slot per engine). `--bubbles-only` checks 48 activity cases, 144 settled visits and 25 extra low-wall, cross-room and resize visits per engine.
+- `python3 tests/check_studio_layout.py --fit-only` emulates Home Screen standalone. Each engine measures 40 cases, 24 tab/standalone pairs, 24 boards and 2 call cases across 64 observations.
+- Exit codes are 0 for success, 1 for layout or coverage faults and 2 for input, setup or browser errors.
+- The separate Ubuntu [Studio layout](.github/workflows/studio-layout.yml) job must pass on the PR merge revision and main push.
 - `python3 pals.py demo --local` opens the demo without installing.
-- `uv run --no-project --with playwright python _tools/pictures.py` remakes the pictures. Run it when the look changes, and commit the pictures it changes with that change: it leaves unchanged pictures alone.
-- `PIXEL_AGENT_PALS_HOME`, `PIXEL_AGENT_PALS_BIN` and `PIXEL_AGENT_PALS_SOURCE` point an install at other folders or a local archive, for testing.
+- Regenerate pictures with `uv run --no-project --with playwright python _tools/pictures.py` and commit updates with visual changes.
+- `PIXEL_AGENT_PALS_HOME`, `PIXEL_AGENT_PALS_BIN` and `PIXEL_AGENT_PALS_SOURCE` override install folders or the source archive.
 
 ## Rules
 
