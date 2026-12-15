@@ -423,10 +423,9 @@ class Checks(unittest.TestCase):
             return subprocess.CompletedProcess(ps, status, output, error)
         absent = listing(b" 900\n\t73\n")
         present = listing(absent.stdout + b"4242\n")
-        clears = dict(snapshots=(present, absent), expect_clear=True)
-        def is_absent(reply):
-            return (isinstance(reply, subprocess.CompletedProcess) and reply.returncode == 0
-                    and not reply.stderr and reply.stdout == absent.stdout)
+        # Pair a reply with the new helper state only when it changes.
+        clears = dict(helper=True, snapshots=(present, (absent, False)), expect_clear=True)
+
         def finish(complete, _):
             return complete()
         def slice_timeout(_, expire):
@@ -436,14 +435,13 @@ class Checks(unittest.TestCase):
 
         def check(case, outcome, steps, *, reads=(finish,), snapshots=(absent,), command=install, budget=90,
                   pid=4242, sigchld=signal.SIG_DFL, spawn_effect=None, leader="running", group_error=None,
-                  wait_error=None, handler=None, signal_at=None, action=runtime.invoke, native=False,
+                  helper=False, wait_error=None, handler=None, signal_at=None, action=runtime.invoke, native=False,
                   native_stage=None, observation=False, expect_clear=False, expect_spawn=True, expect_pipes=True,
                   expected_slices=None, ps_deadlines=None, pause_by=0.5, reap_first=False):
             with self.subTest(case=case):
                 previous = {sig: Mock() for sig in signals}
                 handlers = {**previous, signal.SIGCHLD: sigchld}
                 group_gone = isinstance(group_error, ProcessLookupError)
-                helper = group_gone or len(snapshots) != 1 or not is_absent(snapshots[0])
                 clock, delivered = 0.0, False
                 slices, calls = [], []
                 reads, replies = iter(reads), iter(snapshots)
@@ -518,10 +516,10 @@ class Checks(unittest.TestCase):
                                               "stderr": subprocess.PIPE, "env": runtime.SYSTEM,
                                               "cwd": "/", "timeout": next(windows)})
                     reply = next(replies)
+                    if isinstance(reply, tuple):
+                        reply, helper = reply
                     if isinstance(reply, BaseException):
                         raise reply
-                    if not group_gone and is_absent(reply):
-                        helper = False
                     return reply
                 def sleep(duration):
                     nonlocal clock
@@ -660,10 +658,10 @@ class Checks(unittest.TestCase):
         check("deadline", subprocess.TimeoutExpired, observed, **clears, **deadline)
         check("deadline repeated term", subprocess.TimeoutExpired, observed, handler=signal.SIGTERM,
               signal_at="group", **clears, **deadline)
-        check("group gone", subprocess.TimeoutExpired, stopped, group_error=gone, expect_clear=True, **deadline)
+        check("group gone", subprocess.TimeoutExpired, stopped, group_error=gone, helper=True, expect_clear=True, **deadline)
         check("group denied", denied, fallback, group_error=denied, **deadline)
         check("failed wait", lost, "read read group wait", wait_error=lost, **deadline)
-        observation = dict(observation=True, **deadline)
+        observation = dict(observation=True, helper=True, **deadline)
         check("bad snapshot", RuntimeError, stopped, snapshots=(listing(present.stdout + b"+4242\n"),), **observation)
         check("incomplete snapshot", RuntimeError, stopped, snapshots=(listing(b"73\n"),), **observation)
         check("observer failed", RuntimeError, stopped, snapshots=(listing(present.stdout, status=1),), **observation)
