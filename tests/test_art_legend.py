@@ -41,6 +41,9 @@ def active_readme(readme):
                 fence = ""
             lines.append("")
             continue
+        if not in_comment and re.match(r" {4}| {0,3}\t", line):
+            lines.append(line)
+            continue
         if not in_comment and (opening := re.match(r" {0,3}(`{3,}|~{3,})", line)):
             fence = opening[1]
             lines.append("")
@@ -149,7 +152,10 @@ def test_legend_does_not_count_hidden_or_mismatched_words():
     assert check_readme(heading + "\n \t\n" + "".join("   " + line for line in table.splitlines(keepends=True))) == []
 
     for indent in ("    ", "\t", " \t"):
+        assert check_readme(indent + "<!--\n\n" + legend) == []
         for malformed in (
+            replace_text(legend, header, "| Wrong label | What it means |\n"),
+            replace_text(legend, separator, "| Text | Text |\n"),
             replace_text(legend, header, indent + header),
             replace_text(legend, separator, indent + separator),
             replace_text(legend, header + separator, indent + header + indent + separator),
