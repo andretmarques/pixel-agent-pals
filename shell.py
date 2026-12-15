@@ -1,4 +1,4 @@
-"""Whether a shell command runs a test, build or linter."""
+"""Recognize checks and direct or literal shell pull request commands in local logs."""
 import itertools, re
 
 
@@ -15,6 +15,7 @@ QUOTES = re.compile(r"""'[^']*'|"[^"\\]*(?:\\.[^"\\]*)*"|\\.|\$\(\([^()]*\)\)|(?
 WRITTEN = re.compile(r'"[^"<$]*\$\([^"<)]*(?=<<)|' + QUOTES.pattern + r"|(?<!<)<<(?!<)-?\s*(['\"]?)([A-Za-z_]\w*)\1")  # <<EOF outside quotes or in "$(: the lines up to EOF are text, unless a shell reads them
 SHELLS = {"sh", "bash", "dash", "zsh"}
 OPAQUE_WORD = re.compile(r'''[\s;&|()<>`'"\\]''')
+CREATION_TOKEN = re.compile(r"""([A-Za-z0-9_./:+-]+|'[A-Za-z0-9_./:+ -]+'|"[A-Za-z0-9_./:+ -]+")(?:[ \t]+|\Z)""")
 COMMAND = 200_000  # characters of a command looked at
 
 
@@ -123,3 +124,76 @@ def _python_check(args):
     else:
         return False
     return bool(word and word != "-" and not OPAQUE_WORD.search(word) and CHECKS.search(word))
+
+
+def _pr_create(words):
+    return words[0].rsplit("/", 1)[-1] == "gh" and words[1:3] == ["pr", "create"]
+
+
+def _direct_pull(words):
+    if _pr_create(words):
+        return True
+    if len(words) < 4 or words[0].rsplit("/", 1)[-1] != "gh" or words[1] != "api":
+        return False
+    endpoint = words[2]
+    if not re.fullmatch(r"/?repos/[A-Za-z0-9._-]+/[A-Za-z0-9._-]+/pulls", endpoint):
+        return False
+    options = itertools.islice(words, 3, None)
+    for option in options:
+        if option == "-XPOST":
+            continue
+        if option in ("-X", "--method") and next(options, None) == "POST":
+            continue
+        if option in ("-f", "-F", "--field", "--raw-field"):
+            field = next(options, "")
+            if 0 < field.find("=") < len(field) - 1:
+                continue
+        return False
+    return True
+
+
+def _argv_command(raw, *, exact):
+    if not isinstance(raw, list) or not raw or any(not isinstance(word, str) or "\0" in word for word in raw):
+        return ""
+    if not raw[0].strip():
+        return ""
+    if raw[0].rsplit("/", 1)[-1] not in SHELLS:
+        return raw
+    if len(raw) < 3 or (exact and len(raw) != 3) or raw[1] not in ("-c", "-lc"):
+        return ""
+    return raw[2] if exact or raw[2].strip() else ""
+
+
+def _creation_command(raw):
+    command = _argv_command(raw, exact=True)
+    if isinstance(command, list):
+        return _creation_args(command)
+    if not command or len(command) > COMMAND:
+        return False
+    script = command.lstrip(" \t")
+    words = []
+    pos = 0
+    while pos < len(script):
+        token = CREATION_TOKEN.match(script, pos)
+        if not token:
+            return False
+        words.append(token[1])
+        pos = token.end()
+    return bool(words) and _creation_args(words, scripted=True)
+
+
+def _creation_args(words, *, scripted=False):
+    if not _pr_create(words):
+        return False
+    options = itertools.islice(words, 3, None)
+    for option in options:
+        if option in ("--fill", "-f", "--fill-first", "--fill-verbose", "--draft", "-d", "--no-maintainer-edit"):
+            continue
+        if option in ("--title", "-t", "--body", "-b", "--body-file", "-F", "--base", "-B", "--head", "-H"):
+            value = next(options, "")
+            if scripted and value[:1] in ("'", '"'):
+                value = value[1:-1]
+            if not value.startswith("-") and value.strip():
+                continue
+        return False
+    return True

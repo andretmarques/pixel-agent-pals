@@ -44,7 +44,7 @@ Both tools show desks, a Today timeline, the last message and helpers when their
 | --- | --- | --- |
 | Sessions | `claude agents --json` and local transcripts | Recent session logs and the local session index |
 | Front desk | Questions and permission prompts reported as waiting | Supported command approval requests |
-| Panel details | Recent steps, context usage and pull request links when available | Recent steps with fixed command labels and cleaned file names, latest usable assistant update or completed reply, and context usage when reported |
+| Panel details | Recent steps, context usage and pull request links when available | Recent steps with fixed command labels and cleaned file names, latest usable assistant update or completed reply, context usage and reported pull request links when available |
 | Work and plan usage | Work timeline, Claude tokens and optional plan limits | Work timeline, reported Codex tokens and recent rate-limit reports |
 | Project coordinator and links | Local project threads. **Open in Claude** when Remote Control supplies a link | **Open in Codex** for eligible local threads |
 
@@ -71,13 +71,17 @@ Keep the studio on a second screen while you work. When a call appears, tap it t
 
 Tap a desk to read its last message when one is available. Look under **Helpers** in the same panel to see who worked with it. Codex panels can also show up to eight recent command and file actions. Commands use fixed labels. File actions show one cleaned file name and use a generic label if the path is unsafe or missing. Pals also cleans and shows up to 600 characters of the latest usable assistant update or completed reply.
 
+**Pull requests it opened** lists up to five recent distinct links reported in the session log, newest first. Codex can record `gh pr create` as direct arguments or as one literal shell command, such as `/bin/zsh -lc './gh pr create --fill'`. Both forms accept the fill, draft and no-maintainer-edit switches and the title, body, body-file, base and head options. The same completed command must report integer exit code `0` and one bare HTTPS GitHub pull request URL, optionally followed by one line ending.
+
+Pals accepts `sh`, `bash`, `dash` and `zsh` with `-c` or `-lc` and one script argument. ASCII spaces and tabs separate words. Words can contain ASCII letters, digits and `_./:+-`. Single or double quotes around an entire option value also allow spaces in that value. Pals skips scripts with expansion, escapes, pipes, redirects or multiple commands.
+
 ![The Review recipe import panel shows Sonnet, its Haiku helper Pip and the reply The importer read all 12 recipe cards.](docs/claude-details.png)
 
 *Claude Code shows Sonnet’s reply and its Haiku helper, Pip.*
 
-![The Review recipe import panel shows Astra at 25% context, Running checks, Editing units.py, Open in Codex, its Luna helper Pip and the reply The importer read all 12 recipe cards.](docs/details.png)
+![The Review recipe import panel shows Astra at 25% context, Running checks, Editing units.py, Open in Codex, pull request recipe-box #42, its Luna helper Pip and the reply The importer read all 12 recipe cards.](docs/details.png)
 
-*Use Open in Codex to continue the recipe import thread. Astra has used 25% of its context window, and Pip helped with the task.*
+*Use Open in Codex to continue the recipe import thread. Astra has used 25% of its context window. The panel links to recipe-box #42 and lists Pip as a helper.*
 
 **Open in Codex** asks the browser to open the existing thread in ChatGPT desktop on the device showing the studio. The browser may ask for permission. If the browser blocks the link or the device has no app registered to open it, nothing may happen. Another device or a different local profile may lack the thread. If the link cannot open it, open Codex on the original computer and find the thread by the title shown in the panel. Pals requires no web sign-in for this link and creates no share link or cloud fallback. [ChatGPT desktop deep links](https://learn.chatgpt.com/docs/app/commands#deep-links)
 
@@ -161,7 +165,7 @@ On a spare screen, the lamps come on at 19:00 and the rooms dim further at 21:00
 | Typing hands and bright laptop | The seated agent is working. |
 | Smoke or a red laptop flash | The last test or build Pals recognized for this Claude Code or Codex agent failed. Lint failures count too. Pals uses the logged command to recognize checks and the reported result to set or clear the warning. Commands Pals doesn't recognize as checks leave the warning as it was. |
 | Mug | The space left in the agent’s context window, when the session reports usage. It drains as the window fills and turns red near the limit. Open the desk panel to see the percentage used. |
-| Trophy or two cups | The Claude Code agent opened one pull request or more than one. Open the panel for the links. |
+| Trophy or two cups | The agent reported one pull request or more than one. Cups appear when the desk has room and that spot is free of a helper. Open the panel for the links. |
 | Sleeping Zs | The seated agent is idle. |
 | Gone home sign | The number of idle agents away from their desks. Tap it for the list. |
 | Front desk and bell | Agents go here when the studio can see they need you. The bell moves while an agent waits. |
@@ -250,9 +254,9 @@ Export the same `PIXEL_AGENT_PALS_HOME` in every fresh shell that reopens, updat
 
 ## Privacy
 
-Pals reads the tools' files on your computer and serves a local read-only page. Use Claude Code or Codex to reply to questions, approve commands or change files. Today can show Claude Code token totals and plan figures, and the limit percentages and reset times reported by Codex logs. Pals uses Codex logs updated in the last 24 hours. For reported Codex tokens, the keyed page receives only aggregate counts and safe project labels. Codex details can show up to eight recent actions. Commands use fixed labels. A file action can reveal its cleaned file name. The list appears only in the matching keyed detail. Raw response counts and response IDs stay on your computer.
+Pals reads the tools' files on your computer and serves a local read-only page. Use Claude Code or Codex to reply to questions, approve commands or change files. Today can show Claude Code token totals and plan figures, and the limit percentages and reset times reported by Codex logs. Pals uses Codex logs updated in the last 24 hours. For reported Codex tokens, the keyed page receives only aggregate counts and safe project labels. Codex details can show up to eight recent actions. Commands use fixed labels. A file action can reveal its cleaned file name. The action list appears only in the matching keyed detail. Raw response counts and response IDs stay on your computer.
 
-The link contains a random key. Anyone who can reach your studio and has the link can see project names, agent activity and the last message shown in a panel. The studio rejects requests with the wrong key. It uses plain HTTP, so someone on an untrusted network could read the traffic and the key. Use `pixel-agent-pals start --local` on those networks. Each running studio can still accept its old key. To reset the key, first press Ctrl+C in every terminal running `pixel-agent-pals serve`. Run `pixel-agent-pals uninstall`. If `app.new` remains in the data folder, inspect it and move anything you need out of it. The installer deletes `app.new` and everything inside it. Move any reported directory that uses a filename Pals needs, such as `key` or `settings.json`, out of the data folder. Then install again to get a new key. [Exactly what the studio reads and shares](SECURITY.md)
+The link contains a random key. Anyone who can reach your studio and has the link can see project names, agent activity and the last message shown in a panel. Reported pull request links reveal the GitHub owner, repository and number, even for private repositories. Pals reads these links locally. Opening one contacts GitHub. The studio rejects requests with the wrong key. It uses plain HTTP, so someone on an untrusted network could read the traffic and the key. Use `pixel-agent-pals start --local` on those networks. Each running studio can still accept its old key. To reset the key, first press Ctrl+C in every terminal running `pixel-agent-pals serve`. Run `pixel-agent-pals uninstall`. If `app.new` remains in the data folder, inspect it and move anything you need out of it. The installer deletes `app.new` and everything inside it. Move any reported directory that uses a filename Pals needs, such as `key` or `settings.json`, out of the data folder. Then install again to get a new key. [Exactly what the studio reads and shares](SECURITY.md)
 
 ## Troubleshooting
 

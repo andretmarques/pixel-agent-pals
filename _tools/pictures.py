@@ -112,6 +112,7 @@ def hero(browser):
 RECIPE_THREAD = "019abcd0-1234-7123-89ab-0123456789ab"
 RECIPE_TITLE = "Review recipe import"
 RECIPE_REPLY = "The importer read all 12 recipe cards."
+RECIPE_PULL = "https://github.com/orchard/recipe-box/pull/42"
 APPROVAL = "Run the recipe conversion tests?"
 
 
@@ -148,7 +149,7 @@ class RecipeGallery:
             parent, family = (claude, "haiku") if self.scene == "claude" else (codex, "codex-luna")
             panel = parent.copy()
             if parent is codex:
-                panel.update(id=RECIPE_THREAD, family="codex-astra", model=demo.MODELS["codex-astra"])
+                panel.update(id=RECIPE_THREAD, family="codex-astra", model=demo.MODELS["codex-astra"], pulls=[RECIPE_PULL])
             helper, = parent["subagents"]
             panel.update(name=RECIPE_TITLE, activity="Check the recipe cards",
                          subagents=[{**helper, "name": "Pip", "family": family,
@@ -188,7 +189,7 @@ def recipe_page(browser, width, height, ids, **options):
 
 def recipe_panel(browser, scene, agent_id, model, helper_model, name):
     server.source = RecipeGallery(scene)
-    height = 720 if scene == "codex" else 600
+    height = 840 if scene == "codex" else 600
     page = recipe_page(browser, 944, height + 56, [agent_id])
     page.locator(f'.plate[data-open="{agent_id}"]').click()
     panel = page.get_by_role("dialog")
@@ -203,6 +204,10 @@ def recipe_panel(browser, scene, agent_id, model, helper_model, name):
         steps.get_by_role("heading", name="Recent steps", exact=True).wait_for(timeout=3000)
         assert steps.locator("ol li").all_text_contents() == ["Running checks", "Editing units.py"]
         assert panel.get_by_text("Context 25% full", exact=True).is_visible()
+        pulls = panel.locator("section").filter(has=page.get_by_role("heading", name="Pull requests it opened", exact=True))
+        pull = pulls.get_by_role("link", name="recipe-box #42", exact=True)
+        pull.wait_for(timeout=3000)
+        assert pulls.get_by_role("link").count() == 1 and pull.get_attribute("href") == RECIPE_PULL
         link = panel.get_by_role("link", name="Open in Codex", exact=True)
         link.wait_for(timeout=3000)
         assert link.get_attribute("href") == "codex://threads/" + agent_id

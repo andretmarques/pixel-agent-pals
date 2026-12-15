@@ -36,6 +36,11 @@ REPORT_TIME = re.compile(
     r"([0-9]{4}-[0-9]{2}-[0-9]{2}[T ][0-9]{2}:[0-9]{2}:[0-9]{2})(?:\.([0-9]+))?"
     r"(Z|[+-](?:[01][0-9]|2[0-3]):[0-5][0-9](?::[0-5][0-9])?)"
 )
+PULL_OUTPUT = 20_000
+STUDIO_PULL = re.compile(
+    r"(https://github\.com/[A-Za-z0-9](?:[A-Za-z0-9]|-(?=[A-Za-z0-9])){0,38}/"
+    r"(?!\.{1,2}/)[A-Za-z0-9._-]{1,100}/pull/[1-9][0-9]{0,18})(?:\r?\n)?"
+)
 ENDS = {"task_complete", "turn_aborted"}
 DOING = {"CommandExecution": RUN_COMMAND, "FileChange": EDIT_FILES, "McpToolCall": "Using a tool"}
 JS_GAP = r"(?:[\s\ufeff]|//[^\r\n\u2028\u2029]*(?=[\r\n\u2028\u2029]|\Z)|/\*(?:[^*]|\*(?!/))*\*/)*"
@@ -54,7 +59,7 @@ JS_VALUE = re.compile(rf"{JS_GAP}:({JS_GAP}(?:\({JS_GAP})*)({JS_STRINGS})({JS_GA
 JS_REGEX = re.compile(r"/(?![/*])(?:[^/\\[\r\n\u2028\u2029]|\\[^\r\n\u2028\u2029]|\[(?:[^\]\\\r\n\u2028\u2029]|\\[^\r\n\u2028\u2029])*\])*/\w*")
 JS_CLOSE = {"(": ")", "[": "]", "{": "}"}
 WAITING = "Waiting for your answer"
-RootFacts = namedtuple("RootFacts", "sid ctx cwd asked life doing ask steps studio_steps message context pulls calls reports trouble measurements")
+RootFacts = namedtuple("RootFacts", "sid ctx cwd asked life doing ask steps studio_steps message context pulls studio_pulls calls reports trouble measurements")
 HelperFacts = namedtuple("HelperFacts", "sid ctx parent nickname measurements")
 
 
@@ -293,14 +298,7 @@ def _command(item):
     command = item.get("command")
     if not isinstance(command, list):
         return _text(command)
-    if not command or any(not isinstance(word, str) or "\0" in word for word in command) or not command[0].strip():
-        return ""
-    name = command[0].rsplit("/", 1)[-1]
-    if name in shell.SHELLS:
-        if len(command) >= 3 and command[1] in ("-c", "-lc") and command[2].strip():
-            return command[2]
-        return ""
-    return command
+    return shell._argv_command(command, exact=False)
 
 
 def _changes(item):
@@ -556,27 +554,19 @@ def _call_paths(kind, item, command):
 def _pull_made(command):
     if isinstance(command, str):
         return bool(agents.PULL_MADE.search(command))
-    if command[0].rsplit("/", 1)[-1] != "gh":
-        return False
-    if command[1:3] == ["pr", "create"]:
-        return True
-    if len(command) < 4 or command[1] != "api":
-        return False
-    endpoint = command[2]
-    if not re.fullmatch(r"/?repos/[A-Za-z0-9._-]+/[A-Za-z0-9._-]+/pulls", endpoint):
-        return False
-    words = islice(command, 3, None)
-    for option in words:
-        if option == "-XPOST":
-            continue
-        if option in ("-X", "--method") and next(words, None) == "POST":
-            continue
-        if option in ("-f", "-F", "--field", "--raw-field"):
-            field = next(words, "")
-            if 0 < field.find("=") < len(field) - 1:
-                continue
-        return False
-    return True
+    return shell._direct_pull(command)
+
+
+def _receipt(item):
+    codes = [item[key] for key in ("exit_code", "exitCode") if key in item]
+    if not codes or any(type(code) is not int or code != 0 for code in codes):
+        return None
+    outputs = [item[key] for key in ("aggregated_output", "aggregatedOutput") if key in item]
+    if not outputs or any(not isinstance(output, str) or len(output) > PULL_OUTPUT for output in outputs):
+        return None
+    if outputs[0] == outputs[-1] and (link := STUDIO_PULL.fullmatch(outputs[0])):
+        if shell._creation_command(item.get("command")):
+            return link[1]
 
 
 def _safe_path(path, home):
@@ -678,7 +668,7 @@ def _parse(path, size, now, daily):
         return HelperFacts(sid, _slim(ctx or {}) or _slim(first), parent, _title(_text(name)), batch.finish()), complete
     life = ctx = doing = ask = None
     outputs, looked, current = set(), False, True
-    steps, studio_steps, pulls, calls, reports = [], [], [], [], []
+    steps, studio_steps, pulls, studio_pulls, calls, reports = [], [], [], [], [], []
     context = message = trouble = None
     remaining = agents.LOOK_BACK
     batch = _Measurements(daily, sid)
@@ -710,10 +700,13 @@ def _parse(path, size, now, daily):
                 remaining -= 1
                 if what != "McpToolCall":
                     calls.append((what == "FileChange", _call_paths(what, item, command)))
+            if what == "CommandExecution" and len(studio_pulls) < agents.PULLS:
+                if (receipt := _receipt(item)) and receipt not in studio_pulls:
+                    studio_pulls.append(receipt)
             if what == "CommandExecution" and len(pulls) < agents.PULLS:
                 output = _text(item.get("aggregated_output")) or _text(item.get("aggregatedOutput"))
                 if output and _pull_made(command):
-                    link = agents.PULL.search(output[:20_000])
+                    link = agents.PULL.search(output[:PULL_OUTPUT])
                     if link and link[0] not in pulls:
                         pulls.append(link[0])
         if top == "event_msg" and kind == "token_count":
@@ -752,7 +745,7 @@ def _parse(path, size, now, daily):
                 if why:
                     ask = (agents._when(rec), why)
     return RootFacts(sid, _slim(ctx or first), meta.get("cwd"), asked, life, doing, ask, steps, studio_steps, message,
-                     context, pulls, calls, tuple(reports), bool(trouble), batch.finish()), complete
+                     context, pulls, studio_pulls, calls, tuple(reports), bool(trouble), batch.finish()), complete
 
 
 # One snapshot thread caches facts or None by path and version. I/O failures are retried.
@@ -930,7 +923,7 @@ def _collect(now, mode, snapshot_time=None):
                 agent.update(model=model_name(facts.ctx.get("model")), context=facts.context, pulls=list(facts.pulls))
                 roots[sid] = (agent, cwd, _projects(facts.calls, cwd, home), list(facts.steps), facts.message)
             elif mode == "studio":
-                agent.update(model=model_name(facts.ctx.get("model")), context=facts.context)
+                agent.update(model=model_name(facts.ctx.get("model")), context=facts.context, pulls=list(facts.studio_pulls))
                 roots[sid] = (agent, cwd, [], list(facts.studio_steps), facts.message)
                 if facts.reports:
                     report_groups.append(facts.reports)
