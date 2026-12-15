@@ -15,7 +15,7 @@ from shell import _runs_check
 from turns import PLAN_TOOLS, activity, claude_request, context, describe_tool, finished, panel_fields, progress, question
 from places import HISTORY, UNPLACED, Registered, _known, _labels, _loaded, _rooms, bounded, label, observe, origin, project, provisional, repository, room, usage_labels
 from history import KEEP_SECONDS, _counted, people, recap, record
-from leads import LEAD, _leads, coordinator, lead_names, replaced, with_leads
+from leads import LEAD, _leads, coordinator, lead_names, prune_leads, replaced, with_leads
 import codex, helpers
 
 HOME = Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude")
@@ -176,6 +176,9 @@ class _Followed:
 
 _checkpoints = threading.Lock()
 _followed = collections.OrderedDict()  # log -> _Followed, oldest listed first
+_names = {}  # path -> (size when read, name, final)
+_naming = threading.Lock()  # held while a first request is read and kept, so `follow` cannot drop the old one in between
+_places = {}  # log -> (change time, room or None): an ended thread keeps its room until its log changes
 FOLLOWED_LIMIT = 128
 TITLES = {"custom-title": "customTitle", "ai-title": "aiTitle"}  # kind of record -> its key; the custom title is shown first
 FOLLOW = re.compile(b"|".join(re.escape(n) for n in (b"backgroundTaskId", b"<task-id>", b'"Bash"', *(f'"{n}"'.encode() for n in (*TITLES.values(), *STOPS)))))
@@ -374,25 +377,21 @@ def subagents(session, now):
     return sorted(found, key=lambda s: s["name"])
 
 
-_names = {}  # path -> (size when read, name, final)
-_naming = threading.Lock()  # held while a first request is read and kept, so `follow` cannot drop the old one in between
-
-
 def _title_values(value):
     return value if isinstance(value, tuple) else (value, value)
 
 
-def first_request(path, *, full=False):
-    """The first request of a session, the name for one Claude Code did not give. Only the first 1,000,000 bytes are read. A found
-    request stays until `follow` reads the log from its start; without one, the log is looked at again when it grows, unless 1,000,000 bytes were read."""
+def first_request(path, *, full=False, remember=True):
+    """Find the first request in 1,000,000 bytes. Retry growing misses until that many bytes have been read. Forget on restart or unlisting."""
     with _naming:
         try:
-            size = path.stat().st_size
-            kept = _names.get(path)
+            size, kept = path.stat().st_size, _names.get(path)
             if not cache_hit(kept, size):
                 with open(path, "rb") as f:
                     name = _first_request(f.read(1_000_000).split(b"\n"))
-                kept = _names[path] = (size, name, name is not None or size >= 1_000_000)
+                kept = (size, name, name is not None or size >= 1_000_000)
+                if remember:
+                    _names[path] = kept
         except OSError:
             return (None, None) if full else None
         desk, title = _title_values(kept[1])
@@ -413,9 +412,6 @@ def _first_request(lines):
     return None
 
 
-_places = {}  # log -> (change time, room or None): an ended thread keeps its room until its log changes
-
-
 def thread_room(path):
     """The room a thread had, running or ended: the one it was given, else the project most of its newest calls named; else None."""
     sid = path.stem
@@ -431,10 +427,10 @@ def thread_room(path):
     return where
 
 
-def recent_leads(now):
+def recent_leads(now, recent=None):
     """Coordinators of threads whose logs changed in the last LEAD_SECONDS, running or ended: id -> {"room": the room of its newest
-    thread that worked in a project}, for placing a thread that names no project."""
-    found, recent = {}, set()
+    thread that worked in a project}, for placing a thread that names no project. Pass an empty set to collect scanned paths."""
+    found, recent = {}, set() if recent is None else recent
     try:
         logs = sorted((modified(p), p) for p in PROJECTS.glob("*/*.jsonl"))
     except OSError:
@@ -473,15 +469,15 @@ def _wait_for(row, commands, earliest):
                    activity="Waiting on " + " and ".join(filter(None, parts)), done=False)
 
 
-def _selected_title(name, derived, log, seen):
+def _selected_title(name, derived, log, seen, *, remember):
     if not derived:
         return name, title_text(name) if isinstance(name, str) else None
     if seen["title"]:
         return seen["title"], seen.get("full_title")
-    return first_request(log, full=True) if log else (None, None)
+    return first_request(log, full=True, remember=remember) if log else (None, None)
 
 
-def describe(agent, now, sessions, log, seen, published_helpers=None):
+def describe(agent, now, sessions, log, seen, published_helpers=None, *, remember=True):
     sid = agent["sessionId"]
     info = sessions.get(sid, {})
     state = STATES.get(agent.get("status") or agent.get("state") or "", "Idle")
@@ -494,7 +490,7 @@ def describe(agent, now, sessions, log, seen, published_helpers=None):
     helpers = subagents(sid, now) if published_helpers is None else published_helpers
     bridge = info.get("bridgeSessionId")
     points = progress(seen["plan"])
-    name, title = _selected_title(agent.get("name"), info.get("nameSource") == "derived", log, seen)
+    name, title = _selected_title(agent.get("name"), info.get("nameSource") == "derived", log, seen, remember=remember)
     row = {"id": sid, "name": name or "Unnamed agent", "family": family(seen["model"]),
             "model": model_name(seen["model"]), "effort": seen["effort"], "state": state,
             "activity": doing, "done": state == "Idle" and finished(seen["turns"]), "context": context(seen["turns"]),
@@ -502,7 +498,7 @@ def describe(agent, now, sessions, log, seen, published_helpers=None):
             "progress": list(points) if points else None,
             "since": since,
             "link": f"https://claude.ai/code/{bridge}" if isinstance(bridge, str) and bridge.startswith("session_") else None,
-            "action": "claude", "subagents": helpers, "lead": coordinator(log), "team": None}
+            "action": "claude", "subagents": helpers, "lead": coordinator(log, remember=remember), "team": None}
     if "panel" in seen:
         seen["panel"].update(panel_text(title, seen.get("request"), row["name"]))
     _wait_for(row, *_background(agent, now, seen))
@@ -807,8 +803,8 @@ def build_snapshot():
     if not here and interrupted is None:
         status = "absent"
     sessions = session_info() if here else {}
-    rooms, home = {}, []
-    leads = recent_leads(now) if here else {}  # an empty listing still calls it: it prunes _places
+    rooms, home, recent = {}, [], set()
+    leads = recent_leads(now, recent) if here else {}  # an empty listing still calls it: it prunes _places
     listed = [(agent, _listed_log(rows, agent["sessionId"])) for agent in rows or ()]
     gone = replaced([log for _, log in listed])
     accepted.seats = list(getattr(previous, "seats", ())) if interrupted else []
@@ -918,6 +914,11 @@ def build_snapshot():
     for sid in [k for k, v in _rooms.items() if v[1] < now - KEEP_SECONDS]:  # not on one missed listing: the agent may be back
         del _rooms[sid]
     if here:
+        keep = {log for _, log in listed if log is not None}
+        with _naming:
+            for log in _names.keys() - keep:
+                del _names[log]
+        prune_leads(keep | recent)
         with _checkpoints:
             paths = list(_followed)
         for log in paths:
@@ -975,8 +976,7 @@ def snapshot():
 
 def detail(session_id):
     """The panel for one listed agent. The id is only matched, never turned into a path."""
-    now = time.time()
-    lookup = _lookup
+    now, lookup = time.time(), _lookup
     if lookup is None:
         try:
             listed = listing()
@@ -996,5 +996,5 @@ def detail(session_id):
     seen = _cached(log, panel=True)  # once: each read of a long log moves on in it
     steps, message = panel_fields(seen["turns"])
     fields = {"steps": steps, "message": message}
-    agent = describe(agent, now, session_info(), log, {**seen, "panel": fields}, published_helpers)
+    agent = describe(agent, now, session_info(), log, {**seen, "panel": fields}, published_helpers, remember=False)
     return {**agent, **fields}
