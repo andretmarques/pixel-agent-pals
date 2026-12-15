@@ -1,0 +1,395 @@
+"""Measure tablet fit and the Home Screen band on the shipped Studio page."""
+from itertools import combinations, product
+from math import isfinite
+
+from studio_bubbles import Q, SIZES, bubble_fixture
+
+FOUR_BY_FIVE = (5,) * 4
+FIVE_BY_FOUR = (4,) * 5
+SEVEN_ROOMS = (3, 3, 3, 3, 3, 3, 2)
+BAND_SIZES = ((834, 1178), (1194, 802), (1180, 788), (1180, 820))
+BAND_SHAPES = (FOUR_BY_FIVE, FIVE_BY_FOUR, (7, 7, 6), (10, 10), SEVEN_ROOMS)
+BOUNDARIES = ((1194, 713), (1194, 690), (1194, 688))
+DUSK = (1194, 802), (6, 6)
+CALL_CASES = (((1194, 802), FOUR_BY_FIVE), ((1180, 820), (7, 7, 6)))
+Q190 = ("Should the export keep the old column order so existing spreadsheets still open, or switch to "
+        "the new alphabetical order that the docs describe, and do you want the migration to run before or "
+        "after the release?")
+BOARD_SHAPES = (*BAND_SHAPES, (4, 4, 3, 3, 3, 3))
+ROWS = {
+    ((1194, 802), FOUR_BY_FIVE): ([10, 10], 46, 52),
+    ((1194, 802), FIVE_BY_FOUR): ([8, 8, 4], 46, 52),
+    ((1194, 802), SEVEN_ROOMS): ([6, 6, 8], 46, 52),
+    ((834, 1178), FIVE_BY_FOUR): ([4, 4, 4, 4, 4], 40, 46),
+    ((1210, 702), (7, 7, 6)): ([7, 7, 6], 40, 46),
+}
+ACCESSOR = """
+Object.defineProperty(window.studioLayout, 'plan', {get: () => plan});
+Object.assign(window.studioLayout, {hour, isEvening, isNight, render});
+"""
+MEASURE = """({evening, calls}) => {
+    const studio = window.studioLayout;
+    if (evening) studio.render();
+    const {plan} = studio;
+    const stage = document.querySelector('.studio'), canvas = stage.querySelector(':scope > canvas');
+    const origin = stage.getBoundingClientRect();
+    const box = ({left, top, width, height}) => {
+        return [left - origin.left, top - origin.top, width, height];
+    };
+    const rect = node => box(node.getBoundingClientRect());
+    const all = (node, selector) => [...node.querySelectorAll(selector)];
+    const rooms = all(stage, '.rooms > section').map(room => ({
+        signs: all(room, '.sign').map(sign => [sign.textContent, rect(sign),
+            sign.scrollWidth - sign.clientWidth]),
+        plates: all(room, '.plate').map(plate => [plate.dataset.open, rect(plate)]),
+        bubbles: all(room, '.bubble').map(bubble => [bubble.dataset.for, rect(bubble)])
+    }));
+    return {viewport: [innerWidth, innerHeight], standalone: navigator.standalone, hour: studio.hour(),
+        dusk: studio.isEvening(), night: studio.isNight(),
+        canvas: [canvas.width, canvas.height], canvasRect: rect(canvas), rooms,
+        stage: rect(stage),
+        counts: ['.sign', '.plate', '.bubble', '.tag'].map(selector => all(stage, selector).length),
+        scale: plan.scale, band: plan.band, lobby: plan.lobby,
+        zones: plan.zones.map(({project, x, y, w, h, cols}) => ({project, x, y, w, h, cols})),
+        wall: plan.wall, front: plan.front, corner: rect(stage.querySelector('.corner')),
+        scrolls: stage.classList.contains('scrolls'),
+        overflow: document.documentElement.scrollHeight - innerHeight,
+        calls: all(stage, '.call').map(call => calls ? question(call) : {id: call.dataset.open}),
+        ink: evening ? [...canvas.getContext('2d').getImageData(32, 0, 1, 1).data] : null};
+
+    function question(call) {
+        const name = call.querySelector('b'), clip = call.querySelector('.clip');
+        const result = {id: call.dataset.open, rect: rect(call), tiny: call.classList.contains('tiny'),
+            name: name?.textContent, text: clip?.textContent};
+        if (!name || !clip) return result;
+        const style = getComputedStyle(clip), callStyle = getComputedStyle(call);
+        const outer = call.getBoundingClientRect(), textBox = clip.getBoundingClientRect();
+        const left = outer.left + parseFloat(callStyle.paddingLeft);
+        const right = outer.right - parseFloat(callStyle.paddingRight);
+        const top = outer.top + parseFloat(callStyle.paddingTop);
+        const bottom = outer.bottom - parseFloat(callStyle.paddingBottom);
+        const content = {left, top, width: right - left, height: bottom - top};
+        const bounds = {
+            left: Math.max(0, textBox.left, left),
+            right: Math.min(innerWidth, textBox.right, right),
+            top: Math.max(0, textBox.top, top),
+            bottom: Math.min(innerHeight, textBox.bottom, bottom)
+        };
+        const range = document.createRange();
+        range.selectNodeContents(clip);
+        const fragments = [...range.getClientRects()].filter(r => r.width > 0 && r.height > 0);
+        const visible = fragments.filter(r => r.right > bounds.left && r.left < bounds.right
+            && r.top >= bounds.top - 1 && r.bottom <= bounds.bottom + 1);
+        const lines = [];
+        for (const fragment of visible) {
+            if (!lines.some(top => Math.abs(fragment.top - top) <= 1)) lines.push(fragment.top);
+        }
+        // Measure the unclamped text at the same width, outside the call's flex flow.
+        const natural = clip.cloneNode(true);
+        natural.style.cssText = `position:absolute;visibility:hidden;display:block;
+            width:${textBox.width}px;height:auto;overflow:visible`;
+        call.append(natural);
+        const naturalHeight = natural.getBoundingClientRect().height;
+        natural.remove();
+        return {...result, lines: lines.length, lineHeight: parseFloat(style.lineHeight),
+            clientHeight: clip.clientHeight, naturalHeight, clamp: Number(style.webkitLineClamp),
+            whole: fragments.length > 0 && fragments.every(r => visible.includes(r)
+                && r.left >= bounds.left - 1 && r.right <= bounds.right + 1)
+                && clip.scrollWidth <= clip.clientWidth + 1 && clip.scrollHeight <= clip.clientHeight + 1,
+            visible: style.visibility === 'visible' && Number(style.opacity) > 0 && clip.getClientRects().length > 0,
+            nameRect: rect(name), clipRect: rect(clip), content: box(content),
+            wholeName: name.clientWidth > 0 && name.clientHeight > 0 && name.scrollWidth <= name.clientWidth + 1
+                && name.scrollHeight <= name.clientHeight + 1};
+    }
+}"""
+
+
+def case_id(group, size, shape):
+    rooms = f"{len(shape)}x{shape[0]}" if len(set(shape)) == 1 else "-".join(map(str, shape))
+    width, height = size
+    return f"{group}-{width}x{height}-{rooms}"
+
+
+def fit_cases():
+    bands = [(size, FIVE_BY_FOUR) for size in BOUNDARIES] + list(product(BAND_SIZES, BAND_SHAPES))
+    boards = [(size, shape) for size, shape in product(SIZES, BOARD_SHAPES)
+              if (size, shape) not in bands]
+    for group, configurations in (("band", bands), ("evening", (DUSK,)),
+                                  ("board", boards), ("calls", CALL_CASES)):
+        for size, shape in configurations:
+            width, height = size
+            yield dict(id=case_id(group, size, shape), width=width, height=height,
+                       shape=shape, group=group, percent=100)
+
+
+def fit_fixture(case: dict, base: dict) -> dict:
+    shape = case["shape"]
+    seed = bubble_fixture(dict(rooms=2, desks=6, activity="short", mode="ordinary"), base)
+    if case["group"] == "evening":
+        return seed
+    template = seed["rooms"][0]["agents"][0]
+    rooms = [dict(project=f"room-{i + 1}", agents=[
+        dict(template, id=f"{i}-{j}", name=f"Desk {i + 1}.{j + 1}") for j in range(count)
+    ]) for i, count in enumerate(shape)]
+    if case["group"] == "calls":
+        questions = (Q, Q190, Q190) if shape == FOUR_BY_FIVE else (Q190,)
+        for i, question in enumerate(questions):
+            rooms[i]["agents"][0].update(state="Needs you", since=1000 + i, activity=question)
+    return dict(seed, rooms=rooms)
+
+
+def positive_box(box):
+    return len(box) == 4 and all(isfinite(value) for value in box) and min(box[2:]) > 0
+
+
+def geometry(actual, state, require):
+    expected = [(room["project"], sorted(a["id"] for a in room["agents"])) for room in state["rooms"]]
+    rooms = actual["rooms"]
+    measured = [(room["signs"][0][0] if len(room["signs"]) == 1 else None,
+                 sorted(aid for aid, _ in room["plates"])) for room in rooms]
+    counts = [len(expected), sum(len(ids) for _, ids in expected),
+              sum(len(room["bubbles"]) for room in rooms), 0]
+    require(sorted(measured, key=str) == sorted(expected, key=str) and actual["counts"] == counts,
+            "fit-identity", f"expected={expected} counts={counts}, "
+            f"actual={measured} counts={actual['counts']}")
+    projects = [room["signs"][0][0] for room in rooms]
+    require(projects == [zone["project"] for zone in actual["zones"]],
+            "fit-identity", f"signs={projects} zones={actual['zones']}")
+    for room in rooms:
+        bubbles = [row[0] for row in room["bubbles"]]
+        plates = {row[0] for row in room["plates"]}
+        require(len(bubbles) == len(set(bubbles)) and set(bubbles) <= plates, "fit-identity",
+                f"expected unique bubble IDs from {sorted(plates)}, actual={bubbles}")
+    boxes = [row[1] for room in rooms for kind in ("signs", "plates", "bubbles") for row in room[kind]]
+    scale = actual["scale"]
+    canvas = actual["canvasRect"]
+    require(all(map(positive_box, [*boxes, actual["corner"], canvas, actual["stage"]]))
+            and all(value > 0 and isfinite(value) for value in [scale, *actual["canvas"]])
+            and all(abs(css - art * scale) <= .2 for css, art in zip(canvas[2:], actual["canvas"])),
+            "band-geometry", f"expected positive finite sizes and a scaled canvas, actual={actual}")
+    for zone in actual["zones"]:
+        region = scaled(zone, scale)
+        require(positive_box(region) and inside(region, canvas), "band-geometry",
+                f"expected zone within canvas={canvas}, actual zone={zone} rect={region}")
+
+
+def scroll(actual):
+    return {field: actual[field] for field in ("standalone", "band", "scrolls", "overflow")}
+
+
+def inside(box, bounds, tolerance=.2):
+    x, y, w, h = box
+    left, top, width, height = bounds
+    return (x >= left - tolerance and y >= top - tolerance
+            and x + w <= left + width + tolerance and y + h <= top + height + tolerance)
+
+
+def scaled(zone, scale):
+    return [zone[field] * scale for field in ("x", "y", "w", "h")]
+
+
+def lobby_bounds(actual, require):
+    lobby = actual["lobby"]
+    bounds = scaled(lobby, actual["scale"])
+    require(lobby["h"] >= 52 and positive_box(bounds) and inside(bounds, actual["canvasRect"])
+            and inside(actual["corner"], bounds) and inside(actual["corner"], actual["stage"]),
+            "band-geometry", f"expected lobby >=52 art px with corner inside, actual={lobby} "
+            f"corner={actual['corner']} canvas={actual['canvasRect']} stage={actual['stage']}")
+    return bounds
+
+
+def check_band(tab: dict, standalone: dict, require) -> None:
+    size = tuple(tab["viewport"])
+    details = f"actual tab={scroll(tab)} standalone={scroll(standalone)}"
+    fitted = not tab["scrolls"] and tab["overflow"] <= 1
+    if size == (1194, 688):
+        require(all(side["scrolls"] and side["overflow"] > 0 and side["scale"] == 2
+                    for side in (tab, standalone))
+                and abs(standalone["overflow"] - tab["overflow"] - 24) <= 1,
+                "band-count-scroll", f"expected both sides scrolling with 24 extra CSS px, {details}")
+    else:
+        require(fitted and not standalone["scrolls"] and standalone["overflow"] <= 1,
+                "band-count-scroll", f"expected fitted tab and standalone, {details}")
+
+    require(tab["band"] == 0, "band-geometry", f"expected zero tab band, {details}")
+    band = standalone["band"]
+    if size in BOUNDARIES:
+        expected = 12 if size == (1194, 688) else 0
+        require(band == expected and standalone["scale"] == tab["scale"] == 2,
+                "band-geometry", f"expected scale 2 and standalone band={expected}, {details}")
+    if size == (834, 1178) and len(tab["rooms"]) == 5:
+        sign_top = min(room["signs"][0][1][1] for room in standalone["rooms"])
+        require(band > 0 and abs(sign_top - 28) <= .2, "band-geometry",
+                f"expected retained band and sign top=28 CSS px, {details} sign_top={sign_top}")
+
+    if band:
+        require(band * standalone["scale"] == 24, "band-geometry",
+                f"expected standalone band=24 CSS px, {details} scale={standalone['scale']}")
+    else:
+        for kind in ("signs", "plates", "bubbles"):
+            before, after = ({row[0]: row[1] for room in side["rooms"] for row in room[kind]}
+                             for side in (tab, standalone))
+            require(before.keys() == after.keys(), "band-geometry",
+                    f"dropped band changed {kind} IDs, expected={sorted(before)} actual={sorted(after)}")
+            for key, rect in before.items():
+                require(all(abs(a - b) <= .2 for a, b in zip(rect, after[key])), "band-geometry",
+                        f"dropped band moved {kind} {key}, expected={rect} actual={after[key]}")
+
+    for actual in (tab, standalone):
+        lobby_bounds(actual, require)
+        lobby, scale, zones = actual["lobby"], actual["scale"], actual["zones"]
+        first = actual["band"] + (lobby["h"] if actual["scrolls"] else 0)
+        require(min(z["y"] for z in zones) == first
+                and (lobby["y"] == actual["band"] if actual["scrolls"]
+                     else max(z["y"] + z["h"] for z in zones) <= lobby["y"]),
+                "band-geometry", f"expected first zone={first} and lobby clear of rooms, "
+                f"actual zones={zones} lobby={lobby} standalone={actual['standalone']}")
+        for room, zone in zip(actual["rooms"], zones):
+            for kind in ("signs", "plates", "bubbles"):
+                for key, rect, *_ in room[kind]:
+                    require(rect[1] >= first * scale - .2, "band-geometry",
+                            f"expected {kind} {key} below {first * scale} CSS px, actual={rect}")
+
+
+def check_evening(tab, standalone, require):
+    for actual, band, expected in ((tab, 0, [90, 50, 34, 255]), (standalone, 8, [67, 35, 25, 255])):
+        require((actual["scale"], actual["canvas"], actual["band"], actual["zones"][0]["y"])
+                == (3, [398, 268], band, band), "band-geometry",
+                f"expected scale=3 canvas=398x268 band and first zone={band}, "
+                f"actual scale={actual['scale']} canvas={actual['canvas']} "
+                f"band={actual['band']} zones={actual['zones']}")
+        require(actual["ink"] == expected, "evening-band-ink",
+                f"standalone={actual['standalone']} point=(32,0) expected={expected} actual={actual['ink']}")
+
+
+def overlaps(a, b):
+    return not (a[0] + a[2] <= b[0] + .2 or b[0] + b[2] <= a[0] + .2
+                or a[1] + a[3] <= b[1] + .2 or b[1] + b[3] <= a[1] + .2)
+
+
+def shape_of(actual):
+    return tuple(len(room["plates"]) for room in sorted(
+        actual["rooms"], key=lambda room: room["signs"][0][0]))
+
+
+def check_board(actual: dict, require) -> None:
+    plates = [plate for room in actual["rooms"] for plate in room["plates"]]
+    require(not actual["scrolls"] and actual["overflow"] <= 1, "fit-scroll",
+            f"expected fitted tab with 20 plates, actual={scroll(actual)} plates={len(plates)}")
+    require(len(plates) == 20, "fit-identity", f"expected 20 plates, actual={len(plates)}")
+
+    configuration = tuple(actual["viewport"]), shape_of(actual)
+    expected = ROWS.get(configuration)
+    if expected:
+        rows = {}
+        for zone in actual["zones"]:
+            rows[zone["y"]] = rows.get(zone["y"], 0) + zone["cols"]
+        shape = [rows[y] for y in sorted(rows)], actual["wall"], actual["front"]
+        require(shape == expected, "fit-row", f"expected={expected} actual={shape}")
+    if configuration == ((1194, 802), FOUR_BY_FIVE):
+        min_width = min(rect[2] for _, rect in plates)
+        detail = f"expected scale=2 minPlateWidth=102 CSS px, actual scale={actual['scale']} minPlateWidth={min_width}"
+        require(actual["scale"] == 2 and min_width == 102, "scale-two", detail)
+        print(f"  scale-two 1194x802 4x5 {detail}", flush=True)
+
+    lobby = lobby_bounds(actual, require)
+    for room, zone in zip(actual["rooms"], actual["zones"]):
+        sign, box, clipped = room["signs"][0]
+        require(clipped == 0 and inside(box, scaled(zone, actual["scale"]))
+                and inside(box, actual["stage"]), "fit-sign",
+                f"expected whole sign {sign}, actual={box} zone={zone} clipped={clipped}")
+        require(box[1] + box[3] <= lobby[1] + .2, "fit-lobby",
+                f"expected sign {sign} before lobby={lobby}, actual={box}")
+    for aid, box in plates:
+        require(box[1] + box[3] <= lobby[1] + .2 and inside(box, actual["stage"]),
+                "fit-lobby", f"expected whole plate {aid} before lobby={lobby}, actual={box}")
+    for (aid, a), (bid, b) in combinations(plates, 2):
+        require(not overlaps(a, b), "fit-overlap", f"expected disjoint plates, actual={aid}:{a} {bid}:{b}")
+
+
+def check_calls(actual: dict, require) -> None:
+    require(not actual["scrolls"] and actual["overflow"] <= 1, "call-scroll",
+            f"expected fitted tab, actual={scroll(actual)}")
+    calls = actual["calls"]
+    expected = (Q, Q190, Q190) if actual["viewport"] == [1194, 802] else (Q190,)
+    wanted = [(f"{i}-0", f"Desk {i + 1}.1", text) for i, text in enumerate(expected)]
+    measured = [(call["id"], call.get("name"), call.get("text")) for call in calls]
+    require(measured == wanted, "call-identity", f"expected={wanted} actual={measured}")
+
+    lobby = lobby_bounds(actual, require)
+    scale = actual["scale"]
+    obstacles = [actual["corner"], *(scaled(zone, scale) for zone in actual["zones"])]
+    for call in calls:
+        key, rect = call["id"], call["rect"]
+        long = call["text"] == Q190
+        require(call.get("visible") and not call["tiny"] and positive_box(call["clipRect"]),
+                "call-lines", f"expected visible clip and full-size call {key}, actual={call}")
+        if long:
+            height = 3 * call["lineHeight"]
+            require(call["lines"] == call["clamp"] == 3 and abs(call["clientHeight"] - height) <= 1
+                    and call["naturalHeight"] > height + 1, "call-lines",
+                    f"expected three visible lines at {height:.2f} CSS px for {key}, "
+                    f"actual width={rect[2]} lines={call['lines']} clamp={call['clamp']} "
+                    f"clientHeight={call['clientHeight']} naturalHeight={call['naturalHeight']:.2f}")
+        else:
+            require(call["lines"] > 0 and call["whole"], "call-lines",
+                    f"expected all short question words visible for {key}, actual={call}")
+        require(call["wholeName"] and inside(call["nameRect"], call["content"], .5)
+                and inside(call["clipRect"], call["content"], .5)
+                and not overlaps(call["nameRect"], call["clipRect"]),
+                "call-lines", f"expected whole name and clip inside call {key}, actual={call}")
+        top_gap = rect[1] - lobby[1]
+        bottom_gap = lobby[1] + lobby[3] - rect[1] - rect[3]
+        require(inside(rect, lobby) and top_gap >= 11 * scale - .5 and abs(bottom_gap - 7 * scale) <= .5,
+                "call-gaps", f"expected top >=11 and bottom=7 art px for {key}, "
+                f"actual top={top_gap / scale} bottom={bottom_gap / scale}")
+        for other in [*obstacles, *(neighbor["rect"] for neighbor in calls if neighbor is not call)]:
+            require(not overlaps(rect, other), "call-overlap",
+                    f"expected call {key} clear of neighbors, rooms and corner, actual={rect} obstacle={other}")
+
+
+def check_fit(browser, url: str, case: dict, base: dict, scene, require, observations: list) -> None:
+    expected_id = case_id(case["group"], (case["width"], case["height"]), case["shape"])
+    if case["id"] != expected_id:
+        raise ValueError(f"malformed fit case ID {case['id']}, expected {expected_id}")
+    state = fit_fixture(case, base)
+    evening = case["group"] == "evening"
+    calls = case["group"] == "calls"
+    hour = 20 if evening else 12
+    sides = []
+    for standalone in ((False, True) if case["group"] in ("band", "evening") else (False,)):
+        inputs = (f"Object.defineProperty(navigator, 'standalone', {{value: {str(standalone).lower()}}});\n"
+                  f"Date.prototype.getHours = () => {hour};\n")
+        with scene(browser, url, dict(case, accessor=ACCESSOR, input=inputs), state) as (page, _, _):
+            actual = page.evaluate(MEASURE, dict(evening=evening, calls=calls))
+        require(actual["viewport"] == [case["width"], case["height"]]
+                and actual["standalone"] is standalone
+                and (actual["hour"], actual["dusk"], actual["night"]) == (hour, evening, False),
+                "fit-identity", f"expected viewport, flag and clock, actual={actual}")
+        observations.append((case["id"], standalone))
+        sides.append(actual)
+    for side in sides:
+        geometry(side, state, require)
+        if not calls:
+            require(not side["calls"], "fit-identity", f"expected zero calls, actual={side['calls']}")
+    if calls:
+        check_calls(sides[0], require)
+    elif (case["width"], case["height"]) in SIZES and case["shape"] in BOARD_SHAPES:
+        check_board(sides[0], require)
+    if len(sides) == 2:
+        check_band(*sides, require)
+    if evening:
+        check_evening(*sides, require)
+
+
+def check_matrix(observations, coverage):
+    pairs = {case_id("band", size, shape) for size, shape in product(BAND_SIZES, BAND_SHAPES)}
+    pairs.update(case_id("band", size, FIVE_BY_FOUR) for size in BOUNDARIES)
+    pairs.add(case_id("evening", *DUSK))
+    boards = {case_id("band", size, shape) if case_id("band", size, shape) in pairs
+              else case_id("board", size, shape) for size, shape in product(SIZES, BOARD_SHAPES)}
+    calls = {case_id("calls", size, shape) for size, shape in CALL_CASES}
+    tabs = (boards - pairs) | calls
+    coverage(observations, list(product(pairs, (False, True))) + [(case, False) for case in tabs],
+             "fit observations")
+    return f"pairs={len(pairs)} boards={len(boards)} calls={len(calls)} observations={len(observations)}"
