@@ -198,6 +198,7 @@ def code_numbers():
             "hours a background command counts": (r"stops counting after (\d+) hours", WAIT_SECONDS // 3600),
             "mebibytes of a log refresh checkpoint": (r"(\d+) MiB target, checked after each complete piece", READ >> 20),
             "mebibytes of a usual read piece": (r"usual piece is (\d+) MiB", PIECE >> 20),
+            "mebibytes a usual read can reach": (r"usual piece is \d+ MiB and can overshoot the target, so a read can reach about (\d+) MiB", (READ + PIECE) >> 20),
             "seconds between refreshes": (r"refreshes every (\d+) seconds", POLL_SECONDS)}
 
 
@@ -386,22 +387,34 @@ def test_the_command_table_and_pals_py_match_both_ways():
 def test_numbers_in_the_readme_are_the_codes():
     want = {"minutes": (r"idle for (\d+) minutes", 30), "rooms": (r"(\w+) projects", 6),
             "checkpoint": (r"(\d+) MiB target, checked after each complete piece", READ >> 20),
-            "piece": (r"usual piece is (\d+) MiB", PIECE >> 20)}
-    read_values = f"{READ >> 20} MiB target, checked after each complete piece. The usual piece is {PIECE >> 20} MiB."
+            "piece": (r"usual piece is (\d+) MiB", PIECE >> 20),
+            "overshoot": code_numbers()["mebibytes a usual read can reach"]}
+    read_values = f"{READ >> 20} MiB target, checked after each complete piece. The usual piece is {PIECE >> 20} MiB and can overshoot the target, so a read can reach about {(READ + PIECE) >> 20} MiB."
     assert check_numbers(f"idle for 30 minutes. Six projects. {read_values}", want) == []
     fails(check_numbers(f"idle for 20 minutes. Six projects. {read_values}", want), "minutes is 20", "30")
     fails(check_numbers("idle for 30 minutes. Seven projects.", want), "rooms is Seven")
     fails(check_numbers("idle for 30 minutes. Six projects. 999 MiB target, checked after each complete piece. The usual piece is 999 MiB.", want), "checkpoint is 999", "piece is 999")
-    fails(check_numbers("Nothing about it.", want), "doesn't state the minutes", "doesn't state the rooms", "doesn't state the checkpoint", "doesn't state the piece")
+    fails(check_numbers("Nothing about it.", want), "doesn't state the minutes", "doesn't state the rooms", "doesn't state the checkpoint", "doesn't state the piece", "doesn't state the overshoot")
 
 
 def test_readme_read_limits_follow_changed_constants_in_isolation():
     with mock.patch.multiple(sys.modules[__name__], READ=80 << 20, PIECE=8 << 20):
         numbers = code_numbers()
-        want = {name: numbers[name] for name in ("mebibytes of a log refresh checkpoint", "mebibytes of a usual read piece")}
+        want = {name: numbers[name] for name in ("mebibytes of a log refresh checkpoint", "mebibytes of a usual read piece", "mebibytes a usual read can reach")}
         fixture = "For Claude Code, each transcript's follow() pass uses an 80 MiB target, checked after each complete piece. The usual piece is 8 MiB and can overshoot the target, so a read can reach about 88 MiB. An oversized line may continue in chunks up to 32 MiB and cross the checkpoint. A cold panel cache miss makes a separate read through digest() and follow()."
         assert check_numbers(fixture, want) == []
         assert check_refresh_reads(fixture) == []
+        fails(check_numbers(fixture.replace("88 MiB", "89 MiB"), want), "mebibytes a usual read can reach is 89", "88")
+        loose_overshoot = {"overshoot": (r"usual piece[^.]*?\ba read can reach about (\d+) MiB", 88)}
+        for boundary in ("? For a", ". A", ".\n\nA"):
+            missing_overshoot = fixture.replace(", so a read can reach about 88 MiB", f"{boundary} cold panel cache miss, a read can reach about 88 MiB")
+            fails(check_numbers(missing_overshoot, want), "mebibytes a usual read can reach")
+            if boundary.startswith("?"):
+                assert check_numbers(missing_overshoot, loose_overshoot) == []
+            else:
+                fails(check_numbers(missing_overshoot, loose_overshoot), "doesn't state the overshoot")
+        wrong_overshoot = fixture.replace("The usual piece is 8 MiB and can overshoot the target, so a read can reach about 88 MiB", "The usual piece is 8 MiB; ordinary read reaches 87 MiB. Panel reads can reach about 88 MiB")
+        fails(check_numbers(wrong_overshoot, want), "doesn't state the mebibytes a usual read can reach")
         fails(check_numbers(fixture.replace("80 MiB", "81 MiB", 1), want), "checkpoint is 81")
         fails(check_numbers(fixture.replace("8 MiB", "9 MiB", 1), want), "piece is 9")
         for phrase, missing in (("An oversized line may continue in chunks up to 32 MiB and cross the checkpoint. ", "oversized line exception"),
