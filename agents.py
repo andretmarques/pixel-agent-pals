@@ -194,7 +194,9 @@ def _note(state, rec):
             if i.get("type") == "text":
                 notices.append(i.get("text"))
             elif i.get("type") == "tool_result" and isinstance(tool, str) and tool in state.waiting:
-                state.newest = max(state.newest, (state.waiting.pop(tool), i.get("is_error") is True))
+                failed = i.get("is_error", False)
+                if isinstance(failed, bool):
+                    state.newest = max(state.newest, (state.waiting.pop(tool), failed))
     elif kind == "queue-operation":
         notices = [rec.get("content")]
     elif kind == "attachment" and isinstance(rec.get("attachment"), dict) and rec["attachment"].get("type") == "queued_command":

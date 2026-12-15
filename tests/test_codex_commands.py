@@ -5,7 +5,7 @@ from unittest import mock
 
 import agents, codex, server
 from test_agents import call as claude_call
-from test_agents import make_repo, use_root, user
+from test_agents import compact, make_repo, result, transcript, use_root, user
 from test_codex import BASE, ESC, by_id, call, codex_home, ev, item, output, padding, ri, running, write_log
 from test_shell import CHECK_COMMAND_CASES
 
@@ -30,8 +30,11 @@ def test_shell_check_outcomes():
     def note_call(state, cid, script="pytest"):
         agents._note(state, claude_call("Bash", cid, command=script))
 
+    def claude_result(cid, failed):
+        return user([{"type": "tool_result", "tool_use_id": cid, "is_error": failed}])
+
     def note_result(state, cid, failed):
-        agents._note(state, user([{"type": "tool_result", "tool_use_id": cid, "is_error": failed}]))
+        agents._note(state, claude_result(cid, failed))
 
     def command(t, value="pytest", **result):
         return item("CommandExecution", t, command=value, **result)
@@ -82,9 +85,11 @@ def test_shell_check_outcomes():
         cases["recovered"] = ([failed_check, command(3, exit_code=0)], False)
 
         now = BASE + 10
+        claude_id = "claude-recovery"
+        listing = [{"sessionId": claude_id, "cwd": "/x/app", "name": "Fixture", "status": "busy"}]
         with tempfile.TemporaryDirectory() as tmp, codex_home(tmp) as home, \
                 mock.patch.object(time, "time", return_value=now), \
-                mock.patch.object(agents, "listing", return_value=[]), \
+                mock.patch.object(agents, "listing", return_value=listing), \
                 mock.patch.object(agents, "PLAN", Path(tmp) / "plan.json"), \
                 mock.patch.object(agents, "repository", return_value=None), \
                 mock.patch.object(agents, "_lookup", None), \
@@ -93,7 +98,9 @@ def test_shell_check_outcomes():
                 mock.patch.object(server, "shared", {"state": {}, "previous": None}), \
                 mock.patch.object(server, "key", return_value="fixture-key"), \
                 mock.patch.object(server, "Server") as make_listener:
-            use_root(tmp)
+            root = use_root(tmp)
+            transcript(root, "-x-app", claude_id, [])
+            log = root / "projects" / "-x-app" / f"{claude_id}.jsonl"
             for sid, (events, _) in cases.items():
                 write_log(home, sid, running(*events), now)
             server.refresh()
@@ -116,6 +123,24 @@ def test_shell_check_outcomes():
                     mismatches.append(("Codex keyed desk/detail", sid, expected, desk_value, detail_value))
             get("/wrong-key/state.json", 404)
             get("/wrong-key/agent/recovered.json", 404)
+
+            for label, records, expected in (
+                ("unfinished", [claude_call("Bash", "first", command="pytest")], False),
+                ("failed", [claude_result("first", True)], True),
+                ("pending", [claude_call("Bash", "next", command="pytest")], True),
+                ("malformed", [claude_result("next", "false")], True),
+                ("recovered", [claude_result("next", False)], False),
+                ("failed again", [claude_call("Bash", "later", command="pytest"), claude_result("later", True)], True),
+                ("legacy success", [claude_call("Bash", "legacy", command="pytest"), result("legacy")], False),
+            ):
+                with log.open("a") as out:
+                    out.writelines(compact(record) + "\n" for record in records)
+                server.refresh()
+                desk = next(desk for _, desk in agents.people(get("/fixture-key/state.json")) if desk["id"] == claude_id)
+                detail = get(f"/fixture-key/agent/{claude_id}.json")
+                actual = (desk["trouble"], detail["trouble"])
+                if actual != (expected, expected):
+                    mismatches.append(("Claude keyed desk/detail", label, (expected, expected), actual))
 
     assert not mismatches, mismatches
 
