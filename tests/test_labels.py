@@ -130,14 +130,11 @@ const desks = Array.from({ length: 14 }, (_, i) => ({
 }));
 const boss = { ...desks[0], id: 'boss', name: 'Coordinator', model: 'Codex Garden', team: ['w0'] };
 desks[0].lead = boss.id;
-const families = [look(boss), look(desks[0])];
+const families = [spriteLook(boss), spriteLook(desks[0])];
 assert.deepStrictEqual(families, ['lead', 'unknown'], 'coordinator mascot selection');
 
-const coat = '#a58fd8', headset = '#5d5670';
-for (const [family, expected] of [
-  [families[0], [coat, headset, '#8470bb', '#8470bb']],
-  [families[1], ['#a3afaa', undefined, '#818e88', '#818e88']],
-]) {
+const coat = '#a58fd8', headset = '#cfd6da';
+function spriteCells(family, pose, frame = 0, blink = false) {
   const cells = new Map();
   context.fillRect = function (x, y, w, h) {
     if (w === 22 && h === 22) return;
@@ -145,17 +142,38 @@ for (const [family, expected] of [
       for (let col = x; col < x + w; col++) cells.set(`${col},${row}`, this.fillStyle);
     }
   };
-  art.mascot(family, 'stand', 0, false, true);
+  art.mascot(family, pose, frame, blink, true);
   context.fillRect = noop;
+  return cells;
+}
+
+for (const [family, expected] of [
+  [families[0], [coat, headset, '#8470bb', '#8470bb']],
+  [families[1], ['#a3afaa', undefined, '#818e88', '#818e88']],
+  ['unlisted', ['#a3afaa', undefined, '#818e88', '#818e88']],
+]) {
+  const cells = spriteCells(family, 'stand');
   const painted = ['9,12', '3,11', '5,18', '7,18'].map((cell) => cells.get(cell));
   assert.deepStrictEqual(painted, expected, `${family} standing sprite paint`);
 }
+const cups = [
+  ['3,10', '3,11', '4,11', '3,12', '4,12'],
+  ['16,10', '15,11', '16,11', '15,12', '16,12'],
+];
+const waveCups = [false, true].flatMap((blink) => [0, 1].map((frame) => {
+  const cells = spriteCells(families[0], 'wave', frame, blink);
+  return cups.map((cup) => cup.filter((cell) => cells.get(cell) === headset).length);
+}));
+assert.deepStrictEqual(waveCups, [[5, 5], [5, 5], [5, 5], [5, 5]],
+  'coordinator wave ear cups in both frames, eyes open and blinking');
 
 data.rooms = [
   { project: 'Library', agents: [boss, ...desks.slice(0, 4)] },
   { project: 'Garden', agents: desks.slice(4, 9) },
   { project: 'Press', agents: desks.slice(9) },
 ];
+assert.deepStrictEqual([boss.id, desks[0].id, ivy.id].map(spriteLookById),
+  ['lead', 'unknown', undefined], 'drawing lookup uses room actors only');
 function roomLabel(id, where) {
   const rows = roomLabels.children.filter((child) => child.tag === 'section')
     .flatMap((section) => section.children.filter((child) => child.tag === 'ul'))
