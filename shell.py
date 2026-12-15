@@ -39,8 +39,7 @@ def _runs_check(command):
         separator = max(map(head.rfind, "\n;&|"))
         if separator >= 0:
             unquoted = QUOTES.sub(lambda token: " " * len(token[0]), head)
-            if (unquoted[separator] != head[separator] or "'" in unquoted or '"' in unquoted
-                    or "${" in unquoted[:separator]):
+            if unquoted[separator] != head[separator] or "${" in unquoted[:separator]:
                 return True
         words = head[separator + 1:].split()
         if words[:2] == ["sudo", "-u"] and len(words) >= 3 and re.fullmatch(r"[\w.-]+", words[2]):
