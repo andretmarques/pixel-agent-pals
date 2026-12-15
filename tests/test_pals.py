@@ -818,7 +818,7 @@ def test_serve_taken_port():
         (locked / "projects").mkdir(parents=True)
         (locked / "projects").chmod(0)
         try:
-            for config in (Path(tmp) / "missing", locked):
+            for config in (Path(tmp) / "missing",) + ((locked,) if os.geteuid() != 0 else ()):
                 env = {**os.environ, "PIXEL_AGENT_PALS_HOME": tmp, "CLAUDE_CONFIG_DIR": str(config)}
                 r = subprocess.run([sys.executable, pals.__file__, "serve"], capture_output=True, text=True, env=env, timeout=10)
                 assert r.returncode == 0, r
