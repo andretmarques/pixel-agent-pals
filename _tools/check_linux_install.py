@@ -22,6 +22,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from tempfile import mkdtemp
 
 SYSTEM_PATH = "/usr/bin:/bin"
 CLAUDE_FIXTURE_BIN = ".fixture-bin"
@@ -282,9 +283,8 @@ def provision(account: Account) -> None:
         present(path) for path in (account.home, account.linger, account.runtime)
     ) and manager_state(account) == b"inactive\n")
     argv = ("/usr/bin/timeout", "--foreground", "--kill-after=1s", "60s",
-            "/usr/sbin/useradd", "--no-log-init", "--uid", str(account.uid),
-            "--home-dir", str(account.home),
-            "--create-home", "--gid", "users", "--password", "!", "--", account.name)
+            "/usr/sbin/useradd", "--no-log-init", "--uid", str(account.uid), "--home-dir", str(account.home),
+            "--create-home", "--skel", mkdtemp(dir="/tmp"), "--gid", "users", "--password", "!", "--", account.name)
     provisional_sample, certified = "unavailable", False
 
     def capture():
