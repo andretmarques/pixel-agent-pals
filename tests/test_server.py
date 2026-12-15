@@ -590,6 +590,37 @@ def test_keyed_panel_text():
             assert all(value not in sample for value in (title, other, first["request"], second["request"]))
 
 
+def test_keyed_panel_paths():
+    import clean
+    from test_agents import user
+    from test_codex import asked, ev, write_log
+    from test_refresh_availability import claude_log, keyed, studio
+
+    title = "Read /api/exports/notes#title-fixture today"
+    request = "Open /api/exports/recipes?token=request-fixture today"
+    reply = "Reply /api/exports/recipes?token=reply-fixture"
+    with studio() as (root, home, run, get):
+        claude_log(root, run, root, [user(request), text(reply), {"type": "ai-title", "aiTitle": title}], sid="one")
+        (agents.SESSIONS / "one.json").write_text('{"sessionId":"one","nameSource":"derived"}')
+        write_log(home, "two", [asked(request), ev("task_complete", 3, last_agent_message=reply)])
+        (home / "session_index.jsonl").write_text(json.dumps({"id": "two", "thread_name": title}) + "\n")
+        board.refresh()
+        deadline = time.monotonic() + 5
+        desks = {a["id"]: a["name"] for _, a in agents.people(keyed(get, "state.json", deadline))}
+        for sid in ("one", "two"):
+            d = keyed(get, f"agent/{sid}.json", deadline)
+            assert d["name"] == desks[sid] == "Read notes#title-fixtur…"
+            assert d["message"] == (reply if sid == "one" else "Reply recipes?token=reply-fixture")
+            assert d["title"] == "Read notes today", (sid, d["title"])
+            assert d["request"] == "Open recipes today", (sid, d["request"])
+
+    link = "Open [/api/recipes?x=a/b](https://reports.example/a) today"
+    assert clean.title_text(link) == "Open [recipes](reports.example) today"
+    assert clean.request_text(link) == "Open recipes today"
+    assert clean.panel_text(clean.title_text("Read /a/notes#part"), clean.request_text("Read /b/notes?q=1"),
+                            "Desk") == {"title": "Read notes"}
+
+
 def test_keyed_panel_controls():
     import clean
     from test_agents import compact, user
@@ -607,7 +638,23 @@ def test_keyed_panel_controls():
               (phrase + " " + "x" * clean.PREFIX + " " + address.replace("fake", "fa\nke"), None)]
     cases += [("Check " + address.replace("fake", f"fa{mark}ke") + " today", "Check reports.example today")
               for mark in ("\x1b[31m", "\x9b31m", "&#27;[31m", "&#x9b;31m", "\x07", "\u202e")]
-    cases += [("Open /local/notes/recipe.md today", "Open recipe.md today"),
+    cases += [("Open /api/exports/recipes" + suffix + " today", "Open recipes today")
+              for suffix in ("?token=fixture", "#part", "?x=a/b#part", "&#63;x=value", "?x=" + "a" * clean.PREFIX,
+                             "?next=https://reports.example/path", "?to=reader@example.org", "#part_")]
+    cases += [('Open "/my notes/recipes?x=a/b" today', 'Open "recipes" today'),
+              ("Open '~/my notes/recipes#part' today", "Open 'recipes' today"),
+              ("Open (/api/recipes?x=a/b), today", "Open (recipes), today"),
+              ("Open `/api/recipes#part` today", "Open `recipes` today"),
+              ("Open ./api/recipes?x=1 today", "Open ./api/recipes today"),
+              ("Open api//recipes?x=1 today", "Open api//recipes today"),
+              ("Open recipes/list#part today", "Open recipes/list today"),
+              ("Open /recipes?x=1 today", "Open /recipes today"),
+              ("Open reports.example/path?q=x today", "Open reports.example today"),
+              ("Open //reports.example/path?q=x today", "Open //reports.example today"),
+              ("Open bot:fa/ke?x#z@reports.example/path today", "Open reports.example today"),
+              ("Open /api/recipes_?", "Open recipes_?"),
+              ("Which recipe?", "Which recipe?"), ("Read # Notes today", "Read # Notes today"),
+              ("Open /local/notes/recipe.md today", "Open recipe.md today"),
               ("check " * 800, ("check " * 9).strip() + "…"), ("x" * 4001, "x" * 59 + "…")]
     with studio() as (root, home, run, get):
         deadline = time.monotonic() + 10

@@ -291,6 +291,35 @@ def _panel_entity(match):
     return chr(code) if 0 <= code < 32 or code in (0x85, 0x9b) else match[0]
 
 
+def _panel_paths(text):
+    """Drop path suffixes before fitting, leaving addresses intact for _shorten."""
+    if "/" not in text or ("?" not in text and "#" not in text):
+        return text
+
+    def strip_suffix(match):
+        token = match[1] or match[0]
+        slash = token.find("/")
+        if slash < 0:
+            return match[0]
+        suffix = re.search(r"[?#]", token[slash:])
+        if not suffix:
+            return match[0]
+        cut = slash + suffix.start()
+        path = token[:cut]
+        # A password can contain all three delimiters before the at-sign.
+        start = token.lstrip("]([<{\"'`*_")
+        if (start.startswith("//") or "://" in path or BARE.match(start)
+                or (re.search("[:：﹕]", path) and any(c in token for c in AT))):
+            return match[0]
+        if match[1]:
+            return match[0][0] + path + match[0][-1]
+        marks = "*_" if token.startswith(("*", "_")) else ""
+        tail = token[cut:]
+        return path + tail[len(tail.rstrip(")]}>\"'`.,;:!?" + marks)):]
+
+    return re.sub(QUOTED.pattern + r"|\S+?(?=\]\(|\s|$)", strip_suffix, text)
+
+
 def _panel_source(text):
     """Check a complete candidate before handing it to the bounded display cleaners."""
     for layer in range(3):
@@ -316,7 +345,7 @@ def _panel_source(text):
     # before a line or length cut can hide its login boundary.
     if PANEL_ADDRESS.search(text) and any(c != " " and c.isspace() for c in text):
         return ""
-    return text
+    return _panel_paths(text)
 
 
 def title_text(value):
