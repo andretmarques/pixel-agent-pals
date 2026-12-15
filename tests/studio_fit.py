@@ -2,7 +2,7 @@
 from itertools import combinations, product
 from math import isfinite
 
-from studio_bubbles import Q, bubble_fixture
+from studio_bubbles import ACTS, Q, bubble_fixture
 
 FOUR_BY_FIVE = (5,) * 4
 FIVE_BY_FOUR = (4,) * 5
@@ -31,7 +31,7 @@ ACCESSOR = """
 Object.defineProperty(window.studioLayout, 'plan', {get: () => plan});
 Object.assign(window.studioLayout, {hour, isEvening, isNight, render});
 """
-MEASURE = """({evening, calls}) => {
+MEASURE = """({evening, calls, bubbleId}) => {
     const studio = window.studioLayout;
     if (evening) studio.render();
     const {plan} = studio;
@@ -46,7 +46,7 @@ MEASURE = """({evening, calls}) => {
         signs: all(room, '.sign').map(sign => [sign.textContent, rect(sign),
             sign.scrollWidth - sign.clientWidth]),
         plates: all(room, '.plate').map(plate => [plate.dataset.open, rect(plate)]),
-        bubbles: all(room, '.bubble').map(bubble => [bubble.dataset.for, rect(bubble)])
+        bubbles: all(room, '.bubble').map(activity)
     }));
     return {viewport: [innerWidth, innerHeight], standalone: navigator.standalone, hour: studio.hour(),
         dusk: studio.isEvening(), night: studio.isNight(),
@@ -60,6 +60,21 @@ MEASURE = """({evening, calls}) => {
         overflow: document.documentElement.scrollHeight - innerHeight,
         calls: all(stage, '.call').map(call => calls ? question(call) : {id: call.dataset.open}),
         ink: evening ? [...canvas.getContext('2d').getImageData(32, 0, 1, 1).data] : null};
+
+    function styles(node) {
+        const {display, visibility, opacity} = getComputedStyle(node);
+        return {display, visibility, opacity: Number(opacity)};
+    }
+
+    function activity(bubble) {
+        const row = [bubble.dataset.for, rect(bubble)];
+        if (bubbleId && row[0] === bubbleId) {
+            const clip = bubble.querySelector('.clip');
+            row.push({...styles(bubble), ordinary: bubble.matches('.bubble:not(.ask)'),
+                clip: clip && {...styles(clip), text: clip.textContent, rect: rect(clip)}});
+        }
+        return row;
+    }
 
     function question(call) {
         const name = call.querySelector('b'), clip = call.querySelector('.clip');
@@ -207,7 +222,24 @@ def lobby_bounds(actual, require):
     return bounds
 
 
-def check_band(tab: dict, standalone: dict, require, bubble_id=None) -> None:
+def check_activity(side, label, require):
+    rows = [row for room in side["rooms"] for row in room["bubbles"]]
+    detail = f"expected visible bubble {DROPPED_BAND_BUBBLE} in {label}, rows={rows} stage={side['stage']}"
+    require(len(rows) == 1 and rows[0][0] == DROPPED_BAND_BUBBLE and len(rows[0]) == 3,
+            "band-geometry", detail)
+    _, box, bubble = rows[0]
+    clip = bubble and bubble.get("clip")
+    require(clip and bubble.get("ordinary") and clip.get("text") == ACTS["short"]
+            and all(node.get("display") not in (None, "none") and node.get("visibility") == "visible"
+                    and isinstance(node.get("opacity"), (int, float)) and node["opacity"] > 0
+                    for node in (bubble, clip))
+            and positive_box(box) and inside(box, side["stage"])
+            and positive_box(clip.get("rect") or []) and inside(clip["rect"], box),
+            "band-geometry", detail)
+    return rows[0]
+
+
+def check_band(tab: dict, standalone: dict, require, case_id: str) -> None:
     size = tuple(tab["viewport"])
     details = f"actual tab={scroll(tab)} standalone={scroll(standalone)}"
     fitted = not tab["scrolls"] and tab["overflow"] <= 1
@@ -235,19 +267,20 @@ def check_band(tab: dict, standalone: dict, require, bubble_id=None) -> None:
         require(band * standalone["scale"] == 24, "band-geometry",
                 f"expected standalone band=24 CSS px, {details} scale={standalone['scale']}")
     else:
+        if case_id == DROPPED_BAND_CASE:
+            tab_row = check_activity(tab, "tab", require)
+            standalone_row = check_activity(standalone, "standalone", require)
         for kind in ("signs", "plates", "bubbles"):
             before, after = ({row[0]: row[1] for room in side["rooms"] for row in room[kind]}
                              for side in (tab, standalone))
-            if kind == "bubbles" and bubble_id:
-                require(all(bubble_id in boxes and inside(boxes[bubble_id], side["stage"])
-                            for boxes, side in ((before, tab), (after, standalone))),
-                        "band-geometry", f"expected visible bubble {bubble_id} on both sides, "
-                        f"tab={before.get(bubble_id)} standalone={after.get(bubble_id)}")
             require(before.keys() == after.keys(), "band-geometry",
                     f"dropped band changed {kind} IDs, expected={sorted(before)} actual={sorted(after)}")
             for key, rect in before.items():
                 require(all(abs(a - b) <= .2 for a, b in zip(rect, after[key])), "band-geometry",
                         f"dropped band moved {kind} {key}, expected={rect} actual={after[key]}")
+
+        if case_id == DROPPED_BAND_CASE:
+            print(f"  {case_id} tab={tab_row} standalone={standalone_row}", flush=True)
 
     for actual in (tab, standalone):
         lobby_bounds(actual, require)
@@ -364,12 +397,15 @@ def check_fit(browser, url: str, case: dict, base: dict, scene, require, observa
     evening = case["group"] == "evening"
     calls = case["group"] == "calls"
     hour = 20 if evening else 12
+    options = dict(evening=evening, calls=calls)
+    if case["id"] == DROPPED_BAND_CASE:
+        options["bubbleId"] = DROPPED_BAND_BUBBLE
     sides = []
     for standalone in ((False, True) if case["group"] in ("band", "evening") else (False,)):
         inputs = (f"Object.defineProperty(navigator, 'standalone', {{value: {str(standalone).lower()}}});\n"
                   f"Date.prototype.getHours = () => {hour};\n")
         with scene(browser, url, dict(case, accessor=ACCESSOR, input=inputs), state) as (page, _, _):
-            actual = page.evaluate(MEASURE, dict(evening=evening, calls=calls))
+            actual = page.evaluate(MEASURE, options)
         require(actual["viewport"] == [case["width"], case["height"]]
                 and actual["standalone"] is standalone
                 and (actual["hour"], actual["dusk"], actual["night"]) == (hour, evening, False),
@@ -384,8 +420,7 @@ def check_fit(browser, url: str, case: dict, base: dict, scene, require, observa
     elif (case["width"], case["height"]) in BOARD_SIZES and case["shape"] in BOARD_SHAPES:
         check_board(sides[0], case["id"], require)
     if len(sides) == 2:
-        bubble_id = DROPPED_BAND_BUBBLE if case["id"] == DROPPED_BAND_CASE else None
-        check_band(*sides, require, bubble_id)
+        check_band(*sides, require, case["id"])
     if evening:
         check_evening(*sides, require)
     observations.extend((case["id"], side["standalone"]) for side in sides)
@@ -393,7 +428,7 @@ def check_fit(browser, url: str, case: dict, base: dict, scene, require, observa
 
 def check_matrix(observations, coverage):
     pairs = {case_id("band", size, shape) for size, shape in product(BAND_SIZES, BAND_SHAPES)}
-    pairs.update(case_id("band", size, FIVE_BY_FOUR) for size in BOUNDARIES)
+    pairs.update((DROPPED_BAND_CASE, "band-1194x690-5x4", "band-1194x688-5x4"))
     pairs.add(case_id("evening", *DUSK))
     boards = {case_id("band", size, shape) if case_id("band", size, shape) in pairs
               else case_id("board", size, shape) for size, shape in product(BOARD_SIZES, BOARD_SHAPES)}
