@@ -43,6 +43,84 @@ CHECK_COMMAND_CASES = (
     (True, "source pytest.zsh", ["source", "pytest.zsh"]),
     (False, "source protest.sh", ["source", "protest.sh"]),
     (False, "source -- make.env", ["source", "--", "make.env"]),
+    (False, "echo $'it\\'s' && cat > n <<'EOF'\nmake\nEOF", None),
+    (False, "echo it's\ncat > n <<'EOF'\nmake\nEOF", None),
+    (True, '(( x = 1 << BITS ))\nnpm test\nBITS', None),
+    (False, 'cat sh<<EOF\nmake\nEOF', None),
+    (False, "echo $'\\'' && cat <<EOF\nmake\nEOF", None),
+    (False, "make\necho it's", None),
+    (False, 'npm test && echo "it', None),
+    (False, 'cat sh <<EOF\nmake\nEOF', None),
+    (False, 'time /bin/cat sh<<EOF\nmake\nEOF', None),
+    (False, '"cat" sh<<EOF\nmake\nEOF', None),
+    (False, '\\cat sh<<EOF\nmake\nEOF', None),
+    (False, 'echo bash<<EOF\nmake\nEOF', None),
+    (False, 'sudo -u deploy cat sh<<EOF\nmake\nEOF', None),
+    (False, '((x=1<<N))\ncat <<N\nmake\nN', None),
+    (False, 'cat <<EOF\n(( x = 1 << BITS ))\nmake\nEOF', None),
+    (True, "$'make'", None),
+    (True, "bash -c $'npm test'", None),
+    (True, "echo $'it\\'s' && npm test", None),
+    (True, 'npm test && echo "it\'s"', None),
+    (True, "echo \\' && make", None),
+    (True, "ls # it's\nmake", None),
+    (True, "make;# it's", None),
+    (True, 'echo foo\\;# && npm test', None),
+    (True, 'echo "$(grep "it\'s" f)" && npm test', None),
+    (True, 'echo "`grep "it\'s" f`" && npm test', None),
+    (True, "cat <<EOF\nit's\nEOF\nmake", None),
+    (True, "cat sh<<EOF\nit's\nEOF\npytest", None),
+    (True, '((x=1<<BITS))\nnpm test\nBITS', None),
+    (True, '(( x = (1 << BITS) ))\nnpm test\nBITS', None),
+    (True, 'bash<<EOF\nnpm test\nEOF', None),
+    (True, 'ls && bash <<EOF\nmake\nEOF', None),
+    (True, 'sudo -u deploy bash <<EOF\nmake\nEOF', None),
+    (True, 'docker exec -i app sh <<EOF\nmake\nEOF', None),
+    (True, 'command bash <<EOF\nmake\nEOF', None),
+    (True, 'n=$((1 + $(make -s count)))', None),
+    (True, 'n="$((1 + $(make -s count)))"', None),
+    (True, 'echo "$((1 + $(make)))"', None),
+    (True, 'echo "$(( $(make) + 1 ))"', None),
+    (True, 'echo "$(( `make` + 1 ))"', None),
+    (False, "n=$(( $(cat <<'EOF'\nmake\nEOF\n) + 1 ))", None),
+    (False, "n=$(( `cat <<'EOF'\nmake\nEOF\n` + 1 ))", None),
+    (True, "n=$(( $(bash <<'EOF'\nmake\nEOF\n) + 1 ))", None),
+    (True, "n=$(( $(cat <<'EOF'\ndata\nEOF\npytest) + 1 ))", None),
+    (True, 'echo "(( \'$(make)\' )) $((1))"', None),
+    (True, 'echo "$((1)) (( \'`make`\' ))"', None),
+    (False, "bash <<'OUT'\nn=$(( $(cat <<'EOF'\nmake\nEOF\n) + 1 ))\nOUT", None),
+    (True, "bash <<'OUT'\nn=$(( $(bash <<'EOF'\nmake\nEOF\n) + 1 ))\nOUT", None),
+    (False, "bash <<'OUT'\nn=$(( `cat <<'EOF'\nmake\nEOF\n` + 1 ))\nOUT", None),
+    (False, "n=$(( $(bash <<'EOF'\ncat <<'INNER'\nmake\nINNER\nEOF\n) + 1 ))", None),
+    (True, "bash <<'OUT'\nn=$(( $(cat <<'EOF'\ndata\nEOF\npytest) + 1 ))\nOUT", None),
+    (False, 'echo "$(( $(cat <<\'EOF\'\n"\nmake\nEOF\n) + 1 ))"', None),
+    (False, 'bash <<\'OUT\'\necho "$(( $(cat <<\'EOF\'\n"\nmake\nEOF\n) + 1 ))"\nOUT', None),
+    (False, 'echo "$(( $(bash <<"EOF"\nmake\nEOF\n) + 1 ))"', None),
+    (True, 'n="$(( $(ba\\\nsh <<\'EOF\'\nmake\nEOF\n) + 1 ))"', None),
+    (True, 'n="$(( $(command -\\\np -- bash <<\'EOF\'\nmake\nEOF\n) + 1 ))"', None),
+    (True, 'n="$(( `ba\\\nsh <<\'EOF\'\nmake\nEOF\n` + 1 ))"', None),
+    (False, 'n="$(( $(ca\\\nt <<\'EOF\'\nmake\nEOF\n) + 1 ))"', None),
+    (True, 'n="$(( $(ba\\\\\nsh <<\'EOF\'\nmake\nEOF\n) + 1 ))"', None),
+    (False, "cat <<E\ntext\nE\nmake; echo '", None),
+    (True, "cat <<E\nit's\nE\nmake", None),
+    (True, 'ls && sh<<E\nmake\nE', None),
+    (False, 'ls && cat dash<<E\nmake\nE', None),
+    (True, 'bash -s x\\;cat sh<<E\nmake\nE', None),
+    (True, "bash -s '" + "x" * 110 + ";cat sh arg' <<E\nmake\nE", None),
+    (True, "bash -s " + "x" * 110 + " cat " + "x" * 92 + " sh<<E\nmake\nE", None),
+    (True, "'\\cat' sh<<E\nmake\nE", None),
+    (True, "bash -s ${fixture:-x;cat sh arg} <<E\nmake\nE", None),
+    (True, "echo it's\ncat > n <<'E'\nmake", None),
+    (True, "echo it's\necho <<'E'\nmake\nE", None),
+    (True, "cat <<D\ntext\nD\nbash <<'E'\necho 'broken\nE\nmake", None),
+    (True, "make; echo $'`ignored`'; echo '", None),
+    (True, 'make; echo "\\$(ignored)"; echo \'', None),
+    (True, "cat <<EOF\nmake\nit's", None),
+    (True, "make; cat <<EOF; echo '\n$(ignored)", None),
+    (True, "bash <<'EOF'\necho 'broken\nEOF\nmake", None),
+    (False, "bash <<'EOF'\necho 'broken\nEOF\n'make'", None),
+    (False, "bash <<'EOF'\necho 'broken\nEOF\nmake; echo '", None),
+    (False, "bash <<'EOF'\ncat <<DATA\nmake\nDATA\nEOF", None),
 )
 
 
@@ -83,9 +161,25 @@ def test_a_check_counts_only_when_it_runs():
     assert [c for c in RUNS if not agents._runs_check(c)] == [], "these run one"
 
 
+def test_shell_quote_boundary():
+    import shell
+
+    assert shell.COMMAND == 200_000
+    text = "make '".ljust(shell.COMMAND, "a")
+    assert not agents._runs_check(text[:-1])
+    assert not agents._runs_check(text)
+    assert agents._runs_check(text + "'")
+    assert not agents._runs_check(" " * shell.COMMAND + "make")
+
+
+LONG_COMMAND_PIECES = (
+    "a ", "\\\"", "cat <<A\n", "sh -c '", 'sh -c "$(', "a;", "A=1 ", "> ", " ", "-", "#", "\\\n", "$((", "sh ", "sh -a", "<<A ", "A\n<<A", "(", "`", "'", '"', "'\"", "'<<A' ", '"a$(',
+    "$'", "$'\\", "$'a'", "((", "(( 1 << A ", "(( (1) ", "bash<<A ", "cat sh<<A ", "<<\\A ", ";#", "sh<<A\nA\n", "cat sh<<A\nA\n",
+)
+
+
 def test_a_huge_command_is_read_quickly():
-    pieces = ("a ", "\\\"", "cat <<A\n", "sh -c '", 'sh -c "$(', "a;", "A=1 ", "> ", " ", "-", "#", "\\\n", "$((", "sh ", "sh -a", "<<A ", "A\n<<A", "(", "`", "'", '"', "'\"", "'<<A' ", '"a$(')
-    for piece in pieces:
+    for piece in LONG_COMMAND_PIECES:
         for start in ("", "'", '"'):
             with within(1):
                 runs = agents._runs_check("make x " + start + piece * (2_000_000 // len(piece)) + "\nA")
