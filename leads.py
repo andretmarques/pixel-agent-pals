@@ -1,7 +1,7 @@
 """Claude project coordinators stand in the strip with a name tag. Their threads keep their rooms and use desks."""
 import html, os, re, stat
 
-from common import _items, parse, plural
+from common import _items, cache_hit, parse, plural
 from clean import INVISIBLE, _shorten
 
 
@@ -38,7 +38,7 @@ def _observation(path):
         info = path.stat()
         size = info.st_size
         kept = _leads.get(path)
-        if kept and (kept[2] or kept[0] == size):
+        if cache_hit(kept, size):
             return kept[1], kept[3], info
         with open(path, "rb") as f:
             lines = f.read(1_000_000).split(b"\n")
