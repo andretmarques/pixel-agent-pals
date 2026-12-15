@@ -464,7 +464,7 @@ def test_codex_cast():
                 assert (helper["name"], helper["model"], helper["effort"]) == ("Pip", "Codex Luna", "low")
                 assert detail["message"] == "The river route avoids the steepest hill."
 
-        assert "Running checks" in alts["docs/details.png"] and "Editing routes.py" in alts["docs/details.png"]
+        assert "Running checks" in alts["docs/details.png"] and "Editing units.py" in alts["docs/details.png"]
 
         worked = [(p["project"], a) for p in state["today"]["projects"] for a in robots(p["agents"])]
         assert sorted((p, a["name"], a["family"]) for p, a in worked) == sorted(

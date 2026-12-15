@@ -188,7 +188,8 @@ def recipe_page(browser, width, height, ids, **options):
 
 def recipe_panel(browser, scene, agent_id, model, helper_model, name):
     server.source = RecipeGallery(scene)
-    page = recipe_page(browser, 944, 656, [agent_id])
+    height = 720 if scene == "codex" else 600
+    page = recipe_page(browser, 944, height + 56, [agent_id])
     page.locator(f'.plate[data-open="{agent_id}"]').click()
     panel = page.get_by_role("dialog")
     panel.get_by_role("heading", name=RECIPE_TITLE, exact=True).wait_for()
@@ -213,7 +214,6 @@ def recipe_panel(browser, scene, agent_id, model, helper_model, name):
         await Promise.all(node.getAnimations().map(animation => animation.finished));
     }""")
     box = panel.bounding_box()
-    height = 600
     inside = panel.locator(".inside").bounding_box()
     assert box["x"] <= inside["x"] and inside["x"] + inside["width"] <= box["x"] + box["width"]
     assert box["y"] <= inside["y"] and inside["y"] + inside["height"] <= box["y"] + height
