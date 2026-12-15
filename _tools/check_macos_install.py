@@ -950,11 +950,13 @@ def native():
         with r.stage("uninstall"):
             run.call("uninstall")
         run.cleanup()
+        print(f"cleanup duration {time.monotonic() - started:.3f}s", flush=True)
+        if mode == "both":
+            fixtures.upgrade(run, sys.modules[__name__])
     except (Exception, KeyboardInterrupt):
         print("fail native", flush=True)
         print("fail cleanup" if cleaning else "skipped cleanup", flush=True)
         return 1
-    print(f"cleanup duration {time.monotonic() - started:.3f}s", flush=True)
     print("pass cleanup", flush=True)
     print("pass native", flush=True)
     return 0
@@ -983,17 +985,11 @@ if __name__ == "__main__":
         sys.exit(native_main())
     if sys.argv[1:] != ["--self-test"]:
         sys.exit(2)
-    tests_spec = importlib.util.spec_from_file_location(
-        "macos_install_selftest", Path(__file__).with_name("check_macos_install_selftest.py")
-    )
-    tests = importlib.util.module_from_spec(tests_spec)
-    sys.modules[tests_spec.name] = tests
-    tests_spec.loader.exec_module(tests)
-    codex_spec = importlib.util.spec_from_file_location(
-        "macos_codex_selftest", Path(__file__).with_name("check_macos_codex_selftest.py")
-    )
-    codex_tests = importlib.util.module_from_spec(codex_spec)
-    sys.modules[codex_spec.name] = codex_tests
-    codex_spec.loader.exec_module(codex_tests)
-    codex_tests.run(sys.modules[__name__], tests.Checks)
+    for name in ("macos_install_selftest", "macos_codex_selftest"):
+        tests_spec = importlib.util.spec_from_file_location(name, Path(__file__).with_name(f"check_{name}.py"))
+        module = importlib.util.module_from_spec(tests_spec)
+        sys.modules[name] = module
+        tests_spec.loader.exec_module(module)
+    tests = sys.modules["macos_install_selftest"]
+    sys.modules["macos_codex_selftest"].run(sys.modules[__name__], tests.Checks)
     tests.run(sys.modules[__name__])
