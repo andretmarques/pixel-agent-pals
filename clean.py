@@ -1,5 +1,5 @@
 """The one cleaning step for log text that reaches the page."""
-import html, re
+import html, re, unicodedata
 
 
 NAME = 60  # longest made-up name
@@ -23,8 +23,24 @@ def _head(said):
     keep = re.match(r"(?s).*\s", said[:PREFIX + 1])  # back to the last space: a wide mark can sit inside a login or a link
     if keep:
         return keep[0]
-    # shortcut: with no space, text holding a colon (full-width or small too), at-sign or bracket gets no name, as it may be a login or link; upgrade when a spaceless script needs one
-    return "" if re.search(r"[:\uff1a\ufe55@\uff20\ufe6b(\[]", said[:PREFIX]) else said[:PREFIX]
+    head = said[:PREFIX]
+    guard = re.search(r"[:\uff1a\ufe55@\uff20\ufe6b(\[]", head)
+    if not guard:
+        return head
+    # A marker beyond the visible head can still make the whole candidate a login.
+    if guard[0] != "：" or len(said) > 2 * PREFIX:
+        return ""
+    left, _, right = head.partition("：")
+    if (left[:1].isalpha() and right[:1].isalpha()
+            and all(_prose_char(c) for c in left)
+            and all(_prose_char(c) for c in right)
+            and all(_prose_char(c) for c in said[PREFIX:])):
+        return head
+    return ""
+
+
+def _prose_char(char):
+    return not char.isascii() and (char.isalpha() or unicodedata.category(char).startswith("M"))
 
 
 def _asked(said):

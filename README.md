@@ -93,6 +93,8 @@ Pick the project you want to check, then open a desk for details that may be hid
 
 A session keeps the name you gave it, falling back to the tool’s session title or its first request. For example, Pals shortens `a Supercalifragilisticexpialidocious breaks` to `a Supercalifragilistice…` and `================ERROR: fix the login page` to `ERROR: fix the login…`. A web address in those names usually shows just the site. `Open example.com./guide now` becomes `Open example.com now`. [Which addresses can keep the path](SECURITY.md#what-is-exposed) In a custom title, `See **one.example/demo** now` becomes `See **one.example** now`. A first request gives `See one.example now`.
 
+Pals can keep a full-width colon in a long request or title with no spaces, as in `修复：检查所有按钮和链接是否正…`, when the cleaned text is at most 8,000 characters.
+
 If Claude Code’s projects folder is slow to open at login, you can still open Codex desks and read their replies. A desk can appear in No project until the studio can read its project name.
 
 If Claude Code’s projects folder becomes slow or inaccessible after both tools have loaded, the studio shows a warning and keeps updating Codex desks. Claude Code desks stay visible, and their panels keep the last sampled reply and steps. Cross-tool helpers can still detach if a report expires, another launch conflicts or a session becomes ineligible. When discovery works again, Claude Code desks refresh and panels resume reading live replies. Claude Code chimes and TV close-ups resume after the first fresh desk update. Codex alerts continue throughout.
@@ -129,7 +131,7 @@ An agent that has been idle for 30 minutes goes home when its helpers have finis
 
 ### Use a phone, tablet or spare screen
 
-Use the same link on a phone or a tablet. Calls come first on a phone, with the rooms below. If the full whiteboard extends below the first screen, **Today** moves to the top right. Connection warnings get a row above the front desk. Scroll to the rooms, or tap a call to open the full text. On larger screens the studio narrows desks and lowers walls to keep the rooms in view when they fit. For a shortcut, choose **Add to Home Screen** in the iPhone or iPad Share menu or in the Android browser menu. In the iPhone or iPad Home Screen app, a thin band leaves space below the system overlay when the studio fits with it, and sits above the front desk whenever the page scrolls.
+Use the same link on a phone or a tablet. Calls come first on a phone, with the rooms below. If the full whiteboard extends below the first screen, **Today** moves to the top right. Connection warnings get a row above the front desk. Scroll to the rooms, or tap a call to open the full text. When you close an agent panel with Escape, focus returns to the control that opened it. If the call has left the queue and the same agent’s desk is still visible, focus moves to that desk. On larger screens the studio narrows desks and lowers walls to keep the rooms in view when they fit. For a shortcut, choose **Add to Home Screen** in the iPhone or iPad Share menu or in the Android browser menu. In the iPhone or iPad Home Screen app, a thin band leaves space below the system overlay when the studio fits with it, and sits above the front desk whenever the page scrolls.
 
 ![Three phone views show a front-desk call, project rooms and a question opened in its own panel](docs/phones.png)
 
