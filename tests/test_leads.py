@@ -729,6 +729,8 @@ def test_name_cache_relisting():
         assert (desks["live"]["name"], desks["live"]["lead"]) == ("Repair the print menu.", "chan_B")
         assert desks["chan_B"]["model"] == "Lotus"
 
+        old = mtime - agents.LEAD_SECONDS - 1
+        os.utime(live, (old, old))
         run.return_value.stdout = json.dumps([_derived_row(root, "empty", cwd)])
         transcript(root, "-disk", "empty", [])
         empty = agents.transcript("empty")
