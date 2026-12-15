@@ -25,7 +25,7 @@ COVERED = {
     "since": ("time on the task gives way before the step count",), "link": ("open in claude",), "subagents": ("helpers",), "steps": ("recent steps",), "message": ("last message",),
     "lead": ("coordinator",), "team": ("its threads",),
     "done": ("finished its turn",), "context": ("context window",), "trouble": ("test or build",), "pulls": ("pull request",),
-    "spans": ("timeline",), "tokens": ("tokens",), "total": ("token counts",), "plan": ("your claude plan",), "hours": ("5-hour",),
+    "spans": ("timeline",), "tokens": ("reported codex tokens",), "total": ("token counts",), "plan": ("your claude plan",), "hours": ("5-hour",),
     "usage": ("recent rate-limit reports", "recent local logs"), "provider": ("each provider",), "limits": ("five-hour and weekly percentages", "plan limits"),
     "week": ("weekly",), "used": ("how much of your claude plan",), "resets": ("when each limit resets",),
     "home": ("gone home", "went home"), "today": ("worked today",), "seconds": ("how long your agents worked",), "projects": ("on which projects",),
@@ -426,7 +426,7 @@ def test_a_new_key_of_the_page_fails_until_it_is_listed():
     fails(check_keys(README, keys, {**COVERED, "an old key": "gone"}), "no longer receives")
     fails(check_keys(README, keys, {**COVERED, "message": ("an unwritten phrase",)}), "says anything about 'message'")
     fails(check_keys(README.replace("last message", "last note"), keys, COVERED), "'message'")
-    for phrase, key in (("open in codex", "action"), ("open in claude", "link")):
+    for phrase, key in (("open in codex", "action"), ("open in claude", "link"), ("reported codex tokens", "tokens")):
         fails(check_keys(README.lower().replace(phrase, ""), keys, COVERED), f"'{key}'")
     fails(check_keys(README, {"now"}, {"now": "x", "id": "y"}), "lists 'id'")
 

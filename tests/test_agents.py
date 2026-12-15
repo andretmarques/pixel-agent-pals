@@ -730,7 +730,11 @@ def test_demo_matches_the_real_shape():
         real, made_up = agents.snapshot(), demo.snapshot()
         assert made_up["usage"] == [
             {"provider": "claude", "limits": made_up["plan"]},
-            {"provider": "codex", "limits": {"week": {"used": 0, "resets": made_up["now"] + 86400}}},
+            {"provider": "codex", "limits": {"week": {"used": 0, "resets": made_up["now"] + 86400}},
+             "tokens": {"total": 30000, "projects": [
+                 {"project": "bike-route-finder", "tokens": 18000},
+                 {"project": "recipe-box", "tokens": 12000},
+             ]}},
         ]
         today = made_up["today"]
         assert made_up["home"] and made_up["home"][0].keys() == {**real_home(), "project": 0}.keys(), "an agent at home has the same fields"

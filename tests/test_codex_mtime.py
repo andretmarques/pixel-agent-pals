@@ -36,11 +36,14 @@ def check_duplicate(delta, title):
             assert z.stat().st_mtime_ns == a.stat().st_mtime_ns + delta
             winners = []
             for order in ((a, z), (z, a)):
-                with mock.patch.object(Path, "glob", side_effect=lambda *args, **kwargs: iter(order)):
+                with mock.patch.object(codex, "_rollouts", return_value=(list(order), True)) as walk:
                     (winner, _), = codex.sessions(NOW)
+                    walk.assert_called_once()
                     winners.append((winner["id"], winner["name"]))
                     for studio in (True, False):
+                        walk.reset_mock()
                         rows = codex.read(NOW, studio=studio)
+                        walk.assert_called_once()
                         assert list(rows) == ["same"]
                         winner = rows["same"][0]
                         winners.append((winner["id"], winner["name"]))

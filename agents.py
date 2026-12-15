@@ -13,7 +13,7 @@ from common import DATA, SYNTHETIC, Pending, Reads, _items, _message, _number, _
 from clean import LOCATIONS, PATH, QUOTED, _asked, _condense, _headline, _location, _shorten, _title
 from shell import _runs_check
 from turns import PLAN_TOOLS, activity, context, describe_tool, finished, progress, question
-from places import HISTORY, UNPLACED, Registered, _known, _labels, _loaded, _rooms, bounded, label, observe, origin, project, provisional, repository, room
+from places import HISTORY, UNPLACED, Registered, _known, _labels, _loaded, _rooms, bounded, label, observe, origin, project, provisional, repository, room, usage_labels
 from history import KEEP_SECONDS, _counted, people, recap, record
 from leads import LEAD, _leads, coordinator, lead_names, replaced, with_leads
 import codex, helpers
@@ -715,6 +715,51 @@ def _safe_cwd(cwd, codex_home):
     return None
 
 
+def _codex_project(cwd, codex_home):
+    try:
+        real = observe(_safe_cwd, cwd, codex_home)
+        if real is not None:
+            return project(real)
+    except (OSError, ValueError):
+        pass
+    return UNPLACED[0]
+
+
+def _historical_cwd(cwd, codex_home):
+    real = _safe_cwd(cwd, codex_home)
+    if real is not None:
+        # Resolving "." requires both a directory and permission to traverse it.
+        os.stat(os.path.join(cwd, "."))
+    return real
+
+
+def _codex_tokens(totals, names, codex_home):
+    folders = sorted((cwd for cwd in totals if cwd is not None and names.get(cwd) != UNPLACED[0]),
+                     key=lambda cwd: (cwd not in names, cwd))
+    resolved = {}
+    if folders:
+        try:
+            with usage_labels() as end:
+                for cwd in folders[:LOOKUPS]:
+                    if time.monotonic() >= end:
+                        break
+                    try:
+                        real = observe(_historical_cwd, cwd, codex_home)
+                        if real is not None:
+                            resolved[cwd] = names[cwd] if cwd in names else project(real)
+                    except (OSError, ValueError):
+                        pass
+        except Pending:
+            pass  # Keep the total even when the remaining folders cannot be named.
+    projects = collections.Counter()
+    for cwd, amount in totals.items():
+        projects[resolved.get(cwd, UNPLACED[0])] += amount
+    return {"total": sum(projects.values()), "projects": [
+        {"project": name, "tokens": amount}
+        for name, amount in sorted(projects.items(), key=lambda pair: (-pair[1], pair[0]))
+    ]}
+
+
 @bounded(2)
 def build_snapshot():
     now = time.time()
@@ -784,7 +829,8 @@ def build_snapshot():
     codex_home = codex_folder()
     # The live poll thread collects Codex rows. HTTP details use the published rows.
     codex_rows = codex.read(studio=True, snapshot_time=now)
-    codex_limits = codex_rows.limits
+    codex_limits, codex_totals = codex_rows.limits, codex_rows.tokens
+    codex_names = {}
     if interrupted and not codex_rows:
         raise interrupted
     for sid, row in codex_rows.items():
@@ -792,13 +838,12 @@ def build_snapshot():
         if sid in shown:
             continue  # Claude takes precedence when both readers report the same id.
         a = {**base, "subagents": base["subagents"].copy()}
-        where = UNPLACED[0]
         try:
-            real = observe(_safe_cwd, cwd, codex_home)
-            if real is not None:
-                where = project(real)
-        except (Pending, OSError, ValueError):
-            pass
+            where = _codex_project(cwd, codex_home)
+        except Pending:
+            where = UNPLACED[0]
+        if codex_totals is not None and cwd in codex_totals:
+            codex_names[cwd] = where
         sign = a["since"] if a["state"] == "Idle" and not a["subagents"] and now - a["since"] > HOME_SECONDS else None
         seats.append(("codex:" + sid, a, where, sign))
         found[sid] = (a, cwd, *detail)
@@ -857,8 +902,11 @@ def build_snapshot():
     state["usage"] = []
     if here:
         state["usage"].append({"provider": "claude", "limits": state["plan"]})
-    if codex_limits:
-        state["usage"].append({"provider": "codex", "limits": codex_limits})
+    if codex_limits or codex_totals is not None:
+        usage = {"provider": "codex", "limits": codex_limits}
+        if codex_totals is not None:
+            usage["tokens"] = _codex_tokens(codex_totals, codex_names, codex_home)
+        state["usage"].append(usage)
     observed_rooms = [{"project": room["project"], "agents": [a for a in room["agents"] if id(a) in observed_rows]}
                       for room in state["rooms"]]
     accepted.observed = {"now": now, "status": status, "observed": observed_keys, "attached": observed_keys & transfers.keys(),
