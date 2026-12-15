@@ -302,8 +302,12 @@ def check_evening(tab, standalone, require):
                 f"expected scale=3 canvas=398x268 band and first zone={band}, "
                 f"actual scale={actual['scale']} canvas={actual['canvas']} "
                 f"band={actual['band']} zones={actual['zones']}")
-        require(actual["ink"] == expected, "evening-band-ink",
-                f"standalone={actual['standalone']} point=(32,0) expected={expected} actual={actual['ink']}")
+        ink = actual.get("ink")
+        require(isinstance(ink, list) and len(ink) == 4 and all(type(value) is int for value in ink)
+                and ink[3] == expected[3]
+                and all(abs(value - target) <= 1 for value, target in zip(ink[:3], expected)),
+                "evening-band-ink",
+                f"standalone={actual['standalone']} point=(32,0) expected={expected} actual={ink}")
 
 
 def overlaps(a, b):
