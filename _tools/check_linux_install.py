@@ -2,7 +2,6 @@
 import errno
 import hashlib
 import http.client
-import importlib.util
 import json
 import math
 import os
@@ -190,10 +189,11 @@ def reserve() -> Account:
     raise RuntimeError
 
 
-def creator_sample() -> str:
+def creator_sample(account: Account) -> str:
+    deadline = time.monotonic() + 1
     rows = {}
     try:
-        result = run("/usr/bin/ps", "-e", "-o", "pid=,ppid=,s=,comm=", timeout=1)
+        result = run("/usr/bin/ps", "-e", "-o", "pid=,ppid=,s=,comm=", timeout=1, deadline=deadline)
         for line in result.stdout.removesuffix(b"\n").split(b"\n"):
             if re.search(rb"[\x00-\x1f\x7f]", line):
                 return "unavailable"
@@ -225,22 +225,29 @@ def creator_sample() -> str:
         return "unavailable"
     pid, state = matches[0]
     if state == b"Z":
-        return "exited"
-    if state in (b"R", b"S", b"D"):
-        return "child" if any(parent == pid for parent, _, _ in rows.values()) else "live"
-    return "unavailable"
+        label = "exited"
+    else:
+        status = {b"R": "running", b"S": "sleeping", b"D": "uninterruptible"}.get(state)
+        if status is None:
+            return "unavailable"
+        presence = "child" if any(parent == pid for parent, _, _ in rows.values()) else "live"
+        label = f"{presence} {status}"
+    if time.monotonic() >= deadline:
+        return "unavailable"
+    phase = creator_diagnostic(account, deadline=deadline)
+    return f"{label} phase {phase}" if time.monotonic() < deadline else "unavailable"
 
 
-def creator_diagnostic(account, passwd_path=Path("/etc/passwd")):
+def creator_diagnostic(account, passwd_path=Path("/etc/passwd"), *, deadline=None):
     data = json.dumps((account.name, account.uid, str(account.home), str(passwd_path))).encode()
     try:
         result = run(sys.executable, "-IB", __file__, "--creator-diagnostic",
-                     data=data, timeout=1, check=False)
+                     data=data, timeout=1, deadline=deadline, check=False)
     except (OSError, subprocess.TimeoutExpired):
         return "unavailable"
-    for label in ("absent", "complete", "mismatch", "unavailable"):
+    for label in ("absent", "account-only", "complete", "mismatch", "unavailable"):
         if result.returncode == 0 and result.stdout == (label + "\n").encode():
-            return label
+            return "mismatch" if label == "account-only" and deadline is None else label
     return "unavailable"
 
 
@@ -262,6 +269,8 @@ def observe_creator():
     try:
         info = Path(home).lstat()
     except FileNotFoundError:
+        if matches == 1 and exact:
+            return "account-only"
         return "mismatch" if matches else "absent"
     if matches == 1 and exact and stat.S_ISDIR(info.st_mode) and info.st_uid == uid:
         return "complete"
@@ -283,7 +292,7 @@ def provision(account: Account) -> None:
 
     def capture():
         nonlocal sample
-        sample = creator_sample()
+        sample = creator_sample(account)
 
     timer = threading.Timer(45, capture)
     timer.daemon = True
@@ -983,18 +992,9 @@ def main():
     return 0
 
 
-def self_test():
-    tests_spec = importlib.util.spec_from_file_location(
-        "linux_install_selftest", Path(__file__).with_name("check_linux_install_selftest.py")
-    )
-    tests = importlib.util.module_from_spec(tests_spec)
-    sys.modules[tests_spec.name] = tests
-    tests_spec.loader.exec_module(tests)
-    tests.run(sys.modules[__name__])
-
-
 if __name__ == "__main__":
     if sys.argv[1:] == ["--self-test"]:
-        self_test()
+        script = Path(__file__).with_name("check_linux_install_selftest.py")
+        runpy.run_path(str(script))["run"](sys.modules[__name__])
     else:
         sys.exit(main())
