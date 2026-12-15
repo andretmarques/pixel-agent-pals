@@ -532,41 +532,24 @@ def test_creator_sample(runtime):
 
 def test_creator_timer(runtime):
     account = runtime.Account("pals0123456789ab", 28765, Path("/home/pals0123456789ab"))
-    for status, timing, label in (
-        (124, "finished", "exited"), (124, "finished", "child"), (124, "finished", "live"),
-        (124, "finished", "unavailable"), (124, "pending", "unavailable"),
-        (124, "late", "unavailable"), (124, "start error", "unavailable"),
-        (123, "finished", "child"), (125, "pending", "unavailable"),
-        (0, "pending", "unavailable"), (0, "finished", "live"),
-        ("lookup", "finished", "live"), ("interrupt", "finished", "child"),
-        ("timeout", "finished", "exited"),
-    ):
+    for timing in ("pending", "late", "start error"):
         output, stderr = StringIO(), StringIO()
         sampling, release = threading.Event(), threading.Event()
         worker = None
 
         def sample():
-            if timing == "late":
-                sampling.set()
-                assert release.wait(5)
-                return "child"
-            return label
+            sampling.set()
+            assert release.wait(5)
+            return "child"
 
         def admin(*args, **options):
             nonlocal worker
             timer.return_value.start.assert_called_once_with()
-            callback = timer.call_args.args[1]
-            if timing == "finished":
-                callback()
             if timing == "late":
-                worker = threading.Thread(target=callback, daemon=True)
+                worker = threading.Thread(target=timer.call_args.args[1], daemon=True)
                 worker.start()
                 assert sampling.wait(5)
-            if status == "interrupt":
-                raise KeyboardInterrupt("private-interruption")
-            if status == "timeout":
-                raise subprocess.TimeoutExpired(args, 65, stderr=b"private-outer-timeout")
-            return subprocess.CompletedProcess(args, 0 if status == "lookup" else status,
+            return subprocess.CompletedProcess(args, 124,
                                                b"private-creator-stdout", b"private-creator-stderr")
 
         with patch.object(threading, "Timer") as timer, patch.object(runtime, "admin", side_effect=admin), \
@@ -580,15 +563,8 @@ def test_creator_timer(runtime):
                 patch.object(runtime, "retire") as retire, redirect_stdout(output), redirect_stderr(stderr):
             if timing == "start error":
                 timer.return_value.start.side_effect = RuntimeError("private-timer-start")
-            if status == "lookup":
-                lookup.side_effect = RuntimeError("private-lookup")
             try:
-                errors = {"lookup": RuntimeError, "interrupt": KeyboardInterrupt, "timeout": subprocess.TimeoutExpired}
-                if status == 0:
-                    runtime.exercise(account, b"", "claude")
-                else:
-                    fails(lambda: runtime.exercise(account, b"", "claude"),
-                          (errors.get(status, subprocess.CalledProcessError),))
+                fails(lambda: runtime.exercise(account, b"", "claude"), (subprocess.CalledProcessError,))
                 if worker is not None:
                     assert worker.is_alive()
             finally:
@@ -599,27 +575,15 @@ def test_creator_timer(runtime):
         assert timer.call_count == 1 and timer.call_args.args[0] == 45
         assert timer.return_value.daemon is True
         timer.return_value.cancel.assert_called_once_with()
-        assert snapshot.call_count == int(timing in ("late", "finished"))
+        assert snapshot.call_count == int(timing == "late")
         assert stderr.getvalue() == ""
-        if status == 124:
-            diagnostic.assert_called_once_with(account)
-            assert output.getvalue() == (f"creator sample {label}\ncreator diagnostic complete\n"
-                                         "fail creator-timeout\nfail provision\n")
-        else:
-            diagnostic.assert_not_called()
-        if status == 0:
-            manager.assert_called_once_with(account)
-            fixture.assert_called_once_with(account, b"", "claude")
-            retire.assert_called_once_with(account)
-            assert re.fullmatch(r"pass provision .*s\npass manager .*s\npass fixture .*s\npass retirement .*s\n",
-                                output.getvalue())
-        else:
-            manager.assert_not_called()
-            fixture.assert_not_called()
-            retire.assert_not_called()
-            if status != 124:
-                prefix = "fail creator-unconfirmed\n" if status in (125, "timeout") else ""
-                assert output.getvalue() == prefix + "fail provision\n"
+        diagnostic.assert_called_once_with(account)
+        assert output.getvalue() == ("creator sample unavailable\ncreator diagnostic complete\n"
+                                     "fail creator-timeout\nfail provision\n")
+        lookup.assert_not_called()
+        manager.assert_not_called()
+        fixture.assert_not_called()
+        retire.assert_not_called()
 
 
 def run(runtime):
@@ -674,35 +638,56 @@ def run(runtime):
                                       if value != expected[case]}
 
     account = Account("pals0123456789ab", 28765, Path("/home/pals0123456789ab"))
-    for status, label in ((123, ""), (125, ""), (124, "absent"), (124, "complete"),
-                          (124, "mismatch"), (124, "unavailable"), (0, ""), (None, "")):
+    live = b"10 1 S python3\n11 10 S sudo\n12 11 S timeout\n13 12 S useradd\n"
+    zombie = live.replace(b"S useradd", b"Z useradd") + b"90 1 S private-process\n"
+    child_row = b"  14   13 D synthetic-child\n"
+    malformed_child = b"14 13\rD synthetic-child\n"
+    malformed = zombie + b"private-malformed\n"
+    for status, rows, sample_label, diagnostic_label in (
+        (123, None, "", ""), (123, live + child_row, "", ""),
+        (125, None, "", ""),
+        (124, zombie, "exited", "absent"),
+        (124, zombie, "exited", "complete"),
+        (124, zombie, "exited", "mismatch"),
+        (124, malformed, "unavailable", "unavailable"),
+        (124, live + child_row, "child", "complete"),
+        (124, live, "live", "complete"),
+        (124, live + malformed_child, "unavailable", "complete"),
+        (0, None, "", ""), (0, live, "", ""),
+        ("lookup", live, "", ""), ("interrupt", live + child_row, "", ""),
+        (None, None, "", ""), (None, zombie, "", ""),
+    ):
         output, stderr = StringIO(), StringIO()
-        creator = subprocess.CompletedProcess((), status, b"creator stdout", b"creator stderr")
+        creator = subprocess.CompletedProcess((), 0 if status == "lookup" else status,
+                                              b"creator stdout", b"creator stderr")
         outer_timeout = subprocess.TimeoutExpired((), 65) if status is None else None
+        interruption = KeyboardInterrupt("private-interruption") if status == "interrupt" else None
+        lookup_failure = RuntimeError("private-lookup") if status == "lookup" else None
 
         def admin(*args, **options):
-            if status == 124 and timer.called:
+            timer.return_value.start.assert_called_once_with()
+            if rows is not None and timer.called:
                 timer.call_args.args[1]()
             if outer_timeout:
                 raise outer_timeout
+            if interruption:
+                raise interruption
             return creator
 
         def run_child(*args, **options):
             if args[0] == "/usr/bin/ps":
-                rows = b"10 1 S python3\n11 10 S sudo\n12 11 S timeout\n13 12 Z useradd\n90 1 S private-process\n"
-                if label == "unavailable":
-                    rows += b"private-malformed\n"
                 return subprocess.CompletedProcess(args, 0, rows, b"private-ps-stderr")
-            return subprocess.CompletedProcess(args, 0, (label + "\n").encode(), b"private-diagnostic-stderr")
+            return subprocess.CompletedProcess(args, 0, (diagnostic_label + "\n").encode(), b"private-diagnostic-stderr")
 
         with patch.object(threading, "Timer") as timer, patch.object(os, "getpid", return_value=10), \
                 patch(runtime.__name__ + ".admin", side_effect=admin) as sudo, \
                 patch(runtime.__name__ + ".records", return_value=(None, None)), \
                 patch(runtime.__name__ + ".present", return_value=False), \
                 patch(runtime.__name__ + ".manager_state", return_value=b"inactive\n"), \
-                patch(runtime.__name__ + ".lookup", return_value=account) as check_account, \
-                patch(runtime.__name__ + ".start_manager"), patch(runtime.__name__ + ".run_fixture"), \
+                patch(runtime.__name__ + ".lookup", return_value=account, side_effect=lookup_failure) as check_account, \
+                patch(runtime.__name__ + ".start_manager") as manager, patch(runtime.__name__ + ".run_fixture") as fixture, \
                 patch(runtime.__name__ + ".stop_manager") as stop, patch(runtime.__name__ + ".remove_account") as remove, \
+                patch.object(runtime, "retire", wraps=runtime.retire) as retire, \
                 patch(runtime.__name__ + ".run", side_effect=run_child) as child, \
                 redirect_stdout(output), redirect_stderr(stderr):
             try:
@@ -711,6 +696,8 @@ def run(runtime):
                 assert error.returncode == status
             except subprocess.TimeoutExpired as error:
                 assert error is outer_timeout
+            except (KeyboardInterrupt, RuntimeError) as error:
+                assert error is (interruption or lookup_failure)
             else:
                 assert status == 0, "creator failure did not propagate"
         assert sudo.call_args.args == (
@@ -718,22 +705,34 @@ def run(runtime):
             "--no-log-init", "--uid", "28765", "--home-dir", "/home/pals0123456789ab",
             "--create-home", "--gid", "users", "--password", "!", "--", "pals0123456789ab")
         assert sudo.call_args.kwargs == {"timeout": 65, "check": False}
+        assert timer.call_count == 1 and timer.call_args.args[0] == 45
+        assert timer.return_value.daemon is True
+        timer.return_value.cancel.assert_called_once_with()
         if status == 0:
+            manager.assert_called_once_with(account)
+            fixture.assert_called_once_with(account, b"", "claude")
+            retire.assert_called_once_with(account)
             stop.assert_called_once_with(account)
             remove.assert_called_once_with(account)
             assert check_account.call_args.kwargs == {"home_required": False}
             assert re.fullmatch(r"pass provision .*s\npass manager .*s\npass fixture .*s\npass retirement .*s\n",
                                 output.getvalue())
         else:
-            check_account.assert_not_called()
+            if status == "lookup":
+                check_account.assert_called_once_with(account)
+            else:
+                check_account.assert_not_called()
+            manager.assert_not_called()
+            fixture.assert_not_called()
+            retire.assert_not_called()
             stop.assert_not_called()
             remove.assert_not_called()
-            sample_label = "unavailable" if label == "unavailable" else "exited"
-            expected = {123: "", 124: f"creator sample {sample_label}\ncreator diagnostic {label}\nfail creator-timeout\n",
-                        125: "fail creator-unconfirmed\n", None: "fail creator-unconfirmed\n"}
+            expected = {123: "", 124: f"creator sample {sample_label}\ncreator diagnostic {diagnostic_label}\nfail creator-timeout\n",
+                        125: "fail creator-unconfirmed\n", None: "fail creator-unconfirmed\n",
+                        "lookup": "", "interrupt": ""}
             assert output.getvalue() == expected[status] + "fail provision\n", (status, output.getvalue())
         assert stderr.getvalue() == ""
-        assert child.call_count == 2 * (status == 124)
+        assert child.call_count == (rows is not None) + (status == 124)
     with patch(runtime.__name__ + ".run", return_value=subprocess.CompletedProcess((), 0, b"absent\n", b"")) as runner:
         assert creator_diagnostic(account) == "absent"
     assert runner.call_args.kwargs["timeout"] == 1
