@@ -802,16 +802,23 @@ def run(runtime):
     test_creator_diagnostic_label(runtime)
 
     account = Account("pals0123456789ab", 28765, Path("/home/pals0123456789ab"))
-    with patch.object(runtime, "records", return_value=(object(), object())), \
-            patch.object(runtime, "present", return_value=False), \
-            patch.object(runtime, "manager_state", return_value=b"inactive\n"), \
-            patch.object(runtime, "admin", side_effect=RuntimeError) as sudo, \
-            patch.object(runtime, "retire") as retire, \
-            patch.object(runtime, "lookup", return_value=account) as lookup, redirect_stdout(StringIO()):
-        fails(lambda: exercise(account, b"", "both"))
-    sudo.assert_not_called()
-    lookup.assert_not_called()
-    retire.assert_not_called()
+    collisions = (
+        ("name-only", (object(), None)),
+        ("UID-only", (None, object())),
+        ("double", (object(), object())),
+    )
+    for mode, (collision, records) in product(runtime.FIXTURE_SWITCHES, collisions):
+        unexpected_admin = AssertionError(f"{mode} {collision} collision reached admin")
+        with patch.object(runtime, "records", return_value=records), patch.object(threading, "Timer"), \
+                patch.object(runtime, "present", return_value=False), \
+                patch.object(runtime, "manager_state", return_value=b"inactive\n"), \
+                patch.object(runtime, "admin", side_effect=unexpected_admin) as sudo, \
+                patch.object(runtime, "retire") as retire, \
+                patch.object(runtime, "lookup", return_value=account) as lookup, redirect_stdout(StringIO()):
+            fails(lambda: exercise(account, b"", mode))
+        sudo.assert_not_called()
+        lookup.assert_not_called()
+        retire.assert_not_called()
     live = b"10 1 S python3\n11 10 S sudo\n12 11 S timeout\n13 12 S useradd\n"
     zombie = live.replace(b"S useradd", b"Z useradd") + b"90 1 S private-process\n"
     child_row = b"  14   13 D synthetic-child\n"
