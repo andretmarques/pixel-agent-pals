@@ -35,10 +35,15 @@ DRAWINGS = {
 def active_readme(readme):
     # shortcut: top-level fences and HTML comments, revisit if the checked sections use nested blocks.
     lines, fence, in_comment = [], "", False
+    in_block = False
     for line in readme.split("\n"):
         if fence:
             if re.fullmatch(rf" {{0,3}}{fence[0]}{{{len(fence)},}}[ \t]*", line):
                 fence = ""
+            lines.append("")
+            continue
+        if in_block or (not in_comment and re.match(r" {0,3}<!--", line)):
+            in_block = "-->" not in line
             lines.append("")
             continue
         if not in_comment and re.match(r" {4}| {0,3}\t", line):
@@ -85,7 +90,7 @@ def legend_rows(readme):
     rows = []
     for line in lines[2:]:
         row = cell_pair.fullmatch(line.rstrip())
-        if not row:
+        if not row or r"\|" in line:
             break
         rows.append(row.groups())
     return rows
@@ -145,11 +150,31 @@ def test_legend_does_not_count_hidden_or_mismatched_words():
     ):
         problem, = check_readme(edited)
         assert all(part in problem for part in ("README.md", "'ticket'", cue, meaning)), problem
+    escaped = check_readme(replace_text(legend, ticket, rf"|{cue} \| {meaning}|" + "\n"))
+    assert escaped, "escaped ticket separator accepted"
+    problem, = escaped
+    assert all(part in problem for part in ("README.md", "'ticket'", cue, meaning)), problem
     hidden_cue = replace_text(legend, clipboard, "| Note <!-- Coordinator clipboard --> | checking a thread |\n")
     problem = next(item for item in check_readme(hidden_cue) if "'clipboard'" in item)
     assert all(part in problem for part in ("coordinator clipboard", "checking a thread")), problem
     assert check_readme(fenced + commented + legend) == []
     assert check_readme(heading + "\n \t\n" + "".join("   " + line for line in table.splitlines(keepends=True))) == []
+
+    for prefix in ("<!-- note -->", "   <!-- note\n-->"):
+        for target, text, diagnostic in (
+            ("heading", heading, "missing the exact heading"),
+            ("header", header, "Restore its header and separator."),
+        ):
+            try:
+                check_readme(replace_text(legend, text, prefix + text))
+            except ValueError as error:
+                assert heading in str(error) and diagnostic in str(error), error
+            else:
+                raise AssertionError(f"comment closing line accepted as {target}: {prefix!r}")
+        assert check_readme(prefix + heading + "\n" + legend) == []
+
+    inline = replace_text(legend, ticket, f"|{cue}|<!-- note -->{meaning}|\n")
+    assert check_readme(inline) == []
 
     for indent in ("    ", "\t", " \t"):
         assert check_readme(indent + "<!--\n\n" + legend) == []
