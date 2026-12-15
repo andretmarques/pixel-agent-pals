@@ -79,7 +79,7 @@ Pals accepts `sh`, `bash`, `dash` and `zsh` with `-c` or `-lc` and one script ar
 
 *Sonnet is checking quantities on the twelve imported cards. Pip helped with the import.*
 
-![Astra’s panel shows the full recipe import title, the request to compare cup and gram conversions, 25% context, Open in Codex, pull request recipe-box #42, its Luna helper Pip, the importer’s reply and two recent steps.](docs/details.png)
+![Astra’s panel shows the full recipe import title, the request to compare cup and gram conversions, 25% context, Open in Codex, pull request recipe-box #42, its Luna helper Pip, the importer’s reply and the recent steps Running checks and Editing units.py.](docs/details.png)
 
 *Astra is comparing cup and gram conversions before publishing. Open in Codex returns to the thread, and recipe-box #42 opens the pull request.*
 
