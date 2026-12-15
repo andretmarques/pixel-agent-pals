@@ -37,6 +37,7 @@ jobs:
         include:
           - { name: linux-install, mode: codex }
           - { name: linux-install-claude, mode: claude }
+          - { name: linux-install-both, mode: both }
     runs-on: ubuntu-latest
     timeout-minutes: 10
     env:
