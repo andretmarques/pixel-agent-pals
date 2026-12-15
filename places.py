@@ -1,5 +1,6 @@
 """Which project a folder is, its room name kept across restarts, and which room an agent sits in."""
 import collections, os, re, threading, time
+from contextlib import contextmanager
 from contextvars import ContextVar
 from functools import wraps
 from pathlib import Path
@@ -21,10 +22,12 @@ class _Scope:
     def __init__(self, seconds):
         self.seconds, self.end = seconds, None
         self.facts, self.names, self.rooms = {}, None, {}
+        self.reads = _reads
 
 
 _scope = ContextVar("metadata_scope", default=None)
 _reads = Reads(3)
+_usage_reads = Reads(1)
 
 
 def bounded(seconds):
@@ -52,7 +55,7 @@ def observe(read, *args):
         try:
             if now >= scope.end:
                 raise Pending
-            scope.facts[key] = _reads.observe(key, lambda: read(*args), min(.4, scope.end - now))
+            scope.facts[key] = scope.reads.observe(key, lambda: read(*args), min(.4, scope.end - now))
         except Pending:
             scope.facts[key] = Pending
     value = scope.facts[key]
@@ -120,7 +123,7 @@ def _history_names(latest):
     return found
 
 
-def _load():
+def _load(*, local=False):
     # Disk reads run between lock holds. Cold callers may read twice so a slow load cannot hold up its peers.
     scope = _scope.get()
     latest = ()
@@ -138,19 +141,47 @@ def _load():
                 return scope.names
         found = observe(_history_names, latest)
     except Pending:
+        if local:
+            raise
         scope.names = ({name: None for _, name in latest}, {})
         return scope.names
     with _lock:
         if _loaded[0]:  # another lookup loaded first, and rooms may already be named from it
             return
+        labels, known = ({}, {}) if local else (_labels, _known)
         for where, name, key, remote in found:
             name = Registered(name)
-            _labels[name], _known[where] = where, name
+            labels[name], known[where] = where, name
             if key:
-                _known[key] = name
+                known[key] = name
             if remote:  # a clone looked up first after a restart still shares this room
-                _known.setdefault(("remote", remote), name)
+                known.setdefault(("remote", remote), name)
+        if local:
+            return labels, known
         _loaded[0] = True
+
+
+@contextmanager
+def usage_labels():
+    scope = _scope.get()
+    now = time.monotonic()
+    if scope.end is None:
+        scope.end = now + scope.seconds
+    names, reads, end = scope.names, scope.reads, scope.end
+    scope.reads, scope.end = _usage_reads, min(end, now + .1)
+    try:
+        if now >= scope.end or names is Pending:
+            raise Pending
+        with _lock:
+            load = names is None and not _loaded[0]
+        base = _load(local=True) if load else names
+        if base is Pending:
+            raise Pending
+        with _lock:
+            scope.names = tuple(collections.ChainMap({}, mapping) for mapping in (base or (_labels, _known)))
+        yield scope.end
+    finally:
+        scope.names, scope.reads, scope.end = names, reads, end
 
 
 def label(folder, remote=None):

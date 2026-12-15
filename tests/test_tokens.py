@@ -318,12 +318,13 @@ def test_codex_usage_advance():
 def _usage_poll(home, paths=(), *, snapshot_time=None):
     with mock.patch.object(codex, "_parts", wraps=codex._parts) as parts, \
             x.count_reads() as counts, mock.patch("builtins.open", wraps=open) as opened, \
-            mock.patch.object(Path, "glob", autospec=True, side_effect=Path.glob) as walk:
+            mock.patch.object(os, "scandir", wraps=os.scandir) as walk:
         rows = codex.read(studio=True, snapshot_time=snapshot_time)
     assert [call.args[0] for call in parts.call_args_list] == list(paths)
     assert [call.args[0] for call in opened.call_args_list] == list(paths)
     assert counts == {path: min(path.stat().st_size, agents.CAP) for path in paths}
-    walk.assert_called_once_with(home / "sessions", "*/*/*/rollout-*.jsonl")
+    day = home / "sessions/2026/12/13"
+    x.assert_scans(walk, day, *tuple(day.parents)[:3])
     return rows
 
 
@@ -569,22 +570,23 @@ def test_codex_usage_budget():
             outside = x.write_log(Path(tmp) / "outside", "outside", [head], now)
             (wide.parent / outside.name).symlink_to(outside)
             with x.count_reads() as cold, mock.patch("builtins.open", wraps=open) as opened, \
-                    mock.patch.object(Path, "glob", autospec=True, side_effect=Path.glob) as walk:
+                    mock.patch.object(os, "scandir", wraps=os.scandir) as walk:
                 rows = codex.read(now, studio=True)
                 assert set(rows) == {"wide"} and rows.limits is None, "Reports outside the scanned tail are absent"
             assert cold == {wide: cap}
             assert [call.args[0] for call in opened.call_args_list] == [wide]
-            walk.assert_called_once_with(home / "sessions", "*/*/*/rollout-*.jsonl")
+            x.assert_scans(walk, home / "sessions", *tuple(wide.parents)[:3])
 
             x.write_log(home, "wide", x.running(head, pad, tail), now)
             with x.count_reads() as changed:
                 assert codex.read(now, studio=True).limits == hours
             assert changed == {wide: cap}
-            with x.count_reads() as warm:
+            with x.count_reads() as warm, mock.patch.object(os, "scandir", wraps=os.scandir) as walk:
                 rows = codex.read(now, studio=True)
                 assert rows.limits == hours
                 assert codex.detail("wide", rows)["id"] == "wide"
             assert warm == {}
+            x.assert_scans(walk, home / "sessions", *tuple(wide.parents)[:3])
 
             x.write_log(home, "wide", x.running(tail), now)
             with mock.patch.object(codex, "open", side_effect=PermissionError("rollout unavailable"), create=True):

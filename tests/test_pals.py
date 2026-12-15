@@ -14,10 +14,10 @@ def test_plan_comes_from_the_status_line():
         try:
             assert agents.plan(100) is None
             stdin = mock.Mock(buffer=mock.Mock(read=lambda n: json.dumps({"rate_limits": {"five_hour": {"used_percentage": 23.5, "resets_at": 500},
-                                                                                         "seven_day": {"used_percentage": 140, "resets_at": 50}}}).encode()))
-            with mock.patch.object(sys, "stdin", stdin), mock.patch("builtins.print") as said:
+                                                                                         "seven_day": {"used_percentage": 63, "resets_at": 50}}}).encode()))
+            with mock.patch.object(sys, "stdin", stdin), mock.patch("builtins.print") as said, mock.patch.object(pals.time, "time", return_value=10):
                 pals.statusline([])
-            assert said.call_args[0][0] == "5-hour 24% · week 140%"
+            assert said.call_args[0][0] == "5-hour 24% · week 63%"
             assert agents.plan(100) == {"hours": {"used": 24, "resets": 500}}, "a limit that has reset is left out"
             agents.PLAN.write_text("broken")
             assert agents.plan(100) is None
@@ -33,8 +33,9 @@ def run_statusline(home, stdin, *args, snippet=None):
     return subprocess.run(cmd, input=stdin, capture_output=True, env=env, cwd=cwd, timeout=60)
 
 
-def limits(five, week=140):
-    return json.dumps({"rate_limits": {"five_hour": {"used_percentage": five, "resets_at": 500}, "seven_day": {"used_percentage": week, "resets_at": 50}}}).encode()
+def limits(five, week=63):
+    now = int(time.time())
+    return json.dumps({"rate_limits": {"five_hour": {"used_percentage": five, "resets_at": now + 600}, "seven_day": {"used_percentage": week, "resets_at": now + 3600}}}).encode()
 
 
 def test_statusline_loads_neither_the_server_nor_the_qr_code():
@@ -48,15 +49,13 @@ def test_statusline_skips_a_limit_that_is_not_a_number():
     with tempfile.TemporaryDirectory() as tmp:
         for bad in (float("nan"), float("inf"), "x"):
             r = run_statusline(tmp, limits(bad))
-            assert r.returncode == 0 and r.stdout == b"week 140%\n", (bad, r.returncode, r.stdout, r.stderr)
+            assert r.returncode == 0 and r.stdout == b"week 63%\n", (bad, r.returncode, r.stdout, r.stderr)
 
 
 def test_statusline_skips_a_number_too_large_for_a_float():
     with tempfile.TemporaryDirectory() as tmp:
-        huge = b"1" + b"0" * 400
-        body = b'{"rate_limits": {"five_hour": {"used_percentage": ' + huge + b', "resets_at": 500}, "seven_day": {"used_percentage": 140, "resets_at": 50}}}'
-        r = run_statusline(tmp, body)
-        assert r.returncode == 0 and r.stdout == b"week 140%\n", (r.returncode, r.stdout[:80], r.stderr[-300:])
+        r = run_statusline(tmp, limits(10**400))
+        assert r.returncode == 0 and r.stdout == b"week 63%\n", (r.returncode, r.stdout[:80], r.stderr[-300:])
 
 
 def test_a_reading_with_no_usable_limit_keeps_the_last_good_plan():
@@ -75,10 +74,10 @@ def test_a_reading_with_no_usable_reset_time_is_printed_and_keeps_the_last_good_
             r = run_statusline(tmp, json.dumps({"rate_limits": {"five_hour": {"used_percentage": 30, "resets_at": bad}}}).encode())
             assert r.returncode == 0 and r.stdout == b"5-hour 30%\n", (bad, r.returncode, r.stdout, r.stderr)
             assert (Path(tmp) / "plan.json").read_bytes() == good, bad
-        mixed = {"five_hour": {"used_percentage": 30, "resets_at": float("nan")}, "seven_day": {"used_percentage": 50, "resets_at": 900}}
+        mixed = {"five_hour": {"used_percentage": 30, "resets_at": float("nan")}, "seven_day": {"used_percentage": 50, "resets_at": int(time.time()) + 3600}}
         r = run_statusline(tmp, json.dumps({"rate_limits": mixed}).encode())
         saved = json.loads((Path(tmp) / "plan.json").read_text())
-        assert r.stdout == b"5-hour 30% \xc2\xb7 week 50%\n" and "five_hour" not in saved and saved["seven_day"] == mixed["seven_day"], (r.stdout, saved)
+        assert r.stdout == b"5-hour 30% \xc2\xb7 week 50%\n" and saved["five_hour"] == json.loads(good)["five_hour"] and saved["seven_day"] == mixed["seven_day"], (r.stdout, saved)
 
 
 def test_statusline_prints_the_limits_when_its_own_command_cannot_start():
@@ -87,12 +86,12 @@ def test_statusline_prints_the_limits_when_its_own_command_cannot_start():
         plain.write_text("#!/bin/sh\necho hi\n")  # not executable
         for command in ("missing-command-x", str(plain)):
             r = run_statusline(tmp, limits(23.5), command, "arg")
-            assert r.returncode == 0 and r.stdout == b"5-hour 24% \xc2\xb7 week 140%\n", (command, r.returncode, r.stdout, r.stderr)
+            assert r.returncode == 0 and r.stdout == b"5-hour 24% \xc2\xb7 week 63%\n", (command, r.returncode, r.stdout, r.stderr)
         for command in ("missing-command-x", str(plain)):  # one string: the shell reports it with exit 127 or 126
             r = run_statusline(tmp, limits(23.5), command)
-            assert r.returncode == 0 and r.stdout == b"5-hour 24% \xc2\xb7 week 140%\n", (command, r.returncode, r.stdout, r.stderr)
+            assert r.returncode == 0 and r.stdout == b"5-hour 24% \xc2\xb7 week 63%\n", (command, r.returncode, r.stdout, r.stderr)
         r = run_statusline(tmp, limits(23.5), "bash", str(Path(tmp) / "missing.sh"))  # separate words: bash starts, and reports its script with exit 127
-        assert r.returncode == 0 and r.stdout == b"5-hour 24% \xc2\xb7 week 140%\n", (r.returncode, r.stdout, r.stderr)
+        assert r.returncode == 0 and r.stdout == b"5-hour 24% \xc2\xb7 week 63%\n", (r.returncode, r.stdout, r.stderr)
 
 
 def test_statusline_keeps_the_output_of_a_script_that_ends_with_127():
@@ -106,7 +105,7 @@ def test_statusline_keeps_the_output_of_a_script_that_ends_with_127():
         quiet.write_text("#!/bin/sh\nexit 127\n")
         quiet.chmod(0o755)
         r = run_statusline(tmp, limits(23.5), str(quiet))
-        assert r.returncode == 0 and r.stdout == b"5-hour 24% \xc2\xb7 week 140%\n", (r.returncode, r.stdout, r.stderr)
+        assert r.returncode == 0 and r.stdout == b"5-hour 24% \xc2\xb7 week 63%\n", (r.returncode, r.stdout, r.stderr)
 
 
 def test_statusline_runs_its_own_command_with_the_same_input():
@@ -123,7 +122,7 @@ def test_statusline_leaves_no_temporary_file_behind():
         assert run_statusline(tmp, limits(23.5)).returncode == 0
         assert sorted(p.name for p in home.iterdir()) == ["plan.json"]
         (home / "plan.json").unlink()
-        (home / "plan.json" / "kept").mkdir(parents=True)  # the replace fails: plan.json is a folder
+        (home / "plan.json" / "kept").mkdir(parents=True)  # the regular-file read rejects this directory
         r = run_statusline(tmp, limits(23.5))
         assert r.returncode == 0 and sorted(p.name for p in home.iterdir()) == ["plan.json"], (r.stderr, sorted(p.name for p in home.iterdir()))
 

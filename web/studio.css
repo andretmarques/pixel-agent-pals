@@ -82,6 +82,8 @@ canvas { display: block; image-rendering: pixelated; }
 .corner { display: flex; justify-content: flex-end; align-items: stretch; gap: var(--s3); }
 .board { flex: 1; min-width: 0; min-height: var(--tap); display: flex; flex-direction: column; gap: 2px; padding: var(--s2) var(--s3); background: var(--board); color: var(--board-ink); box-shadow: 0 0 0 4px var(--wood-light), 0 4px 0 4px var(--shade); overflow: hidden; }
 .board .row { display: flex; justify-content: space-between; gap: var(--s2); flex: none; min-width: 0; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.board.with-counts { padding: var(--s1); }
+.board .count { font-size: var(--text-tight); }
 .board .head { font-size: var(--text-name); line-height: 1.2; }
 .board .bar { padding: 0 var(--s1); background: linear-gradient(to right, var(--bar) var(--fill), transparent 0); }
 .board .to { overflow: hidden; text-overflow: ellipsis; }
@@ -110,6 +112,8 @@ canvas { display: block; image-rendering: pixelated; }
 .panel .note { color: var(--ink-soft); }
 .total { font-size: var(--text-title); line-height: 1.15; font-weight: 700; }
 .panel .line { justify-content: space-between; gap: var(--s4); white-space: normal; }
+.panel .today-project { flex-wrap: wrap; row-gap: 0; }
+.panel .today-project .time { white-space: normal; overflow-wrap: anywhere; }
 .panel .line .to { min-width: 0; overflow-wrap: anywhere; }
 .panel li { padding: 6px 0; border-top: 1px solid var(--paper-edge); overflow-wrap: anywhere; }
 .said { max-width: 65ch; white-space: pre-wrap; overflow-wrap: anywhere; }

@@ -9,8 +9,10 @@ from collections import namedtuple
 from contextlib import suppress
 from datetime import datetime
 from decimal import Decimal
+from fnmatch import fnmatchcase
 from itertools import chain, islice
 from pathlib import Path
+from time import monotonic
 
 import agents  # looked up at call time: agents.py will import this module
 import helpers
@@ -20,12 +22,15 @@ from common import codex_folder, parse
 from turns import describe_tool
 
 HEAD = 1_000_000  # bytes read from a log's start, as agents.first_request reads
+OBSERVATIONS, CACHE_OBSERVATIONS = 2048, 16384
+RETRY, OVERFLOW = -1, -2
 REPORT_LIMIT = 8  # A cutoff before the oldest retained report can omit this rollout.
 TIERS = re.compile(r"(?<![a-z])(astra|sol|terra|luna)(?![a-z])")
 BLANK_FENCE = re.compile(r"^[ \t]*((`|~)\2{2,})[^`\n]*\n[ \t\n]*\1\2*[ \t]*$", re.M)
 PANEL_MARKS = re.compile(r"\*\*|`|^#+(?: |$)", re.M)
 WANT = re.compile(rb'"(?:task_started|task_complete|turn_aborted|turn_context|item_completed|token_count|custom_tool_call|output_text)')
 CONTEXT_RECORD = re.compile(rb'"turn_context"')
+DAILY_RECORD = re.compile(rb'"(?:token_usage_record|turn_context|task_started|task_complete|turn_aborted)"')
 INDEX_NAME = re.compile(rb'"thread_name"')
 REPORT_TIME = re.compile(
     r"([0-9]{4}-[0-9]{2}-[0-9]{2}[T ][0-9]{2}:[0-9]{2}:[0-9]{2})(?:\.([0-9]+))?"
@@ -49,14 +54,15 @@ JS_VALUE = re.compile(rf"{JS_GAP}:({JS_GAP}(?:\({JS_GAP})*)({JS_STRINGS})({JS_GA
 JS_REGEX = re.compile(r"/(?![/*])(?:[^/\\[\r\n\u2028\u2029]|\\[^\r\n\u2028\u2029]|\[(?:[^\]\\\r\n\u2028\u2029]|\\[^\r\n\u2028\u2029])*\])*/\w*")
 JS_CLOSE = {"(": ")", "[": "]", "{": "}"}
 WAITING = "Waiting for your answer"
-RootFacts = namedtuple("RootFacts", "sid ctx cwd asked life doing ask steps message context pulls calls reports trouble")
-HelperFacts = namedtuple("HelperFacts", "sid ctx parent nickname")
+RootFacts = namedtuple("RootFacts", "sid ctx cwd asked life doing ask steps message context pulls calls reports trouble measurements")
+HelperFacts = namedtuple("HelperFacts", "sid ctx parent nickname measurements")
 
 
 class _StudioRows(dict):
     def __init__(self, rows=(), *, limits):
         super().__init__(rows)
         self.limits = limits
+        self.tokens = None
 
 
 def family(model):
@@ -75,26 +81,34 @@ def _parts(path, size, head_limit):
     with open(path, "rb", buffering=0) as f:
         if size <= cap:
             tail = f.read(size)
-            head = tail[:head_limit]
+            head, complete = tail[:head_limit], len(tail) == size
         else:
-            head = f.read(min(head_limit, cap // 2))
+            wanted = min(head_limit, cap // 2)
+            head = f.read(wanted)
             allowance = cap - len(head)
             f.seek(size - allowance)
-            tail = f.read(allowance).partition(b"\n")[2]  # the first byte is lookbehind
+            raw = f.read(allowance)
+            complete = len(head) == wanted and len(raw) == allowance
+            tail = raw.partition(b"\n")[2]  # the first byte is lookbehind
     if len(head) < size:
         head = head.rpartition(b"\n")[0]
-    return head, tail
+    return head, tail, complete
 
 
-def _scan(tail, want):
+def _scan(tail, ordinary, daily=None):
+    """Yield each decoded row with its eligibility flags. None marks a finished reader."""
     for line in reversed(tail.split(b"\n")):
-        if want.search(line):
+        wanted = ordinary(line) if ordinary is not None else None
+        admitted = daily.admit_line(line, wanted is not None) if daily is not None else None
+        if wanted is None and admitted is None:
+            break
+        if wanted or admitted:
             try:
                 rec = parse(line)
             except ValueError:
                 continue
             if isinstance(rec, dict):
-                yield rec
+                yield rec, bool(wanted), bool(admitted)
 
 
 def _names(home):
@@ -104,11 +118,11 @@ def _names(home):
         st = index.lstat()
         if not stat.S_ISREG(st.st_mode):
             return names
-        _, tail = _parts(index, st.st_size, 0)
+        _, tail, _ = _parts(index, st.st_size, 0)
     except OSError:
         return names
     # shortcut: only the last agents.CAP bytes of the index are read, so a name written before them is not found; upgrade if an index grows that big
-    for rec in _scan(tail, INDEX_NAME):
+    for rec, _, _ in _scan(tail, lambda line: bool(INDEX_NAME.search(line))):
         if isinstance(rec.get("id"), str) and isinstance(rec.get("thread_name"), str):
             names.setdefault(rec["id"], rec["thread_name"])
     return names
@@ -150,6 +164,19 @@ def _head(head):
             said = "\n".join(c["text"] for c in p["item"]["content"] if isinstance(c, dict) and isinstance(c.get("text"), str))
             asked = _condense(_headline(_asked(said))) or None
     return meta, asked, first
+
+
+def _metadata_id(head):
+    """Read only the first session metadata row when rechecking a cached version."""
+    line = head.split(b"\n", 1)[0]
+    try:
+        rec = parse(line)
+    except ValueError:
+        return None
+    if not isinstance(rec, dict) or rec.get("type") != "session_meta":
+        return None
+    sid = _payload(rec).get("id")
+    return sid if isinstance(sid, str) else None
 
 
 def _decode(raw):
@@ -320,6 +347,187 @@ def _record_time(rec):
     return None
 
 
+def _usage_id(value):
+    return value if isinstance(value, str) and len(value) <= 256 and value.strip() else None
+
+
+def _usage_time(rec):
+    raw = rec.get("timestamp")
+    return _record_time(rec) if isinstance(raw, str) and len(raw) <= 64 else None
+
+
+def _measurement(rec):
+    p = _payload(rec)
+    thread, response = (_usage_id(p.get(key)) for key in ("thread_id", "response_id"))
+    stamp = _usage_time(rec)
+    usage = _dict(p.get("usage"))
+    counts = tuple(usage.get(key) for key in ("input_tokens", "cached_input_tokens", "output_tokens"))
+    if (rec.get("type") == "token_usage_record" and thread and response and stamp is not None
+            and all(type(n) is int and 0 <= n < 2**63 for n in counts) and counts[1] <= counts[0]):
+        return stamp, thread, response, counts, None
+
+
+class _Measurements:
+    def __init__(self, daily, sid):
+        self.daily, self.sid = daily, sid
+        self.rows = []
+        # Each context closes the rows after it in the reverse scan. Boundaries flush the segment.
+        self.start = self.pending = self.lines = self.bytes = self.walked = 0
+        self.contexts, self.boundary, self.ambiguous = {}, None, False
+        self.status = RETRY if sid in daily.seen else None
+        if self.status is None and not daily.on_time():
+            self.status = RETRY
+
+    def stop(self, status):
+        self.status = status
+        self.rows.clear()
+        self.contexts.clear()
+
+    def admit_line(self, line, ordinary_pending):
+        if self.status is not None:
+            return None
+        self.walked += 1
+        if not ordinary_pending and self.walked % 64 == 0 and not self.daily.on_time():
+            self.stop(RETRY)
+        elif DAILY_RECORD.search(line):
+            size = len(line)
+            if self.lines == 8192 or self.bytes + size > agents.CAP:
+                self.stop(OVERFLOW)
+            elif not self.daily.admit(size):
+                self.stop(RETRY)
+            else:
+                self.lines += 1
+                self.bytes += size
+                return True
+        return None if self.status is not None else False
+
+    def add(self, rec, top, p):
+        try:
+            self.event(rec, top, p)
+        except (OSError, ValueError, OverflowError):
+            self.stop(RETRY)
+
+    def event(self, rec, top, p):
+        if top == "token_usage_record":
+            if (row := _measurement(rec)) is not None:
+                if len(self.rows) == OBSERVATIONS:
+                    self.stop(OVERFLOW)
+                    return
+                turn = _usage_id(p.get("turn_id")) if row[1] == self.sid else None
+                self.rows.append((*row, turn))
+        elif top == "turn_context":
+            turn = _usage_id(p.get("turn_id"))
+            cwd = p.get("cwd")
+            cwd = cwd if (isinstance(cwd, str) and len(cwd) < agents.LONGEST
+                          and os.path.isabs(cwd) and "\0" not in cwd) else None
+            if turn and not self.ambiguous:
+                if turn not in self.contexts and len(self.contexts) == OBSERVATIONS:
+                    self.ambiguous = True
+                    self.contexts.clear()
+                else:
+                    if p.get("thread_id", self.sid) != self.sid:
+                        cwd = None
+                    if self.contexts.setdefault(turn, cwd) != cwd:
+                        self.contexts[turn] = None
+                    stamp = _usage_time(rec) if cwd is not None else None
+                    if stamp is not None:
+                        for i in range(self.pending, len(self.rows)):
+                            seen, thread, response, counts, _, wanted = self.rows[i]
+                            if wanted == turn and stamp <= seen:
+                                self.rows[i] = seen, thread, response, counts, cwd, wanted
+            self.pending = len(self.rows)
+        elif top == "event_msg" and p.get("type") in ("task_started", "task_complete", "turn_aborted"):
+            boundary = _usage_id(p.get("turn_id")) if p.get("thread_id", self.sid) == self.sid else False
+            self.flush(boundary)
+            self.boundary = boundary
+
+    def flush(self, boundary=None):
+        for i in range(self.start, len(self.rows)):
+            stamp, thread, response, counts, cwd, turn = self.rows[i]
+            if (self.ambiguous or self.contexts.get(turn) != cwd
+                    or boundary not in (None, turn) or self.boundary not in (None, turn)):
+                cwd = None
+            self.rows[i] = stamp, thread, response, counts, cwd
+        self.start = self.pending = len(self.rows)
+        self.contexts.clear()
+        self.ambiguous = False
+
+    def finish(self):
+        if self.status is not None:
+            return self.status
+        self.flush()
+        return tuple(self.rows)
+
+
+class _Daily:
+    def __init__(self, studio):
+        self.studio = studio
+        self.seen, self.groups = set(), []
+        self.available = True
+        self.end = None
+        self.stopped = self.recovered = False
+        self.free = CACHE_OBSERVATIONS - sum(_stored(f) for _, f in _cache.values())
+        self.lines = self.bytes = 0
+
+    def on_time(self):
+        if self.stopped:
+            return False
+        now = monotonic()
+        if self.end is None:
+            self.end = now + .25
+        self.stopped = now >= self.end
+        return not self.stopped
+
+    def admit(self, size):
+        if self.lines == 32768 or self.bytes + size > 16 * 1024**2:
+            self.stopped = True
+        if not self.on_time():
+            return False
+        self.lines += 1
+        self.bytes += size
+        return True
+
+    def reported(self, seated_at):
+        if not self.available or not self.groups or not self.on_time():
+            return None
+        responses, totals = {}, {}
+        try:
+            cutoff = divmod(seated_at, 1)
+            day = time.localtime(cutoff[0])[:3]
+            for sid, rows in self.groups:
+                if not self.on_time():
+                    return None
+                for i, (stamp, thread, response, counts, cwd) in enumerate(rows):
+                    if i % 64 == 0 and not self.on_time():
+                        return None
+                    if stamp > cutoff:
+                        continue
+                    key = thread, response
+                    prior, native, folder = responses.get(key, (counts, None, None))
+                    if prior != counts:
+                        responses[key] = None, None, None
+                    elif sid == thread and (native is None or stamp < native):
+                        responses[key] = counts, stamp, cwd
+                    elif sid == thread and stamp == native and folder != cwd:
+                        responses[key] = counts, stamp, None
+                    else:
+                        responses[key] = prior, native, folder
+            aggregate = 0
+            for i, (counts, stamp, cwd) in enumerate(responses.values()):
+                if i % 64 == 0 and not self.on_time():
+                    return None
+                if stamp is not None and time.localtime(stamp[0])[:3] == day:
+                    inp, cached, out = counts
+                    amount = inp - cached + out
+                    aggregate += amount
+                    if aggregate > 2**53 - 1:
+                        return None
+                    totals[cwd] = totals.get(cwd, 0) + amount
+        except (OSError, ValueError, OverflowError):
+            return None
+        return (totals or None) if self.on_time() else None
+
+
 def _windows(reading):
     windows = {}
     for slot in ("primary", "secondary"):
@@ -442,28 +650,44 @@ def _visible_message(top, payload):
     return said if PANEL_MARKS.sub("", BLANK_FENCE.sub("", visible)).strip() else None
 
 
-def _parse(path, size, now):
+def _parse(path, size, now, daily):
     """Facts from this version of the log, with future limit reports ignored at read time."""
-    head, tail = _parts(path, size, HEAD)
+    head, tail, complete = _parts(path, size, HEAD)
     observed = divmod(time.time() if now is None else now, 1)
     meta, asked, first = _head(head)
     sid, source = meta.get("id"), meta.get("source")
     if not isinstance(sid, str):
-        return None
+        return None, complete
     if isinstance(source, dict) and "subagent" in source:
         spawn = _dict(_dict(source["subagent"]).get("thread_spawn"))
         parent, name = spawn.get("parent_thread_id"), spawn.get("agent_nickname")
         if not isinstance(parent, str) or not parent:
-            return None
-        ctx = next((_payload(r) for r in _scan(tail, CONTEXT_RECORD) if r.get("type") == "turn_context"), {})
-        return HelperFacts(sid, _slim(ctx) or _slim(first), parent, _title(_text(name)))
+            return None, complete
+        batch = _Measurements(daily, sid)
+        ctx = None
+
+        def needs_context(line):
+            return bool(CONTEXT_RECORD.search(line)) if ctx is None else None
+
+        for rec, ordinary, admitted in _scan(tail, needs_context, batch):
+            top, p = rec.get("type"), _payload(rec)
+            if admitted:
+                batch.add(rec, top, p)
+            if ordinary and top == "turn_context":
+                ctx = p
+        return HelperFacts(sid, _slim(ctx or {}) or _slim(first), parent, _title(_text(name)), batch.finish()), complete
     life = ctx = doing = ask = None
     outputs, looked, current = set(), False, True
     steps, pulls, calls, reports = [], [], [], []
     context = message = trouble = None
     remaining = agents.LOOK_BACK
-    for rec in _scan(tail, WANT):
+    batch = _Measurements(daily, sid)
+    for rec, ordinary, admitted in _scan(tail, lambda line: bool(WANT.search(line)), batch):
         top, p = rec.get("type"), _payload(rec)
+        if admitted:
+            batch.add(rec, top, p)
+        if not ordinary or top == "token_usage_record":
+            continue
         kind = p.get("type") if top in ("event_msg", "response_item") else top
         item = _dict(p.get("item")) if top == "event_msg" and kind == "item_completed" else {}
         what = item.get("type")
@@ -524,24 +748,67 @@ def _parse(path, size, now):
                 if why:
                     ask = (agents._when(rec), why)
     return RootFacts(sid, _slim(ctx or first), meta.get("cwd"), asked, life, doing, ask, steps, message,
-                     context, pulls, calls, tuple(reports), bool(trouble))
+                     context, pulls, calls, tuple(reports), bool(trouble), batch.finish()), complete
 
 
 # One snapshot thread caches facts or None by path and version. I/O failures are retried.
 _cache = {}
 
 
-def _read(path, st, now):
+def _stored(facts):
+    return len(facts.measurements) if facts and isinstance(facts.measurements, tuple) else 0
+
+
+def _version(st, now):
     # Fixed and live reads can admit different reports from the same file version.
-    key = (st.st_size, st.st_mtime_ns, agents.CAP, now is None)
+    return st.st_size, st.st_mtime_ns, agents.CAP, now is None
+
+
+def _recover(path, size, facts, daily):
+    daily.recovered = True
+    try:
+        head, tail, complete = _parts(path, size, HEAD)
+        batch = _Measurements(daily, facts.sid)
+        if complete and batch.status is None and _metadata_id(head) == facts.sid:
+            for rec, _, _ in _scan(tail, None, batch):
+                batch.add(rec, rec.get("type"), _payload(rec))
+            return facts._replace(measurements=batch.finish())
+    except (OSError, ValueError, OverflowError):
+        pass
+    return facts
+
+
+def _read(path, st, now, daily):
+    key = _version(st, now)
     hit = _cache.get(path)
-    if hit is None or hit[0] != key:
+    if hit is None:
         try:
-            facts = _parse(path, st.st_size, now)
+            facts, complete = _parse(path, st.st_size, now, daily)
         except (ValueError, TypeError, AttributeError, KeyError):
-            facts = None
-        hit = _cache[path] = key, facts
-    return hit[1]
+            facts, complete = None, True
+        if not complete:
+            daily.available = False
+            return facts
+    else:
+        facts = hit[1]
+        if not facts:
+            return facts
+        measurements = facts.measurements
+        if (daily.studio and facts.sid not in daily.seen and not daily.recovered
+                and type(measurements) is int and measurements != OVERFLOW
+                and 0 < daily.free and measurements <= daily.free and daily.on_time()):
+            facts = _recover(path, st.st_size, facts, daily)
+        elif not (_stored(facts) and facts.sid in daily.seen):
+            return facts
+        daily.free += _stored(hit[1])
+    stored = _stored(facts)
+    if stored:
+        if stored > daily.free or facts.sid in daily.seen:
+            facts = facts._replace(measurements=stored)
+        else:
+            daily.free -= stored
+    _cache[path] = key, facts
+    return facts
 
 
 def _root_agent(facts, size, mtime, now, names):
@@ -560,6 +827,48 @@ def _root_agent(facts, size, mtime, now, names):
              "progress": None, "since": float(next(s for s in stamps if s is not None)), "link": None, "action": "codex", "subagents": [], "lead": None, "team": None}
 
 
+def _rollouts(folder, inside) -> tuple[list[Path], bool]:
+    try:
+        mode = folder.lstat().st_mode
+    except (FileNotFoundError, NotADirectoryError):
+        return [], True
+    except OSError:
+        return [], False
+    if not stat.S_ISDIR(mode):
+        return [], True
+
+    paths, complete = [], True
+
+    def visit(directory, depth):
+        nonlocal complete
+        try:
+            with os.scandir(directory) as scan:
+                entries = list(scan)
+        except OSError:
+            complete = False
+            return
+        for entry in entries:
+            path = directory / entry.name
+            if depth == 3:
+                if fnmatchcase(entry.name, "rollout-*.jsonl"):
+                    paths.append(path)
+                continue
+            try:
+                mode = entry.stat(follow_symlinks=False).st_mode
+                if stat.S_ISLNK(mode):
+                    if not (os.path.realpath(path) + os.sep).startswith(inside):
+                        continue
+                    mode = entry.stat().st_mode
+            except OSError:
+                complete = False
+                continue
+            if stat.S_ISDIR(mode):
+                visit(path, depth + 1)
+
+    visit(folder, 0)
+    return paths, complete
+
+
 def _collect(now, mode, snapshot_time=None):
     clock = time.time if now is None else lambda: now
     seated_at = clock() if snapshot_time is None else snapshot_time
@@ -569,27 +878,34 @@ def _collect(now, mode, snapshot_time=None):
         _cache.clear()
         return roots
     folder = home / "sessions"
-    try:
-        paths = [] if folder.is_symlink() else list(folder.glob("*/*/*/rollout-*.jsonl"))
-    except OSError:
-        paths = []
     inside = os.path.realpath(folder) + os.sep
+    paths, intake = _rollouts(folder, inside)
     logs = []
     for p in paths:
+        if not os.path.realpath(p).startswith(inside):
+            continue
         try:
             st = p.stat()
         except OSError:
+            intake = False
             continue  # removed after the listing
-        if stat.S_ISREG(st.st_mode) and seated_at - st.st_mtime <= agents.KEEP_SECONDS and os.path.realpath(p).startswith(inside):  # a link out of sessions/ is not followed
+        if stat.S_ISREG(st.st_mode) and seated_at - st.st_mtime <= agents.KEEP_SECONDS:
             logs.append((p, st))
-    for gone in set(_cache) - {p for p, _ in logs}:
-        _cache.pop(gone, None)
+    # Free stale batches before any new version competes with the warm cache.
+    versions = {p: _version(st, now) for p, st in logs}
+    for path in list(_cache):
+        if versions.get(path) != _cache[path][0]:
+            del _cache[path]
     names = _names(home) if logs else {}
-    children, seen, report_groups = {}, set(), []
+    children, report_groups = {}, []
+    daily = _Daily(mode == "studio")
+    daily.available = intake
+    seen = daily.seen
     for p, st in sorted(logs, key=lambda x: (-x[1].st_mtime_ns, str(x[0]))):
         try:
-            facts = _read(p, st, now)
+            facts = _read(p, st, now, daily)
         except OSError:
+            daily.available = False
             continue  # one unreadable log never empties the list
         if facts is None:
             continue
@@ -597,6 +913,11 @@ def _collect(now, mode, snapshot_time=None):
         if sid in seen:
             continue
         seen.add(sid)
+        if daily.studio and daily.available:
+            if type(facts.measurements) is int:
+                daily.available = False
+            elif facts.measurements:
+                daily.groups.append((sid, facts.measurements))
         if isinstance(facts, RootFacts):
             agent = _root_agent(facts, st.st_size, st.st_mtime, seated_at, names)
             cwd = facts.ctx.get("cwd", facts.cwd)
@@ -626,6 +947,8 @@ def _collect(now, mode, snapshot_time=None):
         if report is not None:
             roots.limits = {name: {"used": used, "resets": resets} for name, used, resets in report[1]
                             if resets > usage_now} or None
+    if mode == "studio":
+        roots.tokens = daily.reported(seated_at)
     return roots
 
 

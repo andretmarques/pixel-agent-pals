@@ -8,7 +8,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT), str(ROOT / "_tools")]
 import demo, pals, stamp
 from test_refresh_availability import partial_state
-from agents import HOME_SECONDS, READ, WAIT_SECONDS
+from agents import HOME_SECONDS, PIECE, READ, WAIT_SECONDS
 from server import POLL_SECONDS
 
 COMMANDS_ONLY_FOR_THE_LOGIN_SERVICE = {"serve"}
@@ -22,10 +22,10 @@ COVERED = {
     "name": ("shows the agent's name", "name you gave"), "family": ("the hat tells you the model",), "model": ("name, model, effort, status",),
     "effort": ("name, model, effort, status",), "state": ("name, model, effort, status",), "activity": ("speech bubble",), "progress": ("task list",),
     "action": ("open in codex",),
-    "since": ("time on the task",), "link": ("open in claude",), "subagents": ("helpers",), "steps": ("recent steps",), "message": ("last message",),
+    "since": ("time on the task gives way before the step count",), "link": ("open in claude",), "subagents": ("helpers",), "steps": ("recent steps",), "message": ("last message",),
     "lead": ("coordinator",), "team": ("its threads",),
     "done": ("finished its turn",), "context": ("context window",), "trouble": ("test or build",), "pulls": ("pull request",),
-    "spans": ("timeline",), "tokens": ("tokens",), "total": ("token counts",), "plan": ("your claude plan",), "hours": ("5-hour",),
+    "spans": ("timeline",), "tokens": ("reported codex tokens",), "total": ("token counts",), "plan": ("your claude plan",), "hours": ("5-hour",),
     "usage": ("recent rate-limit reports", "recent local logs"), "provider": ("each provider",), "limits": ("five-hour and weekly percentages", "plan limits"),
     "week": ("weekly",), "used": ("how much of your claude plan",), "resets": ("when each limit resets",),
     "home": ("gone home", "went home"), "today": ("worked today",), "seconds": ("how long your agents worked",), "projects": ("on which projects",),
@@ -162,6 +162,17 @@ def check_numbers(readme, want):
     return problems
 
 
+def check_refresh_reads(readme):
+    text = readme.lower()
+    required = {
+        "refresh checkpoint": r"claude code.{0,40}each transcript.{0,40}follow\(\).{0,60}target.{0,40}checked after each complete piece",
+        "usual piece overshoot": r"usual piece.{0,100}(?:overshoot|pass).{0,60}target",
+        "oversized line exception": r"oversized line.{0,100}(?:chunks|pieces).{0,80}\d+ mib.{0,80}(?:cross|past|beyond)",
+        "cold panel cache miss": r"cold panel cache miss.{0,100}separate read.{0,100}digest\(\).{0,60}follow\(\)",
+    }
+    return [f"README.md doesn't explain the {name}." for name, pattern in required.items() if not re.search(pattern, text, re.S)]
+
+
 def crowd_size():
     """Rooms and agents on one screen in crowd.png: the demo plus the extra agents of _tools/pictures.py, at second 25."""
     crowd = next(ast.literal_eval(n.value) for n in ast.parse((ROOT / "_tools/pictures.py").read_text()).body if isinstance(n, ast.Assign) and getattr(n.targets[0], "id", "") == "CROWD")
@@ -185,7 +196,8 @@ def code_numbers():
             "oldest Python": (r"Python (\d+\.\d+) or newer", f"{python[1]}.{python[2]}" if python else "?"),
             "port": (r"port instead of (\d+)", port),
             "hours a background command counts": (r"stops counting after (\d+) hours", WAIT_SECONDS // 3600),
-            "megabytes of a log read per refresh": (r"reads (\d+) MB of a log per refresh", READ >> 20),
+            "mebibytes of a log refresh checkpoint": (r"(\d+) MiB target, checked after each complete piece", READ >> 20),
+            "mebibytes of a usual read piece": (r"usual piece is (\d+) MiB", PIECE >> 20),
             "seconds between refreshes": (r"refreshes every (\d+) seconds", POLL_SECONDS)}
 
 
@@ -222,7 +234,7 @@ README = (ROOT / "README.md").read_text()
 
 def check_everything():
     return [*check_sources(ROOT), *check_pictures(README, ROOT), *check_sections(README), *check_commands(README, (ROOT / "pals.py").read_text()),
-            *check_numbers(README, code_numbers()), *check_keys(README, state_keys(), COVERED)]
+            *check_numbers(README, code_numbers()), *check_refresh_reads(README), *check_keys(README, state_keys(), COVERED)]
 
 
 # ---------- tests of the checks ----------
@@ -372,11 +384,39 @@ def test_the_command_table_and_pals_py_match_both_ways():
 
 
 def test_numbers_in_the_readme_are_the_codes():
-    want = {"minutes": (r"idle for (\d+) minutes", 30), "rooms": (r"(\w+) projects", 6)}
-    assert check_numbers("idle for 30 minutes. Six projects.", want) == []
-    fails(check_numbers("idle for 20 minutes. Six projects.", want), "minutes is 20", "30")
+    want = {"minutes": (r"idle for (\d+) minutes", 30), "rooms": (r"(\w+) projects", 6),
+            "checkpoint": (r"(\d+) MiB target, checked after each complete piece", READ >> 20),
+            "piece": (r"usual piece is (\d+) MiB", PIECE >> 20)}
+    read_values = f"{READ >> 20} MiB target, checked after each complete piece. The usual piece is {PIECE >> 20} MiB."
+    assert check_numbers(f"idle for 30 minutes. Six projects. {read_values}", want) == []
+    fails(check_numbers(f"idle for 20 minutes. Six projects. {read_values}", want), "minutes is 20", "30")
     fails(check_numbers("idle for 30 minutes. Seven projects.", want), "rooms is Seven")
-    fails(check_numbers("Nothing about it.", want), "doesn't state the minutes", "doesn't state the rooms")
+    fails(check_numbers("idle for 30 minutes. Six projects. 999 MiB target, checked after each complete piece. The usual piece is 999 MiB.", want), "checkpoint is 999", "piece is 999")
+    fails(check_numbers("Nothing about it.", want), "doesn't state the minutes", "doesn't state the rooms", "doesn't state the checkpoint", "doesn't state the piece")
+
+
+def test_readme_read_limits_follow_changed_constants_in_isolation():
+    with mock.patch.multiple(sys.modules[__name__], READ=80 << 20, PIECE=8 << 20):
+        numbers = code_numbers()
+        want = {name: numbers[name] for name in ("mebibytes of a log refresh checkpoint", "mebibytes of a usual read piece")}
+        fixture = "For Claude Code, each transcript's follow() pass uses an 80 MiB target, checked after each complete piece. The usual piece is 8 MiB and can overshoot the target, so a read can reach about 88 MiB. An oversized line may continue in chunks up to 32 MiB and cross the checkpoint. A cold panel cache miss makes a separate read through digest() and follow()."
+        assert check_numbers(fixture, want) == []
+        assert check_refresh_reads(fixture) == []
+        fails(check_numbers(fixture.replace("80 MiB", "81 MiB", 1), want), "checkpoint is 81")
+        fails(check_numbers(fixture.replace("8 MiB", "9 MiB", 1), want), "piece is 9")
+        for phrase, missing in (("An oversized line may continue in chunks up to 32 MiB and cross the checkpoint. ", "oversized line exception"),
+                                ("A cold panel cache miss makes a separate read through digest() and follow().", "cold panel cache miss")):
+            fails(check_refresh_reads(fixture.replace(phrase, "")), missing)
+
+
+def test_refresh_read_exceptions_are_documented_separately():
+    text = f"For Claude Code, each transcript's follow() pass uses a {READ >> 20} MiB target, checked after each complete piece. The usual piece can overshoot that target. An oversized line may continue in chunks up to 32 MiB and cross the checkpoint. A cold panel cache miss makes a separate read through digest() and follow()."
+    assert check_refresh_reads(text) == []
+    for phrase, missing in ((f"For Claude Code, each transcript's follow() pass uses a {READ >> 20} MiB target, checked after each complete piece. ", "refresh checkpoint"),
+                            ("The usual piece can overshoot that target. ", "usual piece overshoot"),
+                            ("An oversized line may continue in chunks up to 32 MiB and cross the checkpoint. ", "oversized line exception"),
+                            ("A cold panel cache miss makes a separate read through digest() and follow().", "cold panel cache miss")):
+        fails(check_refresh_reads(text.replace(phrase, "")), missing)
 
 
 def test_a_new_key_of_the_page_fails_until_it_is_listed():
@@ -386,9 +426,14 @@ def test_a_new_key_of_the_page_fails_until_it_is_listed():
     fails(check_keys(README, keys, {**COVERED, "an old key": "gone"}), "no longer receives")
     fails(check_keys(README, keys, {**COVERED, "message": ("an unwritten phrase",)}), "says anything about 'message'")
     fails(check_keys(README.replace("last message", "last note"), keys, COVERED), "'message'")
-    for phrase, key in (("open in codex", "action"), ("open in claude", "link")):
+    for phrase, key in (("open in codex", "action"), ("open in claude", "link"), ("reported codex tokens", "tokens")):
         fails(check_keys(README.lower().replace(phrase, ""), keys, COVERED), f"'{key}'")
     fails(check_keys(README, {"now"}, {"now": "x", "id": "y"}), "lists 'id'")
+
+
+def test_narrow_desk_fit_order_is_required():
+    phrase = "time on the task gives way before the step count"
+    fails(check_keys(README.replace(phrase, ""), state_keys(), COVERED), "'since'")
 
 
 def test_codex_cast():

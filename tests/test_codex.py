@@ -759,6 +759,25 @@ def count_reads():
         yield counts
 
 
+@contextlib.contextmanager
+def partial_scandir(scan, path, events):
+    try:
+        with scan(path) as entries:
+            def listing():
+                yield next(entries)
+                events.append("EIO")
+                raise OSError(5, "fixture")
+
+            yield listing()
+    finally:
+        events.append("closed")
+
+
+def assert_scans(walk, *directories):
+    visited = [Path(call.args[0]) for call in walk.call_args_list]
+    assert sorted(visited) == sorted(directories), visited
+
+
 def test_codex_read_budget():
     now = time.time()
     with tempfile.TemporaryDirectory() as tmp, codex_home(tmp) as home, mock.patch.object(agents, "CAP", 2048):
@@ -987,8 +1006,9 @@ def test_codex_equal_mtime():
         assert z.stat().st_mtime == a.stat().st_mtime
         titles = []
         for order in ((z, a), (a, z)):
-            with mock.patch.object(Path, "glob", return_value=iter(order)):
+            with mock.patch.object(codex, "_rollouts", return_value=(list(order), True)) as walk:
                 (winner, _), = codex.sessions(now)
+                walk.assert_called_once()
                 titles.append(winner["name"])
         assert titles == ["North desk.", "North desk."], titles
 
@@ -1023,13 +1043,17 @@ def test_codex_failed_listing():
         path = write_log(home, "cached", running(), mtime)
         assert codex.sessions(now) and path in codex._cache
 
-        def listing():
-            yield path
-            raise PermissionError("invented directory iteration failure")
+        scan, events = os.scandir, []
 
-        with mock.patch.object(Path, "glob", return_value=listing()) as glob:
+        def listing(directory):
+            if directory == path.parent:
+                return partial_scandir(scan, directory, events)
+            return scan(directory)
+
+        with mock.patch.object(os, "scandir", side_effect=listing) as walk:
             assert codex.sessions(now) == []
-            glob.assert_called_once()
+        assert_scans(walk, home / "sessions", *tuple(path.parents)[:3])
+        assert events == ["EIO", "closed"], events
         assert path not in codex._cache
 
 

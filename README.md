@@ -45,7 +45,7 @@ Both tools show desks, a Today timeline, the last message and helpers when their
 | Sessions | `claude agents --json` and local transcripts | Recent session logs and the local session index |
 | Front desk | Questions and permission prompts reported as waiting | Supported command approval requests |
 | Panel details | Recent steps, context usage and pull request links when available | Latest usable assistant update or completed reply, plus context usage when reported |
-| Work and plan usage | Work timeline, Claude tokens and optional plan limits | Work timeline and recent rate-limit reports |
+| Work and plan usage | Work timeline, Claude tokens and optional plan limits | Work timeline, reported Codex tokens and recent rate-limit reports |
 | Project coordinator and links | Local project threads. **Open in Claude** when Remote Control supplies a link | **Open in Codex** for eligible local threads |
 
 Codex’s question form stays in the Codex session. See [optional setup](#optional-setup) for custom folders, Claude Code plan figures and Remote Control links.
@@ -111,9 +111,11 @@ A Claude project coordinator stands in the room with the most of its threads on 
 
 ### Review the day and find an idle agent
 
-Tap **Today** to see how long your agents worked today and on which projects. On larger screens, when calls crowd the front desk, look for the small **Today** button above sound. The panel labels each provider and keeps one timeline for both. Claude Code shows its token counts and gets its plan limits from the optional [status line](#claude-code-plan-figures). Codex can show five-hour and weekly percentages from recent local logs without extra setup. Today shows when each limit resets and clears the reading at that time. A fork can copy an older reading, so check Codex for your current limits.
+Tap **Today** to see how long your agents worked today and on which projects. On larger screens, when calls crowd the front desk, look for the small **Today** button above sound. The Today button’s screen reader summary includes the available token totals, even when the button is compact. The panel labels each provider and keeps one timeline for both. Claude Code shows its token counts and gets its plan limits from the optional [status line](#claude-code-plan-figures). Codex can show five-hour and weekly percentages from recent local logs without extra setup. Today shows when each limit resets and clears the reading at that time. A fork can copy an older reading, so check Codex for your current limits.
 
-![The Today panel shows Claude Code token and plan figures and reported Codex limits above a shared project timeline](docs/today.png)
+Reported Codex tokens cover responses recorded for the studio host’s local day. Pals adds input and output tokens and subtracts the cached input recorded for each response. A report can record zero cached input, and some replies have no report. Pals skips copied or conflicting records when it can identify them. Counts can fall as logs leave the read window or disappear if reads hit a limit. The token total and rate-limit readings are available independently.
+
+![The Today panel shows Claude Code token and plan figures, reported Codex tokens and limits, and one shared project timeline](docs/today.png)
 
 *Use the timeline to see where time went earlier in the day.*
 
@@ -147,7 +149,7 @@ On a spare screen, the lamps come on at 19:00 and the rooms dim further at 21:00
 | Wall color, posters, curtains and shelf | A room's look comes from the project name. |
 | Clock and window | The clock uses the time on your viewing screen. The window follows its day and evening light. |
 | Lamps and string lights | The room lights change with the time of day. |
-| Desk nameplate | The session name, model, effort, status and time on the task. Time and the effort word can disappear on narrow desks, and large text can hide the step count. Tap to see the full details. |
+| Desk nameplate | The session name, model, effort, status and time on the task. On narrow desks, status stays visible while time on the task gives way before the step count, and either can disappear when the text does not fit. Tap to see the full details. |
 | Numbered squares | Progress through the session's task list when reported by Claude Code. |
 | Hat or robot topper | The model family. See [the cast](#whos-who). |
 | Bars beside the model | Effort for this agent or helper, when recorded. |
@@ -221,7 +223,7 @@ If another app takes the port while the demo starts, rerun the same command with
 
 ### Claude Code plan figures
 
-Add the Pals status line to `~/.claude/settings.json` to see how much of your Claude plan's 5-hour and weekly limits you have used. Codex limit reports come from recent local logs and need no status-line setup.
+Add the Pals status line to `~/.claude/settings.json` to see how much of your Claude plan's 5-hour and weekly limits you have used. Codex limit reports come from recent local logs and need no status-line setup. Today keeps the last valid reading for each Claude Code limit until that limit resets.
 
 ```json
 "statusLine": { "type": "command", "command": "pixel-agent-pals statusline" }
@@ -246,13 +248,13 @@ Export the same `PIXEL_AGENT_PALS_HOME` in every fresh shell that reopens, updat
 
 ## Privacy
 
-Pals reads the tools' files on your computer and serves a local read-only page. Use Claude Code or Codex to reply to questions, approve commands or change files. Today can show Claude Code token totals and plan figures, and the limit percentages and reset times reported by Codex logs. Pals uses Codex logs updated in the last 24 hours.
+Pals reads the tools' files on your computer and serves a local read-only page. Use Claude Code or Codex to reply to questions, approve commands or change files. Today can show Claude Code token totals and plan figures, and the limit percentages and reset times reported by Codex logs. Pals uses Codex logs updated in the last 24 hours. For reported Codex tokens, the keyed page receives only aggregate counts and safe project labels. Raw response counts and response IDs stay on your computer.
 
 The link contains a random key. Anyone who can reach your studio and has the link can see project names, agent activity and the last message shown in a panel. The studio rejects requests with the wrong key. It uses plain HTTP, so someone on an untrusted network could read the traffic and the key. Use `pixel-agent-pals start --local` on those networks. Each running studio can still accept its old key. To reset the key, first press Ctrl+C in every terminal running `pixel-agent-pals serve`. Run `pixel-agent-pals uninstall`. If `app.new` remains in the data folder, inspect it and move anything you need out of it. The installer deletes `app.new` and everything inside it. Move any reported directory that uses a filename Pals needs, such as `key` or `settings.json`, out of the data folder. Then install again to get a new key. [Exactly what the studio reads and shares](SECURITY.md)
 
 ## Troubleshooting
 
-- **An empty studio.** On the computer running Pals, start a Claude Code agent or a Codex session and send it a task. Check the install output to see what the CLI found. Pals refreshes every 10 seconds. While catching up with long Claude Code transcripts, it reads 64 MB of a log per refresh at most. A desk may look idle during that pass.
+- **An empty studio.** On the computer running Pals, start a Claude Code agent or a Codex session and send it a task. Check the install output to see what the CLI found. Pals refreshes every 10 seconds. For Claude Code, each transcript's `follow()` pass uses a 64 MiB target, checked after each complete piece. The usual piece is 4 MiB and can overshoot the target, so a read can reach about 68 MiB before the next check. An oversized line can continue in chunks up to 32 MiB and cross the checkpoint. A cold panel cache miss makes a separate read through `digest()` and `follow()`.
 - **Claude Code is missing.** If the studio says it cannot find Claude Code, check that `claude` is available on the computer running Pals, then run `pixel-agent-pals start`. If Codex is available, the studio can show those sessions on their own.
 - **A busy port at login.** The studio waits for you to start it again. Run `pixel-agent-pals start` to find an available port. Use the new link it prints if the port changes.
 - **A phone cannot reach the studio.** Check that both devices are on the same network and that it allows devices to talk to each other. On a Mac, try the numbered link if the `.local` name fails. The installer or reopen command prints both when the network address is available. A Wi-Fi link looks like `http://my-mac.local:7257/example-key/`. The Mac firewall may need to allow Python to accept incoming connections.

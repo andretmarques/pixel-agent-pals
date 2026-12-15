@@ -484,7 +484,7 @@ console.log('ok');
     with tempfile.TemporaryDirectory() as directory:
         root = Path(directory)
         (root / "package.json").write_text('{"type":"module"}', encoding="utf-8")
-        for name in ("art.js", "bubbles.js", "panel-action.js"):
+        for name in ("art.js", "bubbles.js", "panel-action.js", "today.js"):
             shutil.copyfile(web / name, root / name)
         source = (web / "studio.js").read_text(encoding="utf-8")
         (root / "check.mjs").write_text("\n".join((browser, source, assertions)), encoding="utf-8")

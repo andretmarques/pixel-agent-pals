@@ -48,3 +48,20 @@ jobs:
           ref: ${{ env.EXPECTED_SHA }}
           persist-credentials: false
       - run: /usr/bin/python3 -IB _tools/check_linux_install.py
+  macos-install-claude:
+    runs-on: macos-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          fetch-depth: ${{ github.event_name == 'pull_request' && '0' || '2' }}
+      - env:
+          EXPECTED_SHA: ${{ github.sha }}
+          EXPECTED_HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+          HOST_ENVIRONMENT: ${{ runner.environment }}
+        run: |
+          /usr/bin/xcode-select -p
+          /usr/bin/python3 -IB _tools/check_macos_install.py --self-test
+          /usr/bin/python3 -IB _tools/check_macos_install.py
