@@ -164,13 +164,15 @@ class _Followed:
         self.reset()
 
     def reset(self):
+        self.whole = False
         self.offset = self.calls = 0  # bytes read, and calls of a check
         self.launched, self.finished = {}, set()  # task id -> launch time, and task ids
         self.waiting, self.newest = {}, (0, False)  # check id -> number of its call, and (number, failed) of the newest check that has a result
         self.titles = {}  # kind of title record -> its newest readable title
 
 
-_followed = {}  # log -> _Followed
+_followed = collections.OrderedDict()  # log -> _Followed, oldest listed first
+FOLLOWED_LIMIT = 128
 TITLES = {"custom-title": "customTitle", "ai-title": "aiTitle"}  # kind of record -> its key; the custom title is shown first
 FOLLOW = re.compile(b"|".join(re.escape(n) for n in (b"backgroundTaskId", b"<task-id>", b'"Bash"', *(f'"{n}"'.encode() for n in (*TITLES.values(), *STOPS)))))
 RESULT_ID = re.compile(rb'"tool_use_id"\s*:\s*"([^"\\]*)"')
@@ -221,7 +223,7 @@ def follow(path):
     last byte), return (None, False, title). A complete log with no running commands returns [] for commands.
     A missing log returns ([], False, None). Resume at the saved offset unless the log was rewritten shorter.
     A refresh forgets deleted logs and checkpoints below READ after KEEP_SECONDS without a change, keeping positive
-    checkpoints for listed logs whose current read is incomplete."""
+    checkpoints for listed logs whose current read is incomplete. It caps completed large checkpoints by listing recency."""
     try:
         path.stat()  # a log that is gone gets no state
         state = _followed.setdefault(path, _Followed())
@@ -254,6 +256,7 @@ def follow(path):
                     whole = False
                     break
             title = next((state.titles[k] for k in TITLES if k in state.titles), None)
+            state.whole = whole
             if not whole:
                 return None, False, title  # None: the log was not read to its end, so nothing is known about its commands
             return sorted(t for k, t in state.launched.items() if k not in state.finished and t), state.newest[1], title
@@ -307,6 +310,22 @@ def pull_requests(path):
 
 
 _digests, KEPT = {}, 64  # path -> (mtime, digest): only the newest version of a file, since each can hold megabytes
+
+
+def _cap_followed(completed):
+    excess = len(completed) - FOLLOWED_LIMIT
+    for log, state in completed:
+        if excess <= 0:
+            break
+        if not state.lock.acquire(blocking=False):
+            continue
+        try:
+            if _followed.get(log) is state and state.whole and state.offset >= READ:
+                _followed.pop(log)
+                _digests.pop(log, None)
+                excess -= 1
+        finally:
+            state.lock.release()
 
 
 def _cached(path, helper=False, *, panel=False):
@@ -892,11 +911,21 @@ def build_snapshot():
     for sid in [k for k, v in _rooms.items() if v[1] < now - KEEP_SECONDS]:  # not on one missed listing: the agent may be back
         del _rooms[sid]
     if here:
-        # Keep long checkpoints and short ones that this refresh can resume. Forget deleted logs immediately.
-        for log, f in list(_followed.items()):
+        for _, log in listed:
+            with suppress(KeyError):
+                _followed.move_to_end(log)
+        # Forget deleted logs immediately and keep short ones that this refresh can resume.
+        completed = []
+        for log in list(_followed):
+            f = _followed.get(log)
+            if f is None:
+                continue
             changed = modified(log)
             if now - changed > KEEP_SECONDS and (not changed or (f.offset < READ and (not f.offset or log not in retry))):
                 _followed.pop(log, None)
+            elif f.whole and f.offset >= READ:
+                completed.append((log, f))
+        _cap_followed(completed)
     with_leads(rooms, accepted.leads)
     state = {"now": now, "today": None, "tokens": None if here else tokens(now, here=False), "plan": plan(now) if here else None,
              "home": sorted(home, key=lambda a: a["name"].lower()),
