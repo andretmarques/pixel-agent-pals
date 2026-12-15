@@ -69,13 +69,13 @@ Keep the studio on a second screen while you work. When a call appears, tap it t
 
 ### Read the latest reply and see who helped
 
-Tap a desk to read its last message when one is available. Look under **Helpers** in the same panel to see who worked with it. Codex panels can also show up to eight recent command and file actions. Commands use fixed labels; file actions show one cleaned file name, or a generic label when the path is unsafe or missing. Pals also cleans and shows up to 600 characters of the latest usable assistant update or completed reply.
+Tap a desk to read its last message when one is available. Look under **Helpers** in the same panel to see who worked with it. Codex panels can also show up to eight recent command and file actions. Commands use fixed labels. File actions show one cleaned file name and use a generic label if the path is unsafe or missing. Pals also cleans and shows up to 600 characters of the latest usable assistant update or completed reply.
 
 ![The Review recipe import panel shows Sonnet, its Haiku helper Pip and the reply The importer read all 12 recipe cards.](docs/claude-details.png)
 
 *Claude Code shows Sonnet’s reply and its Haiku helper, Pip.*
 
-![The Review recipe import panel shows Astra at 25% context, Running checks, Editing routes.py, Open in Codex, its Luna helper Pip and the reply The importer read all 12 recipe cards.](docs/details.png)
+![The Review recipe import panel shows Astra at 25% context, Running checks, Editing units.py, Open in Codex, its Luna helper Pip and the reply The importer read all 12 recipe cards.](docs/details.png)
 
 *Use Open in Codex to continue the recipe import thread. Astra has used 25% of its context window, and Pip helped with the task.*
 
@@ -248,7 +248,7 @@ Export the same `PIXEL_AGENT_PALS_HOME` in every fresh shell that reopens, updat
 
 ## Privacy
 
-Pals reads the tools' files on your computer and serves a local read-only page. Use Claude Code or Codex to reply to questions, approve commands or change files. Today can show Claude Code token totals and plan figures, and the limit percentages and reset times reported by Codex logs. Pals uses Codex logs updated in the last 24 hours. For reported Codex tokens, the keyed page receives only aggregate counts and safe project labels. Codex details can show up to eight recent actions: commands use fixed labels, while a file action can reveal its cleaned file name. The list appears only in the matching keyed detail. Raw response counts and response IDs stay on your computer.
+Pals reads the tools' files on your computer and serves a local read-only page. Use Claude Code or Codex to reply to questions, approve commands or change files. Today can show Claude Code token totals and plan figures, and the limit percentages and reset times reported by Codex logs. Pals uses Codex logs updated in the last 24 hours. For reported Codex tokens, the keyed page receives only aggregate counts and safe project labels. Codex details can show up to eight recent actions. Commands use fixed labels. A file action can reveal its cleaned file name. The list appears only in the matching keyed detail. Raw response counts and response IDs stay on your computer.
 
 The link contains a random key. Anyone who can reach your studio and has the link can see project names, agent activity and the last message shown in a panel. The studio rejects requests with the wrong key. It uses plain HTTP, so someone on an untrusted network could read the traffic and the key. Use `pixel-agent-pals start --local` on those networks. Each running studio can still accept its old key. To reset the key, first press Ctrl+C in every terminal running `pixel-agent-pals serve`. Run `pixel-agent-pals uninstall`. If `app.new` remains in the data folder, inspect it and move anything you need out of it. The installer deletes `app.new` and everything inside it. Move any reported directory that uses a filename Pals needs, such as `key` or `settings.json`, out of the data folder. Then install again to get a new key. [Exactly what the studio reads and shares](SECURITY.md)
 
