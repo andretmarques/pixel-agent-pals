@@ -12,6 +12,13 @@ from test_names import derived_names
 from test_readme import keys_of
 from test_refresh_availability import claude_log, keyed, studio
 
+GREETING_WORK = (
+    ("Hi there. Hello there! Can you fix the login?", "Fix the login"),
+    ("Hi there. Can you? Fix login", "Fix login"),
+    ("Hi there.\n........ Fix login\nReset tests", "Reset tests"),
+    ("Hi there.\n........ Fix login", "Hi there."),
+)
+
 
 def test_greeting_sources():
     greeting = "Hi there."
@@ -34,6 +41,14 @@ def test_greeting_sources():
         (greeting + "\nPlease\nFix login", "Fix login"),
         ("> **Hi there.**\n\n[Image #1]\n> fix login. Then rest.", "Fix login."),
         ("Hi there.\nSee https://user:FAKE@host.example/hidden?token=FAKE now", "See host.example now"),
+        *GREETING_WORK,
+        ("Hi there. Hello there! Fix login", "Fix login"),
+        ("Hi there. ........ Fix login\nReset the build", "Reset the build"),
+        ("Hi there.\nPlease\n........ Fix login\nFix search", "Fix search"),
+        ("Hi there. Please! Can you? Kindly! Fix login", "Fix login"),
+        ("Hi there. Please! Can you? Go. Then reset the build.", "Go. Then reset…"),
+        ("Hi there. Please! [hello!!!](https://host.example/hidden) Fix login", "hello!!!"),
+        ("Hi there.\n" + "=" * 60 + " Fix login\nReset tests", "Reset tests"),
     )
     for i, (raw, want) in enumerate(cases):
         got = derived_names(raw, f"source{i}")[::2]
@@ -45,6 +60,7 @@ def test_greeting_bounds():
     work = "Fix login"
     at_limit = greeting.ljust(clean.PREFIX - len(work), "\n") + work
     past_limit = greeting.ljust(clean.PREFIX + 1, "\n") + work
+    lead = "Hi there. " + "Please! Can you? " * 8 + "\n........ Fix login\n"
     cases = (
         ("Hi there.", "Hi there."),
         ("Hello there!", "Hello there!"),
@@ -58,6 +74,9 @@ def test_greeting_bounds():
         ("Hi there.\nPlease", "Hi there."),
         ("Hi there.\nHello there", "Hi there."),
         ("Hi there. ........ Fix login", "Hi there."),
+        ("Hi there. Please! Can you? Kindly!", "Hi there."),
+        (lead.ljust(clean.PREFIX - 5, "\n") + "Reset", "Reset"),
+        (lead.ljust(clean.PREFIX - 4, "\n") + "Reset", "Hi there."),
     )
     for i, (raw, want) in enumerate(cases):
         got = derived_names(raw, f"bound{i}")[::2]
@@ -79,6 +98,7 @@ def test_desk_sentence_panels():
         ([honorifics, honorifics], "Ask Mr. Smith/Dr. Jones…", honorifics, None),
         (["Hi there. ........ Fix login", "Later"], "Hi there.", "Hi there.", "Later"),
     )
+    cases += tuple(([raw, "Later"], desk, "Hi there.", "Later") for raw, desk in GREETING_WORK)
     with studio() as (root, home, run, get):
         for i, (requests, _, _, _) in enumerate(cases):
             sid = f"claude-{i}"
@@ -93,6 +113,7 @@ def test_desk_sentence_panels():
         for i, (_, name, title, request) in enumerate(cases):
             for sid in (f"claude-{i}", f"codex-{i}"):
                 detail = keyed(get, f"agent/{sid}.json", deadline)
+                assert detail["id"] == sid, detail["id"]
                 assert detail["title"] == title, (sid, detail["title"])
                 assert ("request" in detail) == (request is not None), (sid, detail.get("request"))
                 assert detail.get("request") == request, (sid, detail.get("request"))

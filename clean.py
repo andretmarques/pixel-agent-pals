@@ -1,5 +1,6 @@
 """The one cleaning step for log text that reaches the page."""
 import html, re, unicodedata
+from itertools import chain
 
 
 NAME = 60  # longest made-up name
@@ -249,7 +250,7 @@ def _work_after_greeting(said, first, lines):
     index, line = first
     opening = GREETING_SENTENCE.match(line)
     if not opening:
-        return ""
+        return
     masked = None
     if LINKS.search(said):
         # Keep projected line numbers while hiding words that came from link labels.
@@ -257,20 +258,23 @@ def _work_after_greeting(said, first, lines):
         comparison = masked.get(index, "")
         literal = GREETING_SENTENCE.match(comparison)
         if not literal or literal[0] != opening[0]:
-            return ""
+            return
         masked[index] = comparison[literal.end():].lstrip()
 
     rest = line[opening.end():].lstrip()
-    remaining = [(index, rest)] if any(c.isalnum() for c in rest) else []
-    remaining.extend(lines)
-    for index, line in remaining:
-        # Let the filler matcher recognize a final unpunctuated greeting.
-        probe = line.rstrip("?？") + "."
-        filler = FILLER.match(probe)
-        if (not filler or filler.end() != len(probe)
-                or (masked is not None and masked.get(index) != line)):
-            return line
-    return ""
+    for index, line in chain(((index, rest),), lines):
+        comparison = line if masked is None else masked.get(index, "")
+        start = 0
+        for end in chain((stop.end() for stop in SENTENCE.finditer(line)), (len(line),)):
+            if start == end:
+                break
+            segment = line[start:end]
+            # Let the filler matcher recognize a final unpunctuated greeting.
+            probe = segment.lstrip().rstrip("?？") + "."
+            if segment != comparison[start:end] or not FILLER.fullmatch(probe):
+                yield line[start:].lstrip()
+                break
+            start = end
 
 
 def _headline(said, *, panel=False):
@@ -280,10 +284,8 @@ def _headline(said, *, panel=False):
     first = next(lines, None)
     if first is None:
         return ""
-    work = "" if panel else _work_after_greeting(said, first, lines)
-    for candidate, after_greeting in ((work, True), (first[1], False)):
-        if not candidate:
-            continue
+    work = () if panel else _work_after_greeting(said, first, lines)
+    for candidate, after_greeting in chain(((line, True) for line in work), ((first[1], False),)):
         line = _shorten(candidate)
         for stop in SENTENCE.finditer(line):
             if stop.end() >= SENTENCE_MIN and not _honorific_period(line, stop):
