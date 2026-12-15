@@ -11,8 +11,10 @@ INSTALLS, BUILDERS = {"install", "i", "add", "remove", "uninstall", "pip"}, {"ma
 BEFORE = re.compile(r"\w+=.*|-.*|\d[\d.]*[smhd]?|[!{]|if|then|else|elif|while|until|do|time|env|sudo|nice|nohup|exec|timeout|caffeinate|xargs|rtk")  # words that may stand before the program
 SHELL = re.compile(r"(?:^|[\s;&|(/])(?:ba|da|z)?sh(?!\S)[^;&|\n]*$")
 SHELL_C = re.compile(r"\b(?:ba|da|z)?sh(?:\s+[\w+-]+)*\s+-\w*c\s*$")
-QUOTES = re.compile(r"""'[^']*'|"[^"\\]*(?:\\.[^"\\]*)*"|\\.|\$\(\([^()]*\)\)|(?<!\S)#[^\n]*""", re.S)
-WRITTEN = re.compile(r'"[^"<$]*\$\([^"<)]*(?=<<)|' + QUOTES.pattern + r"|(?<!<)<<(?!<)-?\s*(['\"]?)([A-Za-z_]\w*)\1")  # <<EOF outside quotes or in "$(: the lines up to EOF are text, unless a shell reads them
+ORDINARY = re.compile(r"""'[^']*'|"[^"\\]*(?:\\.[^"\\]*)*"|\\.|\$\(\([^()]*\)\)|(?<!\S)#[^\n]*""", re.S)
+QUOTES = re.compile(r"""(?<![^ \t\n;&|])\$'(?:[^'\\]|\\.)*'|""" + ORDINARY.pattern, re.S)
+WRITTEN = re.compile(r'"[^"<$]*\$\([^"<)]*(?=<<)|(?<![^ \t\n;&|])\(\((?:[\w \t=+*<-]|\([\w \t=+*<-]*\))*\)\)|'
+                     + QUOTES.pattern + r"|(?<!<)<<(?!<)-?\s*(['\"]?)([A-Za-z_]\w*)\1")  # <<EOF outside quotes or in "$(: the lines up to EOF are text, unless a shell reads them
 SHELLS = {"sh", "bash", "dash", "zsh"}
 OPAQUE_WORD = re.compile(r'''[\s;&|()<>`'"\\]''')
 CREATION_TOKEN = re.compile(r"""([A-Za-z0-9_./:+-]+|'[A-Za-z0-9_./:+ -]+'|"[A-Za-z0-9_./:+ -]+")(?:[ \t]+|\Z)""")
@@ -21,18 +23,50 @@ COMMAND = 200_000  # characters of a command looked at
 
 def _runs_check(command):
     """Whether a shell command runs a test, build or linter, and doesn't only mention one."""
+    cut = len(command) > COMMAND
     command = command[:COMMAND]
     if not CHECKS.search(command):
         return False
+    simple = not cut and not any(marker in command for marker in ("$(", "`", "#", "\\\n"))
+
+    def reads(at):
+        start = max(0, at - 100)
+        if not SHELL.search(command, start, at):
+            return False
+        if not simple:
+            return True
+        head = command[start:at]
+        separator = max(map(head.rfind, "\n;&|"))
+        # A clipped window needs a newline after a plain prefix from the start of the command.
+        if start and not ("\n" in head and row <= plain_prefix_rows):
+            return True
+        if separator >= 0:
+            unquoted = QUOTES.sub(lambda token: " " * len(token[0]), head)
+            if unquoted[separator] != head[separator] or "${" in unquoted[:separator]:
+                return True
+        words = head[separator + 1:].split()
+        if words[:2] == ["sudo", "-u"] and len(words) >= 3 and re.fullmatch(r"[\w.-]+", words[2]):
+            words = words[3:]
+        owner = next(itertools.dropwhile(BEFORE.fullmatch, words), "")
+        if owner[:1] in ("'", '"') and owner.endswith(owner[0]):
+            owner = owner[1:-1]
+        else:
+            owner = owner.removeprefix("\\")
+        return not re.fullmatch(r"(?:[\w./-]*/)?(?:cat|echo)", owner)
+
     lines = command.split("\n")
-    last = {line.strip(): i for i, line in enumerate(lines)}  # where each line is seen last: a text needs its closing line
+    last, plain_prefix_rows = {}, 0
+    for i, line in enumerate(lines):
+        last[line.strip()] = i  # a text needs a closing line after its opener
+        if simple and i == plain_prefix_rows and re.fullmatch(r"[\w./+ \t-]*", line):
+            plain_prefix_rows += 1
     starts = list(itertools.accumulate((len(line) + 1 for line in lines), initial=0))
     dropped, row, at, m, inside = set(), 0, 0, WRITTEN.search(command), False
     while m:  # over the whole command at once: a quote may span lines
         row, at = row + command.count("\n", at, m.start()), m.start()
         if inside and m[0][0] == '"':  # the " that ends a "$( with a text in it
             inside, m = False, WRITTEN.search(command, at + 1)
-        elif m[2] and last.get(m[2], -1) > row and not SHELL.search(command, max(0, at - 100), at):
+        elif m[2] and last.get(m[2], -1) > row and not reads(at):
             end = next(j for j in range(row + 1, len(lines)) if lines[j].strip() == m[2])
             dropped.update(range(row + 1, end + 1))
             row, at = end + 1, starts[end + 1]
@@ -41,13 +75,28 @@ def _runs_check(command):
             inside, m = inside or (m[0][0] == '"' and m[0][-1] != '"'), WRITTEN.search(command, m.end())
     command = "\n".join(line for i, line in enumerate(lines) if i not in dropped)
 
+    if simple and ("'" in command or '"' in command):
+        residue = QUOTES.sub("", command)
+        if ("'" in residue or '"' in residue) and command.count("<<") <= 1:
+            if "<<" not in command or dropped:
+                return False
+            # An open quote can consume the opener up to the delimiter's first quote.
+            if "<<" not in residue:
+                opener = command.index("<<")
+                line_start = command.rfind("\n", 0, opener) + 1
+                if re.fullmatch(r"[ \t]*cat(?:[ \t]+>[ \t]*[\w./-]+)?[ \t]*", command[line_start:opener]):
+                    hidden = WRITTEN.match(command, opener)
+                    if hidden and hidden[2] and last.get(hidden[2], -1) > command.count("\n", 0, opener):
+                        return False
+
     def plain(m):
         """A quoted text as one word, unless it is a command itself."""
-        inner = m[0][1:-1]
-        if m[0][0] in "\\#$":
+        ansi = m[0].startswith("$'")
+        inner = m[0][2 if ansi else 1:-1]
+        if not ansi and m[0][0] in "\\#$":
             return " " if m[0] == "\\\n" or m[0][0] == "#" else "_"
-        if SHELL_C.search(command, max(0, m.start() - 60), m.start()):
-            return f"\n{inner}\n"
+        if SHELL_C.search(m.string, max(0, m.start() - 60), m.start()):
+            return ORDINARY.sub(plain, m[0]) if ansi and re.search(r"""\\['"]""", inner) else f"\n{inner}\n"
         if m[0][0] == '"' and "$(" in inner:
             return "_" + inner[inner.index("$("):]
         return "_" if re.search(r"[\s;&|()`]", inner) else inner
