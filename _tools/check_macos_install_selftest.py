@@ -424,7 +424,9 @@ class Checks(unittest.TestCase):
         absent = listing(b" 900\n\t73\n")
         present = listing(absent.stdout + b"4242\n")
         clears = dict(snapshots=(present, absent), expect_clear=True)
-
+        def is_absent(reply):
+            return (isinstance(reply, subprocess.CompletedProcess) and reply.returncode == 0
+                    and not reply.stderr and reply.stdout == absent.stdout)
         def finish(complete, _):
             return complete()
         def slice_timeout(_, expire):
@@ -441,7 +443,7 @@ class Checks(unittest.TestCase):
                 previous = {sig: Mock() for sig in signals}
                 handlers = {**previous, signal.SIGCHLD: sigchld}
                 group_gone = isinstance(group_error, ProcessLookupError)
-                helper = snapshots != (absent,) or group_gone
+                helper = group_gone or len(snapshots) != 1 or not is_absent(snapshots[0])
                 clock, delivered = 0.0, False
                 slices, calls = [], []
                 reads, replies = iter(reads), iter(snapshots)
@@ -468,7 +470,6 @@ class Checks(unittest.TestCase):
                         nonlocal clock
                         clock = budget - 0.125 if near_deadline else clock + timeout
                         raise subprocess.TimeoutExpired(command, timeout, output=stdout, stderr=stderr)
-
                     try:
                         deliver("read")
                     except KeyboardInterrupt:
@@ -506,7 +507,6 @@ class Checks(unittest.TestCase):
                     clock += 1
                     leader, child.returncode = "reaped", -signal.SIGKILL
                     return child.returncode
-
                 windows = iter(ps_deadlines or ((4, 3.5) if "wait" in events else (5, 4.5)))
                 def snapshot(args, **kwargs):
                     nonlocal helper
@@ -520,7 +520,7 @@ class Checks(unittest.TestCase):
                     reply = next(replies)
                     if isinstance(reply, BaseException):
                         raise reply
-                    if reply is absent and not group_gone:
+                    if not group_gone and is_absent(reply):
                         helper = False
                     return reply
                 def sleep(duration):
@@ -538,7 +538,6 @@ class Checks(unittest.TestCase):
                 def get_handler(sig):
                     deliver(sig)
                     return handlers[sig]
-
                 child.communicate.side_effect = communicate
                 child.wait.side_effect = wait
                 child.kill.side_effect = kill_child
@@ -561,11 +560,12 @@ class Checks(unittest.TestCase):
                         def action(*args, **kwargs):
                             with patch.object(runtime, "native", side_effect=lambda: original(*args, **kwargs)):
                                 return runtime.native_main()
-
                     if native_stage:
                         native_run = Mock()
-                        stage = native_run.install if native_stage == "install" else native_run.call
-                        stage.side_effect = lambda *_: action(*command, **kwargs)
+                        if native_stage == "install":
+                            native_run.install.side_effect = lambda: action(*command, **kwargs)
+                        else:
+                            native_run.call.side_effect = lambda *_: action(*command, **kwargs)
                         with patch.object(runtime, "preflight", return_value=self.root), \
                              patch.object(runtime, "event", return_value="a" * 40), patch.dict(os.environ, {"INSTALL_MODE": "claude"}), \
                              patch.object(runtime, "Run", return_value=native_run), \
