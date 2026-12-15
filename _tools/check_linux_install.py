@@ -48,6 +48,8 @@ class Case:
     reply: str
 
 
+CODEX_EARLIER_REPLY = "The tide is low."
+
 CASES = {
     "codex": Case(b"It shows your Codex sessions.", "tide", "Tide", "codex-sol", "The tide is rising."),
     "claude": Case(b"It shows your Claude Code agents.", "claude-desk", "Garden", "opus", "Garden reply"),
@@ -619,31 +621,35 @@ def prepare_claude(home):
     return {stub: body}
 
 
-def seed(home):
+def codex_inputs(home):
     codex = home / ".codex"
-    harbor = home / "harbor"
-    harbor.mkdir()
-    cwd = str(harbor)
+    cwd = str(home / "harbor")
     end = datetime.now(timezone.utc)
     records = [
         ("session_meta", dict(id="tide", source="cli", cwd=cwd)),
         ("event_msg", dict(type="task_started")),
         ("turn_context", dict(model="gpt-6.2-sol", cwd=cwd)),
-        ("event_msg", dict(type="task_complete", last_agent_message="The tide is low.")),
+        ("event_msg", dict(type="task_complete", last_agent_message=CODEX_EARLIER_REPLY)),
         ("event_msg", dict(type="task_started")),
         ("turn_context", dict(model="gpt-6.2-sol", cwd=cwd)),
         ("response_item", dict(type="message", role="assistant", content=[dict(type="output_text", text=CASES["codex"].reply)])),
         ("event_msg", dict(type="task_complete")),
     ]
     log = codex / end.strftime("sessions/%Y/%m/%d/rollout-%Y-%m-%dT%H-%M-%S-tide.jsonl")
-    log.parent.mkdir(parents=True)
     index = codex / "session_index.jsonl"
     lines = [dict(timestamp=(end - timedelta(seconds=len(records) - i - 1)).isoformat(), type=kind, payload=payload)
              for i, (kind, payload) in enumerate(records)]
-    inputs = {
+    return {
         index: (json.dumps(dict(id="tide", thread_name="Tide", updated_at=end.isoformat())) + "\n").encode(),
         log: "".join(json.dumps(line) + "\n" for line in lines).encode(),
     }
+
+
+def seed(home):
+    (home / "harbor").mkdir()
+    inputs = codex_inputs(home)
+    _, log = inputs
+    log.parent.mkdir(parents=True)
     write_inputs(inputs)
     return inputs
 
