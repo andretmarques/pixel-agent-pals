@@ -854,11 +854,12 @@ def _rollouts(folder, inside) -> tuple[list[Path], bool]:
     return paths, complete
 
 
-def _collect(now, mode, snapshot_time=None):
+def _collect(now, mode, snapshot_time=None, *, home=...):
     clock = time.time if now is None else lambda: now
     seated_at = clock() if snapshot_time is None else snapshot_time
     roots = _StudioRows(limits=None) if mode == "studio" else {}
-    home = codex_folder()
+    if home is ...:
+        home = codex_folder()
     if home is None:
         _cache.clear()
         return roots
@@ -964,9 +965,9 @@ def sessions(now=None):
     return list(_collect(now, "sessions").values())
 
 
-def read(now=None, *, studio=False, snapshot_time=None):
+def read(now=None, *, studio=False, snapshot_time=None, home=...):
     """Rows for a snapshot, newest root first. Explicit now pins reader clocks."""
-    return _collect(now, "studio" if studio else "full", snapshot_time)
+    return _collect(now, "studio" if studio else "full", snapshot_time, home=home)
 
 
 def _thread_link(sid):

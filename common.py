@@ -64,8 +64,9 @@ def codex_folder():
         return None
 
 
-def codex_installed():
-    folder = codex_folder()
+def codex_installed(folder=...):
+    if folder is ...:
+        folder = codex_folder()
     return folder is not None and os.path.isdir(folder)  # not Path.is_dir: on Python 3.9 it raises PermissionError under a folder the user cannot enter
 
 

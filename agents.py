@@ -784,14 +784,15 @@ def _codex_tokens(totals, names, codex_home):
 @bounded(2)
 def build_snapshot():
     now = time.time()
-    accepted = _Accepted()
-    published = _lookup
+    accepted, published = _Accepted(), _lookup
     previous = published[0] if published else None
     status, interrupted = "fresh", None
+    codex_home = ...
     try:
         rows = listing()
     except _ClaudeNotFound:
-        if not codex_installed():
+        codex_home = codex_folder()
+        if not codex_installed(codex_home):
             raise
         rows = None  # Claude Code's folder without its command: show Codex alone
     except (Pending, _ProjectsBlocked) as error:
@@ -803,12 +804,11 @@ def build_snapshot():
     if not here and interrupted is None:
         status = "absent"
     sessions = session_info() if here else {}
-    rooms, home, recent = {}, [], set()
+    rooms, home, recent, retry = {}, [], set(), set()
     leads = recent_leads(now, recent) if here else {}  # an empty listing still calls it: it prunes _places
     listed = [(agent, _listed_log(rows, agent["sessionId"])) for agent in rows or ()]
     gone = replaced([log for _, log in listed])
     accepted.seats = list(getattr(previous, "seats", ())) if interrupted else []
-    retry = set()
     for agent, log in listed:
         if coordinator(log) in gone:  # its project was deleted and made again: the threads leave with their coordinator
             continue
@@ -848,12 +848,12 @@ def build_snapshot():
         claude_roots[key] = (a, seat.background) if seat.has_log and key not in claude_roots else None
         shown.add(a["id"])
         seats.append((key, a, seat.where, seat.sign))
-    found = {}
-    codex_home = codex_folder()
+    found, codex_names = {}, {}
+    if codex_home is ...:
+        codex_home = codex_folder()
     # The live poll thread collects Codex rows. HTTP details use the published rows.
-    codex_rows = codex.read(studio=True, snapshot_time=now)
+    codex_rows = codex.read(studio=True, snapshot_time=now, home=codex_home)
     codex_limits, codex_totals = codex_rows.limits, codex_rows.tokens
-    codex_names = {}
     if interrupted and not codex_rows:
         raise interrupted
     for sid, row in codex_rows.items():
