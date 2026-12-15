@@ -2,6 +2,7 @@
 import errno
 import hashlib
 import http.client
+import importlib.util
 import json
 import math
 import os
@@ -91,7 +92,7 @@ def pause(deadline):
 def run(*argv, data=None, env=None, cwd="/", timeout=10, deadline=None, check=True):
     return subprocess.run(
         argv, input=data, stdin=subprocess.DEVNULL if data is None else None,
-        capture_output=True, check=check, cwd=cwd,
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=check, cwd=cwd,
         env=command_env if env is None else env,
         timeout=remaining(retirement_deadline, remaining(deadline, timeout)),
     )
@@ -186,6 +187,43 @@ def reserve() -> Account:
     raise RuntimeError
 
 
+def creator_diagnostic(account, passwd_path=Path("/etc/passwd")):
+    data = json.dumps((account.name, account.uid, str(account.home), str(passwd_path))).encode()
+    try:
+        result = run(sys.executable, "-IB", __file__, "--creator-diagnostic",
+                     data=data, timeout=1, check=False)
+    except (OSError, subprocess.TimeoutExpired):
+        return "unavailable"
+    for label in ("absent", "complete", "mismatch", "unavailable"):
+        if result.returncode == 0 and result.stdout == (label + "\n").encode():
+            return label
+    return "unavailable"
+
+
+def observe_creator():
+    name, uid, home, passwd_path = json.load(sys.stdin)
+    expected = os.fsencode(name), uid, os.fsencode(home)
+    matches = 0
+    exact = False
+    with open(passwd_path, "rb") as local_passwd:
+        for line in local_passwd:
+            fields = line.rstrip(b"\n").split(b":")
+            require(len(fields) == 7 and fields[0] and b"\0" not in line and b"\r" not in line
+                    and fields[2].isdigit() and int(fields[2]) <= 4294967295
+                    and fields[3].isdigit() and int(fields[3]) <= 4294967295)
+            record = fields[0], int(fields[2]), fields[5]
+            if record[0] == expected[0] or record[1] == uid:
+                matches += 1
+                exact = record == expected
+    try:
+        info = Path(home).lstat()
+    except FileNotFoundError:
+        return "mismatch" if matches else "absent"
+    if matches == 1 and exact and stat.S_ISDIR(info.st_mode) and info.st_uid == uid:
+        return "complete"
+    return "mismatch"
+
+
 def provision(account: Account) -> None:
     require(re.fullmatch(r"pals[a-f0-9]{12}", account.name)
             and 20000 <= account.uid <= 29999 and account.uid != os.getuid()
@@ -205,6 +243,7 @@ def provision(account: Account) -> None:
     if not 0 <= result.returncode <= 124:
         print("fail creator-unconfirmed", flush=True)
     if result.returncode == 124:
+        print(f"creator diagnostic {creator_diagnostic(account)}", flush=True)
         print("fail creator-timeout", flush=True)
     result.check_returncode()
     require(lookup(account) == account)
@@ -806,6 +845,9 @@ def request_timeout(*_):
 
 def main():
     try:
+        if sys.argv[1:] == ["--creator-diagnostic"]:
+            print(observe_creator(), flush=True)
+            return 0
         for sig in SIGNALS:
             signal.signal(sig, interrupt)
         if len(sys.argv) == 1:
@@ -844,5 +886,18 @@ def main():
     return 0
 
 
+def self_test():
+    tests_spec = importlib.util.spec_from_file_location(
+        "linux_install_selftest", Path(__file__).with_name("check_linux_install_selftest.py")
+    )
+    tests = importlib.util.module_from_spec(tests_spec)
+    sys.modules[tests_spec.name] = tests
+    tests_spec.loader.exec_module(tests)
+    tests.run(sys.modules[__name__])
+
+
 if __name__ == "__main__":
-    sys.exit(main())
+    if sys.argv[1:] == ["--self-test"]:
+        self_test()
+    else:
+        sys.exit(main())
