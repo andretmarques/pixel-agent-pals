@@ -5,11 +5,12 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 import agents
+import common
 import qr
 
 WEB = Path(__file__).parent / "web"
 ICON_ROUTE = "/icon.png"
-KEY_FILE = agents.DATA / "key"
+KEY_FILE = agents.DATA / common.KEY_NAME
 STATIC = {
     "studio.css": "text/css; charset=utf-8",
     "studio.js": "text/javascript; charset=utf-8",
@@ -34,7 +35,7 @@ def key():
     if saved:
         return saved
     KEY_FILE.parent.mkdir(parents=True, exist_ok=True)
-    fresh, new = secrets.token_urlsafe(16), KEY_FILE.with_suffix(".new")
+    fresh, new = secrets.token_urlsafe(16), common.key_temp(KEY_FILE)
     new.touch(mode=0o600)
     new.write_text(fresh)
     new.replace(KEY_FILE)  # in one step, so a crash can't leave half a key

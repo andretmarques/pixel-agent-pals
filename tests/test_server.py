@@ -326,6 +326,15 @@ def test_key_is_never_empty():
         assert len(first) >= 16 and board.key() == first and board.KEY_FILE.stat().st_mode & 0o777 == 0o600
 
 
+def test_key_replaces_configured_path():
+    with tempfile.TemporaryDirectory() as tmp:
+        target = Path(tmp) / "link.txt"
+        with mock.patch.object(board, "KEY_FILE", target), \
+                mock.patch.object(Path, "replace", autospec=True, side_effect=Path.replace) as replace:
+            assert board.key() == target.read_text()
+            replace.assert_called_once_with(Path(tmp) / "link.new", target)
+
+
 def test_blocked_folder_says_so():
     with tempfile.TemporaryDirectory() as tmp:
         use_root(tmp)

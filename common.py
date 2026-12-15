@@ -4,7 +4,12 @@ from pathlib import Path
 
 
 DATA = Path(os.environ.get("PIXEL_AGENT_PALS_HOME") or Path.home() / ".local/share/pixel-agent-pals")  # key, history and settings
+KEY_NAME = "key"
 SYNTHETIC = "<synthetic>"
+
+
+def key_temp(path: Path) -> Path:
+    return path.with_suffix(".new")
 
 
 class Pending(Exception):
