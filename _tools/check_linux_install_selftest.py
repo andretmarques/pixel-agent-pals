@@ -1,4 +1,5 @@
 """Mocked tests for the hosted Linux install fixture."""
+import dis
 import errno
 import json
 import os
@@ -578,13 +579,16 @@ def test_creator_budget(runtime):
         assert actual == expected, (actual, expected)
 
 
-def test_creator_timer(runtime):
+def test_creator_timer(runtime, timings=("pending", "late", "start error", "on time", "late store", "missing home",
+                                         "certification pending", "before store")):
     account = runtime.Account("pals0123456789ab", 28765, Path("/home/pals0123456789ab"))
     rows = b"10 1 S python3\n11 10 S sudo\n12 11 S timeout\n13 12 S useradd\n"
     observe = runtime.creator_sample
-    for timing in ("pending", "late", "start error", "on time", "late store", "missing home"):
+    for timing in timings:
         output, stderr = StringIO(), StringIO()
         sampling, release = threading.Event(), threading.Event()
+        early = timing in ("on time", "late store", "certification pending", "before store")
+        sampled = False
         worker = None
         now = 55
         timeouts = []
@@ -603,27 +607,82 @@ def test_creator_timer(runtime):
             return subprocess.CompletedProcess(argv, 0, phase, b"private-late-stderr")
 
         def sample(candidate, **options):
-            nonlocal now
+            nonlocal now, sampled
             assert candidate == account
-            if timing in ("on time", "late store"):
+            if early:
                 label = observe(candidate, **options)
                 assert label == "live sleeping phase account-only"
                 if timing == "late store":
                     now = 101.125
+                sampled = True
                 return label
             sampling.set()
             assert release.wait(5)
             return "child sleeping phase complete"
 
+        def clock():
+            reading = now
+            if timing == "certification pending" and sampled and threading.current_thread() is worker:
+                sampling.set()
+                assert release.wait(5)
+            return reading
+
+        def capture_before_store():
+            capture = timer.call_args.args[1]
+            offset = next(op.offset for op in dis.get_instructions(capture) if op.opname == "STORE_DEREF")
+
+            def at_instruction(_, instruction):
+                nonlocal now
+                if instruction == offset:
+                    sampling.set()
+                    now = 101.125
+
+            if hasattr(sys, "monitoring"):
+                monitoring = sys.monitoring
+                tool = monitoring.DEBUGGER_ID
+                event = monitoring.events.INSTRUCTION
+                monitoring.use_tool_id(tool, "creator timer self-test")
+                try:
+                    monitoring.register_callback(tool, event, at_instruction)
+                    monitoring.set_local_events(tool, capture.__code__, event)
+                    capture()
+                finally:
+                    monitoring.set_local_events(tool, capture.__code__, 0)
+                    monitoring.register_callback(tool, event, None)
+                    monitoring.free_tool_id(tool)
+                return
+
+            def trace(frame, event, _):
+                if frame.f_code is not capture.__code__:
+                    return None
+                if event == "call":
+                    frame.f_trace_opcodes = True
+                elif event == "opcode":
+                    at_instruction(frame.f_code, frame.f_lasti)
+                return trace
+
+            previous_trace = sys.gettrace()
+            sys.settrace(trace)
+            try:
+                capture()
+            finally:
+                sys.settrace(previous_trace)
+
         def admin(*args, **options):
             nonlocal now, worker
             timer.return_value.start.assert_called_once_with()
             now = 100
-            if timing == "late":
+            if timing in ("late", "certification pending"):
                 worker = threading.Thread(target=timer.call_args.args[1], daemon=True)
                 worker.start()
                 assert sampling.wait(5)
-            elif timing in ("on time", "late store"):
+                if early:
+                    now = 115
+            elif timing == "before store":
+                capture_before_store()
+                assert sampling.is_set()
+                now = 115
+            elif early:
                 timer.call_args.args[1]()
                 now = 115
             return subprocess.CompletedProcess(args, 124,
@@ -631,7 +690,7 @@ def test_creator_timer(runtime):
 
         with patch.object(threading, "Timer") as timer, patch.object(runtime, "admin", side_effect=admin), \
                 patch.object(runtime, "creator_sample", side_effect=sample) as snapshot, \
-                patch.object(time, "monotonic", side_effect=lambda: now), \
+                patch.object(time, "monotonic", side_effect=clock), \
                 patch.object(os, "getpid", return_value=10), patch.object(subprocess, "run", side_effect=start), \
                 patch.object(runtime, "records", return_value=(None, None)), \
                 patch.object(runtime, "present", return_value=False), \
@@ -652,8 +711,8 @@ def test_creator_timer(runtime):
                     assert not worker.is_alive()
         timer.return_value.cancel.assert_called_once_with()
         timer.return_value.join.assert_not_called()
-        assert snapshot.call_count == int(timing in ("late", "on time", "late store"))
-        assert timeouts == ([1, 0.25, 1] if timing in ("on time", "late store") else [1])
+        assert snapshot.call_count == int(early or timing == "late")
+        assert timeouts == ([1, 0.25, 1] if early else [1])
         for operation in (lookup, manager, fixture, retire):
             operation.assert_not_called()
         assert stderr.getvalue() == ""

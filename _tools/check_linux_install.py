@@ -285,13 +285,13 @@ def provision(account: Account) -> None:
             "/usr/sbin/useradd", "--no-log-init", "--uid", str(account.uid),
             "--home-dir", str(account.home),
             "--create-home", "--gid", "users", "--password", "!", "--", account.name)
-    confirmed_sample = "unavailable"
+    provisional_sample, certified = "unavailable", False
 
     def capture():
-        nonlocal confirmed_sample
+        nonlocal provisional_sample, certified
         deadline = time.monotonic() + 1
-        sample = creator_sample(account, deadline=deadline)
-        confirmed_sample = sample if time.monotonic() < deadline else "unavailable"
+        provisional_sample = creator_sample(account, deadline=deadline)
+        certified = time.monotonic() < deadline  # Timestamp the already stored sample.
 
     timer = threading.Timer(45, capture)
     timer.daemon = True
@@ -305,7 +305,7 @@ def provision(account: Account) -> None:
         print("fail creator-unconfirmed", flush=True)
         raise
     finally:
-        finished_sample = confirmed_sample  # A running callback may finish after cancellation.
+        finished_sample = provisional_sample if certified else "unavailable"
         timer.cancel()
     if not 0 <= result.returncode <= 124:
         print("fail creator-unconfirmed", flush=True)
