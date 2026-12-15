@@ -602,10 +602,13 @@ def test_keyed_panel_controls():
               "&amp;#x09;", "&#\u200b9;", "\x0b", "&#11;", "&#27;[31", "&amp;amp;#9;", "&#x;")
     cases = [(phrase + " Check " + address.replace("fake", f"fa{mark}ke"), None) for mark in splits]
     cases += [(phrase + " Check " + address[:i] + "\t" + address[i:], None) for i in (2, 9, address.index("@"))]
-    cases += [(phrase + " Check bot:fa\n" + "k" * clean.PREFIX + "@reports.example", None)]
+    cases += [(phrase + " Check bot:fa\n" + "k" * clean.PREFIX + "@reports.example", None),
+              (phrase + " Read user\t" + "x" * clean.PREFIX + "@reports.example", None),
+              (phrase + " " + "x" * clean.PREFIX + " " + address.replace("fake", "fa\nke"), None)]
     cases += [("Check " + address.replace("fake", f"fa{mark}ke") + " today", "Check reports.example today")
               for mark in ("\x1b[31m", "\x9b31m", "&#27;[31m", "&#x9b;31m", "\x07", "\u202e")]
-    cases += [("Open /local/notes/recipe.md today", "Open recipe.md today")]
+    cases += [("Open /local/notes/recipe.md today", "Open recipe.md today"),
+              ("check " * 800, ("check " * 9).strip() + "…"), ("x" * 4001, "x" * 59 + "…")]
     with studio() as (root, home, run, get):
         deadline = time.monotonic() + 10
         path = claude_log(root, run, root, [], sid="one")
@@ -655,7 +658,7 @@ def test_claude_panel_sampling():
             {**user("Sidechain"), "isSidechain": True}, {**user("Summary"), "isCompactSummary": True},
             {**user("Transcript only"), "isVisibleInTranscriptOnly": True},
             {"type": "user", "message": {"role": "assistant", "content": "Contradictory role"}},
-            result("tool"), user(" "), text("Reply"),
+            result("tool"), user(" "), user("<note>" + "x" * 1_000_000), text("Reply"),
         ]
         claude_log(root, run, root, notes, sid="notes")
         oversized = "A single request " + "x" * agents.CAP
