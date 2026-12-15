@@ -3,7 +3,7 @@ import ast, io, json, os, re, tempfile, time
 from pathlib import Path
 from unittest import mock
 
-import agents, codex, demo, test_codex, test_readme
+import agents, codex, common, demo, test_codex, test_readme
 import server as board
 from test_agents import LISTING, NOON, lines_of, make_repo, text, transcript, use_root, user, within
 from test_codex import ESC, PLAIN, call, codex_home, ctx, ev, item, rec, ri, running, write_log
@@ -122,7 +122,7 @@ def test_studio_codex_fields():
             assert state["usage"] == [{"provider": "codex", "limits": {"hours": {"used": 11, "resets": now + 60}}}]
             assert "MARKER" not in json.dumps([state, detail])
             assert "Visible reply." not in json.dumps(state)
-            read.assert_called_once_with(studio=True, snapshot_time=now)
+            read.assert_called_once_with(studio=True, snapshot_time=now, home=home)
             projects.assert_not_called()
         agents.record(agents.HISTORY, None, state, now)
         agents.record(agents.HISTORY, state, {"rooms": [], "home": []}, now + 10)
@@ -134,6 +134,85 @@ def test_studio_codex_fields():
         public = json.dumps([state, detail]) + history
         for key in ("last_token_usage", "total_token_usage", "total_tokens", "model_context_window", "rate_limits"):
             assert json.dumps(key) not in public, key
+
+
+def test_codex_refresh_root():
+    from test_codex_daily import daily_home, measurement, turn
+
+    native_root = common.codex_folder
+    with daily_home() as home:
+        old_cwd = Path.cwd()
+        os.chdir(home.parent)
+        try:
+            root = use_root(Path.cwd())
+            now = test_codex.BASE + 100
+            first, second, linked = root / home.name, root / "other", root / "linked"
+            for folder, sid in ((first, "first"), (second, "second")):
+                inside, past = folder / f"inside-{sid}", root / f"past-{sid}"
+                inside.mkdir(parents=True)
+                past.mkdir()
+                write_log(folder, sid, turn(sid, "old", str(past), measurement(thread=sid, turn_id="old"))
+                          + turn(sid, "live", str(inside), t=11), test_codex.BASE + 20)
+            linked.symlink_to(first, target_is_directory=True)
+            for selected, other, sid in ((first, second, "first"), (second, first, "second"), (linked, second, "first")):
+                missing_command = selected == linked
+                with mock.patch.dict(os.environ, {"HOME": str(root), "CODEX_HOME": selected.name}), \
+                        mock.patch.object(agents, "HOME", root if missing_command else root / "missing"), \
+                        mock.patch.object(agents, "claude", return_value=None), \
+                        mock.patch.object(agents, "listing", LISTING), mock.patch.object(agents.time, "time", return_value=now), \
+                        mock.patch.object(agents, "codex_installed", wraps=agents.codex_installed) as installed, \
+                        mock.patch.object(codex, "_rollouts", wraps=codex._rollouts) as walk, \
+                        mock.patch.object(agents, "_codex_project", wraps=agents._codex_project) as live, \
+                        mock.patch.object(agents, "_historical_cwd", wraps=agents._historical_cwd) as history:
+                    resolve = mock.Mock(side_effect=[native_root(), other, other])
+                    with mock.patch.object(common, "codex_folder", resolve), mock.patch.object(agents, "codex_folder", resolve), \
+                            mock.patch.object(codex, "codex_folder", resolve):
+                        state, _ = agents.build_snapshot()
+                desks = [(project, a["id"]) for project, a in agents.people(state)]
+                assert desks == [("No project", sid)], (selected.name, desks, resolve.call_count)
+                assert state["usage"][0]["tokens"] == {"total": 9, "projects": [{"project": f"past-{sid}", "tokens": 9}]}
+                assert resolve.call_count == 1, (selected.name, resolve.call_count)
+                if missing_command:
+                    installed.assert_called_once_with(selected)
+                else:
+                    installed.assert_not_called()
+                assert walk.call_args.args[0] == selected / "sessions"
+                assert live.call_args.args[1] == history.call_args.args[1] == selected
+        finally:
+            os.chdir(old_cwd)
+
+
+def test_codex_unavailable_selection():
+    from test_codex_daily import daily_home
+
+    with daily_home() as home:
+        root = use_root(home.parent)
+        now = test_codex.BASE + 100
+        path = write_log(home, "warm", running(), test_codex.BASE + 20)
+        with mock.patch.object(agents.time, "time", return_value=now):
+            codex.read(studio=True)
+            assert path in codex._cache
+            resolve = mock.Mock(side_effect=[None, home])
+            with mock.patch.object(common, "codex_folder", resolve), mock.patch.object(agents, "codex_folder", resolve), \
+                    mock.patch.object(codex, "codex_folder", resolve), mock.patch.object(agents, "listing", LISTING), \
+                    mock.patch.object(agents, "claude", return_value=None):
+                with mock.patch.object(agents, "HOME", root / "missing"):
+                    state, _ = agents.build_snapshot()
+                desks = [(project, a["id"]) for project, a in agents.people(state)]
+                assert not state["rooms"] and not state["home"] and not state["usage"] and not codex._cache, (
+                    desks, bool(codex._cache), resolve.call_count)
+                resolve.assert_called_once_with()
+                resolve.reset_mock()
+                resolve.side_effect = [None, home]
+                with mock.patch.object(codex, "read", wraps=codex.read) as read:
+                    try:
+                        agents.build_snapshot()
+                    except agents._ClaudeNotFound:
+                        pass
+                    else:
+                        raise AssertionError("the missing Claude command did not stop the refresh")
+                resolve.assert_called_once_with()
+                read.assert_not_called()
 
 
 def test_keyed_codex_steps():
