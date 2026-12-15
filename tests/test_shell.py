@@ -167,6 +167,11 @@ CHECK_COMMAND_CASES = (
     (False, "bash orchard <<-'E' \nmake\n\tE", None),
     (False, "bash orchard <<E\nmake\nE\nE ", None),
     (False, "true | bash orchard <<E\nmake\nE", None),
+    (True, "bash -c true <<OUTER\nbash orchard <<true\nOUTER\nmake\ntrue", None),
+    (True, "bash -s 3<<A <<B\nbash orchard <<B\nA\nmake\nB", None),
+    (True, "bash -s <& bash orchard <<E\nmake\nE", None),
+    (False, "bash orchard <<B\nA\nmake\nB", None),
+    (False, "true\nbash orchard <<B\nA\nmake\nB", None),
 )
 
 

@@ -58,9 +58,10 @@ def _runs_check(command):
                 if (path[-1] not in ("", ".", "..") and ".." not in path
                         and not script.startswith(("-", "+")) and not descriptor
                         and not (script.startswith("/") and parts[0] in ("dev", "proc"))):
-                    prefix = head.rsplit("\n", 1)[-1]
+                    prefix = head[:separator + 1].rsplit("\n", 1)[-1]
                     delimiter = m[0][2:].removeprefix("-").lstrip(" \t")
-                    if (not any(marker in prefix for marker in ("<<", ">|", ">&"))
+                    if (row == plain_prefix_rows
+                            and re.fullmatch(r"(?:[ \t]*[\w./+-][\w./+ \t-]*(?:&&|\|\||[;&|]))?", prefix)
                             and m.end() == starts[row] + len(lines[row].rstrip(" \t"))
                             and delimiter == m[1] + m[2] + m[1]):
                         # The legacy scanner strips more whitespace from the first closer.
