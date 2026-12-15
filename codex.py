@@ -19,7 +19,7 @@ import helpers
 import shell
 from clean import INVISIBLE, PREFIX, _asked, _condense, _headline, _shorten, _title
 from common import codex_folder, parse
-from turns import describe_tool
+from turns import EDIT_FILES, RUN_COMMAND, STEP_LIMIT, describe_tool, safe_step
 
 HEAD = 1_000_000  # bytes read from a log's start, as agents.first_request reads
 OBSERVATIONS, CACHE_OBSERVATIONS = 2048, 16384
@@ -37,7 +37,7 @@ REPORT_TIME = re.compile(
     r"(Z|[+-](?:[01][0-9]|2[0-3]):[0-5][0-9](?::[0-5][0-9])?)"
 )
 ENDS = {"task_complete", "turn_aborted"}
-DOING = {"CommandExecution": "Running a command", "FileChange": "Editing files", "McpToolCall": "Using a tool"}
+DOING = {"CommandExecution": RUN_COMMAND, "FileChange": EDIT_FILES, "McpToolCall": "Using a tool"}
 JS_GAP = r"(?:[\s\ufeff]|//[^\r\n\u2028\u2029]*(?=[\r\n\u2028\u2029]|\Z)|/\*(?:[^*]|\*(?!/))*\*/)*"
 JS_TRIVIA = re.compile(JS_GAP)
 JS_UNICODE = r"u(?:[0-9a-fA-F]{4}|\{0*([0-9a-fA-F]{1,6})\})"
@@ -54,7 +54,7 @@ JS_VALUE = re.compile(rf"{JS_GAP}:({JS_GAP}(?:\({JS_GAP})*)({JS_STRINGS})({JS_GA
 JS_REGEX = re.compile(r"/(?![/*])(?:[^/\\[\r\n\u2028\u2029]|\\[^\r\n\u2028\u2029]|\[(?:[^\]\\\r\n\u2028\u2029]|\\[^\r\n\u2028\u2029])*\])*/\w*")
 JS_CLOSE = {"(": ")", "[": "]", "{": "}"}
 WAITING = "Waiting for your answer"
-RootFacts = namedtuple("RootFacts", "sid ctx cwd asked life doing ask steps message context pulls calls reports trouble measurements")
+RootFacts = namedtuple("RootFacts", "sid ctx cwd asked life doing ask steps studio_steps message context pulls calls reports trouble measurements")
 HelperFacts = namedtuple("HelperFacts", "sid ctx parent nickname measurements")
 
 
@@ -678,7 +678,7 @@ def _parse(path, size, now, daily):
         return HelperFacts(sid, _slim(ctx or {}) or _slim(first), parent, _title(_text(name)), batch.finish()), complete
     life = ctx = doing = ask = None
     outputs, looked, current = set(), False, True
-    steps, pulls, calls, reports = [], [], [], []
+    steps, studio_steps, pulls, calls, reports = [], [], [], [], []
     context = message = trouble = None
     remaining = agents.LOOK_BACK
     batch = _Measurements(daily, sid)
@@ -700,8 +700,12 @@ def _parse(path, size, now, daily):
                                   else shell._checks_words(command, direct=True))
                     if runs_check:
                         trouble = code != 0
-            if len(steps) < 8:
+            if len(steps) < STEP_LIMIT:
                 steps.append(_step(what, item, command))
+            if len(studio_steps) < STEP_LIMIT and what != "McpToolCall":
+                value = next(_changes(item), None) if what == "FileChange" else command
+                if label := safe_step(what, value, agents.LONGEST):
+                    studio_steps.append(label)
             if remaining:
                 remaining -= 1
                 if what != "McpToolCall":
@@ -747,7 +751,7 @@ def _parse(path, size, now, daily):
                 why = _question(args)
                 if why:
                     ask = (agents._when(rec), why)
-    return RootFacts(sid, _slim(ctx or first), meta.get("cwd"), asked, life, doing, ask, steps, message,
+    return RootFacts(sid, _slim(ctx or first), meta.get("cwd"), asked, life, doing, ask, steps, studio_steps, message,
                      context, pulls, calls, tuple(reports), bool(trouble), batch.finish()), complete
 
 
@@ -927,7 +931,7 @@ def _collect(now, mode, snapshot_time=None):
                 roots[sid] = (agent, cwd, _projects(facts.calls, cwd, home), list(facts.steps), facts.message)
             elif mode == "studio":
                 agent.update(model=model_name(facts.ctx.get("model")), context=facts.context)
-                roots[sid] = (agent, cwd, [], [], facts.message)
+                roots[sid] = (agent, cwd, [], list(facts.studio_steps), facts.message)
                 if facts.reports:
                     report_groups.append(facts.reports)
             else:

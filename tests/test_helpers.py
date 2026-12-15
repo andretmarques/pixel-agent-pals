@@ -476,7 +476,7 @@ def test_mixed_publication():
 def test_mixed_privacy():
     import server
     from test_agents import call, text, transcript
-    from test_codex import ctx, ev, running as records, write_log
+    from test_codex import ctx, ev, item, running as records, write_log
     from test_pals import running
 
     with mock.patch.multiple(__name__, XP="codex:019abcd0-1234-4123-89ab-0123456789ab",
@@ -484,7 +484,8 @@ def test_mixed_privacy():
             mock.patch.object(server, "shared", {"state": {}, "previous": None}), \
             mock.patch.object(agents, "_counted", {}), running(server.make_server("127.0.0.1", 0)) as port:
         transcript(f.root, "recipes", sid(CC), [text("CHILD-MESSAGE"), call("Bash", "private", command="echo TOOL-MARKER")])
-        write_log(f.home, sid(XC), records(ctx(t=3), ev("agent_message", 4, message="CHILD-MESSAGE")),
+        write_log(f.home, sid(XC), records(ctx(t=3), ev("agent_message", 4, message="CHILD-MESSAGE"),
+                  item("FileChange", 5, changes=[{"path": "src/child.py"}])),
                   NOW, {"cwd": "/tmp/PATH-MARKER", "base_instructions": "CREDENTIAL-MARKER"})
         f.save((CP, XC), (XP, CC))
         report = f.path.read_bytes()
@@ -517,18 +518,22 @@ def test_mixed_privacy():
         assert fetch("GET", f"/{key}/attach")[0] == 404
         assert fetch("POST", f"/{key}/attach", body=report)[0] >= 400
         assert f.path.read_bytes() == report
+        assert b"child.py" not in public
 
         # A desk stretch already in progress ends at transfer and remains in history.
         f.path.unlink()
         server.refresh()
         status, child_panel = fetch("GET", f"/{key}/agent/{sid(XC)}.json")
         assert status == 200 and json.loads(child_panel)["link"] == "codex://threads/" + sid(XC)
+        assert json.loads(child_panel)["steps"] == ["Editing child.py"]
         f.path.write_bytes(report)
         server.refresh()
+        assert fetch("GET", f"/{key}/agent/{sid(XC)}.json")[0] == 404
         rows = agents.HISTORY.read_bytes()
         assert any(row["id"] == sid(XC) for row in map(json.loads, rows.splitlines()))
         server.refresh()
         assert agents.HISTORY.read_bytes() == rows
+        assert b"child.py" not in rows
         for marker in (b"CHILD-MESSAGE", b"TOOL-MARKER", b"PATH-MARKER", b"CREDENTIAL-MARKER", CP.encode(), XC.encode(), XP.encode(), CC.encode()):
             assert marker not in public
         assert b"codex://" not in rows
