@@ -521,7 +521,7 @@ def check_coordinator_slot(browser, url, base) -> None:
             const stage = document.querySelector('.studio');
             const rect = node => {
                 const r = node.getBoundingClientRect();
-                return {id: node.dataset.open, left: r.left - stage.getBoundingClientRect().left,
+                return {id: node.dataset.open ?? '', left: r.left - stage.getBoundingClientRect().left,
                     width: r.width, height: r.height};
             };
             return {viewport: [innerWidth, innerHeight], root: parseFloat(getComputedStyle(document.documentElement).fontSize),
