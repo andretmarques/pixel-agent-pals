@@ -42,7 +42,7 @@ def test_codex_sessions_sit_beside_claude():
             assert [(a["id"], a["project"]) for a in state["home"]] == [("old", "app")]
             unplaced = {a["id"] for a in rooms.get("No project", [])}
             assert unplaced >= {"missing", "empty", "relative", "nul", "long", "surrogate"}, unplaced
-            assert agents.detail("a") == {**app["a"], "steps": [], "message": None}
+            assert agents.detail("a") == {**app["a"], "steps": [], "message": None, "title": "Please fix the login page."}
             assert agents.detail("sub") is None
             write_log(home, "dup-resumed", [ev("task_started", 0)], mtime=now - 5,
                       meta={"id": "dup", "cwd": "/x/other"})
@@ -358,7 +358,7 @@ def test_published_thread_link():
         (_, desk), = agents.people(board.shared["state"])
         assert desk["id"] == sid and desk["state"] == "Working"
         assert "codex://" not in json.dumps(board.shared["state"]) and desk["action"] == "codex"
-        expected = {**desk, "steps": [], "message": None, "link": href, "action": "codex"}
+        expected = {**desk, "steps": [], "message": None, "link": href, "action": "codex", "title": "Please fix the login page."}
         with mock.patch.object(codex, "read", wraps=codex.read) as read:
             for _ in range(2):
                 panel = agents.detail(sid)
@@ -374,7 +374,7 @@ def test_published_thread_link():
         assert gone_home["id"] == sid and gone_home["action"] == "codex" and "codex://" not in json.dumps(good)
         panel = agents.detail(sid)
         assert panel == {**{k: v for k, v in gone_home.items() if k != "project"},
-                         "steps": [], "message": "Finished.", "link": href, "action": "codex"}
+                         "steps": [], "message": "Finished.", "link": href, "action": "codex", "title": "Please fix the login page."}
         (worked,) = lines_of(agents.HISTORY)
         assert worked["id"] == sid and "link" not in worked and "action" not in worked
         assert "codex://" not in json.dumps(worked)
@@ -649,7 +649,7 @@ def test_codex_alone_shows_its_sessions():
                 assert [(r["project"], [a["id"] for a in r["agents"]]) for r in state["rooms"]] == [("app", ["solo"])], state["rooms"]
                 assert state["tokens"] == {"total": 0, "projects": []} and state["plan"] is None, state
                 solo = state["rooms"][0]["agents"][0]
-                assert agents.detail("solo") == {**solo, "steps": [], "message": None}
+                assert agents.detail("solo") == {**solo, "steps": [], "message": None, "title": "Please fix the login page."}
                 for fake in (run, sessions, leads, read_plan, projects.exists, projects.glob):
                     fake.assert_not_called()
         work = Path(tmp) / "codex" / "work"
@@ -793,3 +793,68 @@ def test_pull_ownership():
         restored = desks(f.snapshot())
         assert {key: row["pulls"] for key, row in restored.items() if row["pulls"]} == {sid(XC): [PULL_URL]}
         assert agents.detail(sid(XC))["pulls"] == [PULL_URL]
+
+
+def test_codex_panel_text():
+    now = time.time()
+    with tempfile.TemporaryDirectory() as tmp, codex_home(tmp) as home:
+        index = home / "session_index.jsonl"
+        index.write_text('{"id":"desk","thread_name":"Older valid title"}\n{"id":"desk","thread_name":"---"}\n')
+        path = write_log(home, "desk", running(), now)
+        rows = codex.read(now, studio=True)
+        path.unlink()
+        detail = codex.detail("desk", rows)
+        assert (detail["name"], detail.get("title")) == ("Fix the login page.", "Please fix the login page.")
+        assert "request" not in detail
+
+        same_site = [test_codex.asked("Read https://reports.example/a"), test_codex.asked("Read https://reports.example/b")]
+        write_log(home, "desk", same_site, now)
+        detail = codex.detail("desk", codex.read(now, studio=True))
+        assert detail["title"] == "Read reports.example" and "request" not in detail
+        write_log(home, "desk", [ctx()], now)
+        detail = codex.detail("desk", codex.read(now, studio=True))
+        assert detail["name"] == "Unnamed agent" and not {"title", "request"} & detail.keys()
+
+        wrong = {"type": "UserMessage", "content": [{"type": "image", "text": "Fake image"}]}
+        write_log(home, "desk", [
+            ri("item_completed", 1, item=wrong), test_codex.asked("Real request"),
+            item("UserMessage", 2, content=[{"type": "text", "text": "   "}]),
+            ev("other", 3, item={**wrong, "content": [{"type": "text", "text": "Fake event"}]}),
+            item("CommandExecution", 4), ev("task_complete", 5, last_agent_message="Finished"), ev("task_started", 6),
+        ], now)
+        detail = codex.detail("desk", codex.read(now, studio=True))
+        assert detail["name"] == "Fake image" and "title" not in detail
+        assert detail["request"] == "Real request" and detail["message"] == "Finished"
+
+
+def test_codex_panel_windows():
+    now = time.time()
+    asked = test_codex.asked
+    with tempfile.TemporaryDirectory() as tmp, codex_home(tmp) as home:
+        def sample(head, tail):
+            return write_log(home, "desk", [
+                ev("task_started", 0), ctx(), *head, {"pad": "x" * codex.HEAD}, asked("Middle"),
+                {"pad": "x" * agents.CAP}, *tail, ev("task_complete", 6),
+            ], now)
+
+        first = asked("Please fix the login page.")
+        path = sample([first, asked("Head two")], [])
+        head, tail, complete = codex._parts(path, path.stat().st_size, codex.HEAD)
+        assert complete and b"Head two" in head and b"Middle" not in head + tail and b"UserMessage" not in tail
+        with test_codex.count_reads() as counts:
+            rows = codex.read(now, studio=True)
+        assert counts[path] <= agents.CAP
+        detail = codex.detail("desk", rows)
+        assert detail.get("request") == "Head two" and detail["title"] == "Please fix the login page."
+
+        malformed = ri("item_completed", 4, item={"type": "UserMessage", "content": [{"type": "text", "text": "False"}]})
+        for tail, expected in (([], "Head two"), ([asked("Tail wins")], "Tail wins"), ([first], None)):
+            sample([first, asked("Head two"), malformed], tail)
+            assert codex.detail("desk", codex.read(now, studio=True)).get("request") == expected
+        sample([], [])
+        assert "request" not in codex.detail("desk", codex.read(now, studio=True))
+        write_log(home, "desk", [first, asked("Overlapping")], now)
+        assert codex.detail("desk", codex.read(now, studio=True))["request"] == "Overlapping"
+        with test_codex.count_reads() as counts:
+            assert codex.detail("desk", codex.read(now, studio=True))["request"] == "Overlapping"
+        assert path not in counts

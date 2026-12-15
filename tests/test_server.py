@@ -134,7 +134,7 @@ def test_history_failure_keeps_the_page():
 
 def test_codex_refresh_publication():
     from test_agents import named, spawned as claude_spawned
-    from test_codex import codex_home, ev, running, spawned, write_log
+    from test_codex import asked, codex_home, ev, running, spawned, write_log
 
     now = int(time.time())
     with tempfile.TemporaryDirectory() as tmp, codex_home(tmp) as home, \
@@ -144,13 +144,19 @@ def test_codex_refresh_publication():
         transcript(root, "-x-app", "claude", [text("Claude A.")])
         listing = mock.Mock(return_value=[alpha])
         agents.listing = listing
-        path = write_log(home, "root", running(ev("task_complete", 5, last_agent_message="First reply.")), now)
+        index = home / "session_index.jsonl"
+        index.write_text('{"id":"root","thread_name":"Review the first recipe draft"}\n')
+        path = write_log(home, "root", running(asked("Count the first batch", 2),
+                                               ev("task_complete", 5, last_agent_message="First reply.")), now)
         helper = write_log(home, "helper", running(), now, spawned("root", "First helper"))
         board.refresh()
         good, old = board.shared["state"], agents.detail("root")
         assert old["message"] == "First reply." and old["subagents"][0]["name"] == "First helper"
 
-        write_log(home, "root", running(ev("task_complete", 5, last_agent_message="Second reply.")), now + 1)
+        assert (old.get("title"), old.get("request")) == ("Review the first recipe draft", "Count the first batch")
+        index.write_text('{"id":"root","thread_name":"Review the second recipe draft"}\n')
+        write_log(home, "root", running(asked("Count the second batch", 2),
+                                        ev("task_complete", 5, last_agent_message="Second reply.")), now + 1)
         write_log(home, "helper", running(), now + 1, spawned("root", "Second helper"))
         new = write_log(home, "new", running(), now)
         listing.return_value = []
@@ -195,6 +201,7 @@ def test_codex_refresh_publication():
         assert "error" not in board.shared["state"]
         fresh = agents.detail("root")
         assert fresh["message"] == "Second reply." and fresh["subagents"][0]["name"] == "Second helper"
+        assert (fresh["title"], fresh["request"]) == ("Review the second recipe draft", "Count the second batch")
         assert agents.detail("new") is not None and agents.detail("claude") is None
 
         new.unlink()
@@ -524,3 +531,142 @@ def test_discovery_permission_sources():
                     raise AssertionError("listing accepted an unreadable projects folder")
                 assert agents.detail("desk") is None
                 launch.assert_not_called()
+
+
+def test_keyed_panel_text():
+    from test_agents import user
+    from test_codex import asked, ev, spawned, write_log
+    from test_readme import keys_of
+    from test_refresh_availability import claude_log, keyed, studio
+
+    title = "Review recipe import before the community cookbook goes live"
+    request = "Compare https://bot:fake@reports.example/path?q=hidden with the old schedule."
+    with studio() as (root, home, run, get):
+        claude_log(root, run, root, [user("Check the draft"), user(request), text("First reply"),
+                                    {"type": "ai-title", "aiTitle": title}], sid="one")
+        agents.SESSIONS.mkdir(exist_ok=True)
+        (agents.SESSIONS / "one.json").write_text(json.dumps({"sessionId": "one", "nameSource": "derived"}))
+        write_log(home, "two", [asked("Check the draft"), asked(request, 2),
+                               ev("task_complete", 3, last_agent_message="Second reply")])
+        (home / "session_index.jsonl").write_text(json.dumps({"id": "two", "thread_name": title}) + "\n")
+        deadline = time.monotonic() + 5
+        assert get("agent/one.json", deadline)[0] == 404
+        board.refresh()
+        state = keyed(get, "state.json", deadline)
+        desks = {a["id"]: a["name"] for _, a in agents.people(state)}
+        assert not {"title", "request"} & keys_of(state)
+        pairs = []
+        for sid in ("one", "two"):
+            path = f"agent/{sid}.json"
+            detail = keyed(get, path, deadline)
+            values = [detail.get(k) for k in ("name", "title", "request", "message")]
+            pairs.append(values)
+            assert desks[sid] == values[0] == "Review recipe import…"
+            assert all(x not in json.dumps(detail) for x in ("bot:", "fake", "q=hidden", "/path"))
+            for key in ("wrong", ""):
+                assert get(path, deadline, key=key)[0] == 404
+        assert get("agent/unknown.json", deadline)[0] == 404
+        assert pairs == [["Review recipe import…", title, "Compare reports.example with the old schedule.", reply]
+                         for reply in ("First reply", "Second reply")]
+
+        # A second publication must preserve ownership when the desk names match.
+        other = title.replace("goes live", "is ready")
+        claude = agents.transcript("one")
+        claude.write_text("".join(json.dumps(record, separators=(",", ":")) + "\n" for record in
+                                [user(request.replace("reports.example", "cards.example")), text("New Claude reply"),
+                                 {"type": "ai-title", "aiTitle": other}]))
+        write_log(home, "helper", [asked("The helper’s hidden recipe request")], meta=spawned("two", "Pip"))
+        board.refresh()
+        first, second = [keyed(get, f"agent/{sid}.json", deadline) for sid in ("one", "two")]
+        assert (first["title"], first["request"], first["message"]) == (
+            other, "Compare cards.example with the old schedule.", "New Claude reply")
+        assert (second["title"], second["request"], second["message"]) == (
+            title, "Compare reports.example with the old schedule.", "Second reply")
+        assert second["subagents"][0]["name"] == "Pip" and not {"title", "request"} & keys_of(second["subagents"])
+        assert get("agent/helper.json", deadline)[0] == 404
+        state = keyed(get, "state.json", deadline)
+        assert not {"title", "request"} & keys_of(state)
+        for sample in (json.dumps(state), agents.HISTORY.read_text() if agents.HISTORY.exists() else ""):
+            assert all(value not in sample for value in (title, other, first["request"], second["request"]))
+
+
+def test_keyed_panel_controls():
+    import clean
+    from test_agents import compact, user
+    from test_codex import asked, item, write_log
+    from test_refresh_availability import claude_log, keyed, studio
+
+    phrase = "Review recipe import before the community cookbook goes live."
+    address = "https://bot:fake@reports.example/path?q=hidden"
+    splits = ("\t", "\r", "\n", "&#9;", "&#x09;", "&Tab;", "&NewLine;", "&amp;#9;", "&#x2028;",
+              "&amp;#x09;", "&#\u200b9;", "\x0b", "&#11;", "&#27;[31", "&amp;amp;#9;", "&#x;")
+    cases = [(phrase + " Check " + address.replace("fake", f"fa{mark}ke"), None) for mark in splits]
+    cases += [(phrase + " Check " + address[:i] + "\t" + address[i:], None) for i in (2, 9, address.index("@"))]
+    cases += [(phrase + " Check bot:fa\n" + "k" * clean.PREFIX + "@reports.example", None)]
+    cases += [("Check " + address.replace("fake", f"fa{mark}ke") + " today", "Check reports.example today")
+              for mark in ("\x1b[31m", "\x9b31m", "&#27;[31m", "&#x9b;31m", "\x07", "\u202e")]
+    cases += [("Open /local/notes/recipe.md today", "Open recipe.md today")]
+    with studio() as (root, home, run, get):
+        deadline = time.monotonic() + 10
+        path = claude_log(root, run, root, [], sid="one")
+        (agents.SESSIONS / "one.json").write_text('{"sessionId":"one","nameSource":"derived"}')
+        index = home / "session_index.jsonl"
+        for field in ("title", "request", "fallback"):
+            for value, expected in cases:
+                broken = "\n" in value and "fake" not in value and "fa\nke" in value and field == "request"
+                blocks = ([{"type": "text", "text": part} for part in value.split("\n")] if broken else None)
+                claude_user = user(blocks if blocks is not None else value)
+                codex_user = item("UserMessage", 1, content=blocks) if blocks is not None else asked(value)
+                title = value if field == "title" else phrase
+                records = [] if field == "title" else [claude_user]
+                if field != "fallback":
+                    records.append({"type": "ai-title", "aiTitle": title})
+                    index.write_text(json.dumps({"id": "two", "thread_name": title}) + "\n")
+                else:
+                    index.write_text('{"id":"two","thread_name":"---"}\n')
+                path.write_text("")
+                agents.follow(path)
+                path.write_text("".join(compact(record) + "\n" for record in records))
+                write_log(home, "two", [] if field == "title" else [codex_user], time.time())
+                board.refresh()
+                for sid in ("one", "two"):
+                    detail = keyed(get, f"agent/{sid}.json", deadline)
+                    key = "title" if field == "fallback" else field
+                    assert detail.get(key) == expected, (sid, field, value[:100], detail.get(key))
+                    if field == "request":
+                        assert "title" in detail
+                    if field == "fallback":
+                        assert "request" not in detail
+                    if value.startswith(phrase):
+                        assert detail["name"] == "Review recipe import…"
+                        assert all(fragment not in json.dumps(detail) for fragment in ("bot:", "fake", "q=hidden", "/path"))
+
+
+def test_claude_panel_sampling():
+    from test_agents import result, user
+    from test_refresh_availability import claude_log, keyed, studio
+
+    with studio() as (root, home, run, get):
+        relay = '<relay from="Coordinator" session="invented">Header<note>Read the recipe notes</note></relay>'
+        notes = [
+            user("Prepare the cookbook"), user("Earlier direct request"), {**user(relay), "isMeta": True},
+            {**user("<relay><note>Malformed relay</note>"), "isMeta": True},
+            {**user("Private metadata"), "isMeta": True},
+            {**user("Sidechain"), "isSidechain": True}, {**user("Summary"), "isCompactSummary": True},
+            {**user("Transcript only"), "isVisibleInTranscriptOnly": True},
+            {"type": "user", "message": {"role": "assistant", "content": "Contradictory role"}},
+            result("tool"), user(" "), text("Reply"),
+        ]
+        claude_log(root, run, root, notes, sid="notes")
+        oversized = "A single request " + "x" * agents.CAP
+        claude_log(root, run, root, [user("First request headline"), user(oversized),
+                                   *[text("Working") for _ in range(60)]], sid="oversized")
+        for sid in ("notes", "oversized"):
+            (agents.SESSIONS / f"{sid}.json").write_text(json.dumps({"sessionId": sid, "nameSource": "derived"}))
+        board.refresh()
+        deadline = time.monotonic() + 5
+        detail = keyed(get, "agent/notes.json", deadline)
+        assert detail["request"] == "Read the recipe notes" and detail["message"] == "Reply"
+        detail = keyed(get, "agent/oversized.json", deadline)
+        assert detail["title"] == "First request headline"
+        assert "request" not in detail and detail["message"] == "Working"

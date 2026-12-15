@@ -973,3 +973,28 @@ def test_a_path_of_the_start_folder_is_looked_up_once_per_record():
         with mock.patch.object(agents, "project", lambda c: calls.append(c) or real(c)):
             assert agents.recent_projects(log) == [["start"]]
         assert len(calls) == 1, calls
+
+
+def test_panel_cleaning():
+    from clean import panel_text, request_text, title_pair
+    assert title_pair("-" * 24 + " words", True) == (None, None)
+    for n in (59, 60, 61, 4000):
+        assert title_pair("x" * n, True)[1] == ("x" * n if n <= 60 else "x" * 59 + "…")
+    assert request_text("Compare https://bot:fake@reports.example/path?q=hidden with the old schedule.") == "Compare reports.example with the old schedule."
+    assert request_text("Read the notes\nCheck the recipe") == "Read the notes"
+    assert panel_text("Read reports.example", "Read reports.example", "Read reports…") == {"title": "Read reports.example"}
+
+
+def test_panel_title_selection():
+    title = "Review recipe import before the community cookbook goes live"
+    with tempfile.TemporaryDirectory() as tmp:
+        assert first_name(tmp, [user(title)]) == "Review recipe import…"
+        assert agents.detail("n1")["title"] == title and "request" not in agents.detail("n1")
+        log = agents.transcript("n1")
+        late(log, {"type": "ai-title", "aiTitle": title}, {"type": "ai-title", "aiTitle": "-" * 24 + " words"})
+        assert (agents.detail("n1")["name"], agents.detail("n1")["title"]) == ("Review recipe import…", title)
+        late(log, {"type": "custom-title", "customTitle": "My cookbook"})
+        assert agents.detail("n1")["title"] == "My cookbook"
+        log.write_text(compact(user("New recipe")) + "\n")
+        assert agents.detail("n1")["title"] == "New recipe"
+        assert first_name(tmp, [user(title)], source="user", sid="explicit") == agents.detail("explicit")["title"] == "app-0b"

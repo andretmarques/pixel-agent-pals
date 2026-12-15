@@ -102,6 +102,18 @@ def snapshot():
             "rooms": [{"project": name, "agents": rows} for name, rows in with_leads(rooms).items()]}
 
 
+RECIPE_TITLE = "Review recipe import before the community cookbook goes live"
+RECIPE_REPLY = "The importer read all 12 recipe cards."
+RECIPE_REQUESTS = {
+    "claude": "Check the quantities on the twelve imported cards",
+    "codex": "Compare cup and gram conversions before publishing",
+}
+
+
+def recipe_text(provider):
+    return {"title": RECIPE_TITLE, "request": RECIPE_REQUESTS[provider], "message": RECIPE_REPLY}
+
+
 def detail(agent_id):
     now = clock()
     for i, (_, _, _, _, _, _, _, story, *_) in enumerate(CAST):
@@ -109,9 +121,11 @@ def detail(agent_id):
             agent = _agent(i, now)
             if CAST[i] in ROBOTS:
                 steps = ["Running checks", "Editing routes.py"] if i == 6 else []
-                return {**agent, "steps": steps, "message": "The river route avoids the steepest hill." if i == 6 else None}
+                return {**agent, "steps": steps, "message": "The river route avoids the steepest hill." if i == 6 else None,
+                        **(recipe_text("codex") if i == 10 else {})}
             steps = [agent["activity"] or "Commit the change"] + [text for _, state, text in story[::-1] if state == "Working" and text != agent["activity"]]
             return {**agent, "steps": steps + ["Run the tests", "Reading README.md", "Look at how the project is set up"],
                     "message": "The layout works at all three widths now. One thing is left to decide before I finish: on a phone the crater photo pushes the sign-up button below the first screen."
-                    if i == 1 else "The first part is done and its tests pass. I'm moving on to the next task in the list."}
+                    if i == 1 else "The first part is done and its tests pass. I'm moving on to the next task in the list.",
+                    **(recipe_text("claude") if i == 5 else {})}
     return None

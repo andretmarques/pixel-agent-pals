@@ -111,7 +111,6 @@ def hero(browser):
 
 RECIPE_THREAD = "019abcd0-1234-7123-89ab-0123456789ab"
 RECIPE_TITLE = "Review recipe import"
-RECIPE_REPLY = "The importer read all 12 recipe cards."
 RECIPE_PULL = "https://github.com/orchard/recipe-box/pull/42"
 APPROVAL = "Run the recipe conversion tests?"
 
@@ -169,11 +168,11 @@ class RecipeGallery:
         for row in rows:
             if row["id"] == agent_id:
                 steps = ["Check the recipe cards"] if self.scene == "claude" else []
-                message = RECIPE_REPLY if self.scene in ("claude", "codex") else None
+                fields = demo.recipe_text(self.scene) if self.scene in ("claude", "codex") else {"message": None}
                 if self.scene == "codex":
                     steps = ["Running checks", "Editing units.py"]
-                    return codex.detail(agent_id, {agent_id: (row, None, [], steps, message)})
-                return {**row, "steps": steps, "message": message}
+                    return codex.detail(agent_id, {agent_id: (row, None, [], steps, fields["message"], fields)})
+                return {**row, "steps": steps, **fields}
         return None
 
 
@@ -189,11 +188,11 @@ def recipe_page(browser, width, height, ids, **options):
 
 def recipe_panel(browser, scene, agent_id, model, helper_model, name):
     server.source = RecipeGallery(scene)
-    height = 840 if scene == "codex" else 600
+    height = 960 if scene == "codex" else 720
     page = recipe_page(browser, 944, height + 56, [agent_id])
     page.locator(f'.plate[data-open="{agent_id}"]').click()
     panel = page.get_by_role("dialog")
-    panel.get_by_role("heading", name=RECIPE_TITLE, exact=True).wait_for()
+    panel.get_by_role("heading", name=demo.RECIPE_TITLE, exact=True).wait_for()
     helpers = panel.locator("section").filter(has=page.get_by_role("heading", name="Helpers", exact=True))
     helpers.get_by_text("Pip", exact=True).wait_for()
     assert helpers.locator("li div").all_text_contents() == ["Pip"]
@@ -213,8 +212,9 @@ def recipe_panel(browser, scene, agent_id, model, helper_model, name):
         assert link.get_attribute("href") == "codex://threads/" + agent_id
         assert panel.get_by_text("Opens in ChatGPT desktop on this device. If nothing opens, "
                                  "find this thread in Codex on the original computer.", exact=True).is_visible()
-    panel.get_by_role("heading", name="Last message", exact=True).wait_for()
-    assert panel.locator(".said").inner_text() == RECIPE_REPLY
+    for heading, value in (("Working on", demo.RECIPE_REQUESTS[scene]), ("Last message", demo.RECIPE_REPLY)):
+        section = panel.locator("section").filter(has=page.get_by_role("heading", name=heading, exact=True))
+        assert section.locator(".said").inner_text() == value
     panel.evaluate("""async node => {
         await Promise.all(node.getAnimations().map(animation => animation.finished));
     }""")

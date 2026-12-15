@@ -3,7 +3,7 @@ from pathlib import Path
 import re
 
 import clean, shell
-from common import _items, _message, _number, _uses
+from common import _items, _message, _number, _uses, parse
 
 
 PLAN_TOOLS = {"mcp__ccd_turn__update_plan", "TodoWrite"}
@@ -126,3 +126,87 @@ def context(turns):
             if used:
                 return round(min(1, used / (CONTEXT if used <= CONTEXT else LARGE_CONTEXT)), 2)
     return None
+
+
+def panel_fields(turns):
+    steps, message = [], None
+    for turn in reversed(turns):
+        if turn.get("type") != "assistant":
+            continue
+        for item in reversed(_items(turn)):
+            if item.get("type") == "tool_use" and len(steps) < STEP_LIMIT and isinstance(item.get("name"), str):
+                steps.append(describe_tool(item))
+            elif item.get("type") == "text" and message is None and isinstance(item.get("text"), str):
+                message = item["text"][:600]
+    return steps, message
+
+
+def claude_request(rec, *, naming=True):
+    if (not isinstance(rec, dict) or rec.get("type") != "user"
+            or any(rec.get(k) for k in ("isSidechain", "isCompactSummary", "isVisibleInTranscriptOnly"))):
+        return None, None
+    items = _items(rec)
+    said = "\n".join(i["text"] for i in items if i.get("type") == "text" and isinstance(i.get("text"), str))
+    leading = said.lstrip()
+    if rec.get("isMeta") and not (leading.startswith("<relay") and "<note>" in said):
+        return None, None
+    desk = clean._condense(clean._headline(clean._asked(said))) if naming else None
+    role = _message(rec).get("role", "user")
+    if role != "user" or rec.get("isSynthetic") or any(i.get("type") in ("tool_use", "tool_result") for i in items):
+        return desk, None
+    if rec.get("isMeta"):
+        relay, end, _ = leading.partition("</relay>")
+        tag = clean.TAG.match(relay)
+        if not (end and tag and tag[1] == "relay" and re.search(r"<note>[\s\S]*?</note>", relay[tag.end():])):
+            return desk, None
+    return desk, clean.request_text(said)
+
+
+def codex_first(item):
+    content = item.get("content")
+    if item.get("type") != "UserMessage" or not isinstance(content, list):
+        return None
+    said = "\n".join(c["text"] for c in content if isinstance(c, dict) and isinstance(c.get("text"), str))
+    return clean._condense(clean._headline(clean._asked(said))) or None
+
+
+def codex_request(item):
+    if item.get("type") != "UserMessage":
+        return None
+    content = item.get("content")
+    if not isinstance(content, list):
+        return None
+    return clean.request_text("\n".join(c["text"] for c in content
+                                       if isinstance(c, dict) and c.get("type") == "text" and isinstance(c.get("text"), str)))
+
+
+def codex_head(lines, split, no_request):
+    first, asked, first_title, latest = {}, None, None, None
+    for line in lines:
+        if first and (no_request or asked is not None and not split):
+            break
+        user_record = b'"UserMessage"' in line
+        if not user_record and (first and split or b'"turn_context"' not in line):
+            continue
+        try:
+            rec = parse(line)
+        except ValueError:
+            continue
+        if not isinstance(rec, dict) or not isinstance(rec.get("payload"), dict):
+            continue
+        payload = rec["payload"]
+        if rec.get("type") == "turn_context":
+            first = first or payload
+            continue
+        item = payload.get("item")
+        if not isinstance(item, dict):
+            continue
+        headline = (codex_request(item) if (split or asked is None)
+                    and rec.get("type") == "event_msg" and payload.get("type") == "item_completed" else None)
+        if asked is None:
+            asked = codex_first(item)
+            if asked is not None:
+                first_title = headline
+        if split and headline:
+            latest = headline
+    return asked, first, first_title, latest
