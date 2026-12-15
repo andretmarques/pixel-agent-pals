@@ -58,7 +58,7 @@ class CodexChecks(unittest.TestCase):
             src, dst = [os.open(parent, os.O_RDONLY | os.O_DIRECTORY) for parent in parents]
             stack.callback(os.close, src)
             stack.callback(os.close, dst)
-            for name, error in ((".codex", 0), (".codex", errno.ENOTSUP),
+            for name, error in ((".codex", 0), (".codex", errno.EEXIST), (".codex", errno.ENOTSUP),
                                 *((leaf, errno.EEXIST) for leaf in PUBLICATION)):
                 for parent in parents:
                     (parent / name).write_bytes(parent.name.encode())
@@ -404,8 +404,7 @@ class CodexChecks(unittest.TestCase):
     def codex_installed(self, *, mixed=False):
         runtime = self.runtime
         runner, answers = self.installed()
-        cases = ("claude", "codex") if mixed else ("codex",)
-        runner.cases = tuple(runtime.r.CASES[name] for name in cases)
+        runner.cases = (runtime.r.CASES["claude"], runtime.r.CASES["codex"]) if mixed else (runtime.r.CASES["codex"],)
         path = f"{runner.stub.parent}:/usr/bin:/bin" if mixed else "/usr/bin:/bin"
         if not mixed:
             runner.stub.unlink()
@@ -427,9 +426,8 @@ class CodexChecks(unittest.TestCase):
                 home.mkdir()
                 with patch.object(self, "root", home):
                     runner, answers = self.codex_installed(mixed=mixed)
-                explicit = plistlib.loads(runner.plist.read_bytes())["EnvironmentVariables"]
                 path = f"{runner.stub.parent}:/usr/bin:/bin" if mixed else "/usr/bin:/bin"
-                self.assertEqual(explicit, {"PATH": path})
+                self.assertEqual(plistlib.loads(runner.plist.read_bytes())["EnvironmentVariables"], {"PATH": path})
                 self.check_job(runner, answers)
 
     def check_job(self, runner, answers):
@@ -503,18 +501,20 @@ class CodexChecks(unittest.TestCase):
         with patch.object(runtime.fixtures, "rename_exclusive", side_effect=move), \
              patch.object(os, "rename", side_effect=AssertionError("ordinary fixture publication rename")), \
              patch.object(os, "replace", side_effect=scratch_replace), patch.object(runtime.r, "write_inputs", side_effect=write):
-            yield attempted
-        if isinstance(scenario, tuple):
-            mode, name = scenario
-            leaves = list(PUBLICATION) if runner.mixed else list(PUBLICATION)[2:]
-            count = leaves.index(name) if mode == "EEXIST" else 2 if runner.mixed and PUBLICATION[name] == ".codex" else 0
-            self.assertEqual([leaf for leaf, *_ in attempted], leaves[:count + (mode == "EEXIST")])
-            self.assertEqual([path.name for path in completed], leaves[:count])
-            target = runner.home / PUBLICATION[name] / name
-            if mode == "occupied":
-                self.assertEqual(runtime.pin(target, stat.S_ISREG), occupied[target])
-            else:
-                self.assertFalse(os.path.lexists(target))
+            try:
+                yield attempted
+            finally:
+                if isinstance(scenario, tuple):
+                    mode, name = scenario
+                    leaves = list(PUBLICATION) if runner.mixed else list(PUBLICATION)[2:]
+                    count = leaves.index(name) if mode == "EEXIST" else 2 * (runner.mixed and PUBLICATION[name] == ".codex")
+                    self.assertEqual([leaf for leaf, *_ in attempted], leaves[:count + (mode == "EEXIST")], "attempted publication moves")
+                    self.assertEqual([path.name for path in completed], leaves[:count])
+                    target = runner.home / PUBLICATION[name] / name
+                    if mode == "occupied":
+                        self.assertEqual(runtime.pin(target, stat.S_ISREG), occupied[target])
+                    else:
+                        self.assertFalse(os.path.lexists(target))
         for path, (kind, saved) in completed.items():
             displaced = next((ancestor for ancestor in path.parents if ancestor.is_symlink()), None)
             if displaced:
@@ -602,8 +602,8 @@ class CodexChecks(unittest.TestCase):
                                 answers[pid] = 0, answers[pid][1].replace(b"08:09:10", b"08:09:11"), b""
                         return "application/json", json.dumps(frame).encode()
                     elif path == route:
-                        self.assertEqual(status, 200 if empty_detail else 404)
-                        if empty_detail:
+                        self.assertEqual(status, 200 if (source / "sessions").exists() else 404)
+                        if status == 200:
                             details.append(dict(panel, message=earlier_reply) if scenario == "old reply" else panel)
                             return "application/json", json.dumps(details[-1]).encode()
                         empty_detail = True
@@ -799,8 +799,7 @@ class CodexChecks(unittest.TestCase):
                 final = (claude / "listing-final.json").read_bytes()
                 self.assertEqual([self.listing_bytes(claude) for _ in range(2)], [final, final])
                 self.assertEqual(self.listing_bytes(claude, reject=True), b"")
-                listing, = json.loads(final)
-                self.assertEqual(listing["cwd"], str(garden))
+                self.assertEqual([row["cwd"] for row in json.loads(final)], [str(garden)])
             else:
                 expected = FileExistsError if isinstance(scenario, tuple) and scenario[0] == "EEXIST" else {
                     "swapped message": ValueError, "earlier message": ValueError, "frozen": TimeoutError
