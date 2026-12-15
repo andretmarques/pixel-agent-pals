@@ -1,4 +1,4 @@
-"""Check the first single-tool install on a dedicated hosted Ubuntu account."""
+"""Check clean Claude Code, Codex and combined installs on a dedicated hosted Ubuntu account."""
 import errno
 import hashlib
 import http.client
@@ -31,7 +31,7 @@ PYTHON = "/usr/bin/python3"
 UNIT = "pixel-agent-pals.service"
 PREFIX = "pixel-agent-pals/"
 FIXTURE_STAGES = ("install", "service", "assets", "empty", "desk", "reply", "denials", "reopen", "uninstall")
-FIXTURE_SWITCHES = {"codex": "--fixture", "claude": "--claude"}
+FIXTURE_SWITCHES = {"codex": "--fixture", "claude": "--claude", "both": "--both"}
 SIGNALS = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
 retirement_deadline = None
 command_env = {"PATH": SYSTEM_PATH}
@@ -253,7 +253,7 @@ def provision(account: Account) -> None:
 
 def fixture_env(account, mode=None):
     path = f"{account.home}/.local/bin:{SYSTEM_PATH}"
-    if mode == "claude":
+    if mode in ("claude", "both"):
         path = f"{account.home / CLAUDE_FIXTURE_BIN}:{path}"
     return {
         "HOME": str(account.home), "USER": account.name, "LOGNAME": account.name,
@@ -511,7 +511,7 @@ def saved_link(output):
     return port, key
 
 
-def install(archive: Path, case: Case) -> tuple[int, str]:
+def install(archive: Path, banner: bytes) -> tuple[int, str]:
     script = Path.home() / "install.sh"
     with script.open("xb") as file:
         file.write(archive_member(archive, "install.sh"))
@@ -519,7 +519,7 @@ def install(archive: Path, case: Case) -> tuple[int, str]:
                  env={**command_env, "PIXEL_AGENT_PALS_SOURCE": archive.as_uri()}, timeout=90)
     discovery = [line for line in result.stdout.splitlines()
                  if line.startswith((b"It shows your ", b"Neither Claude Code nor Codex"))]
-    require(discovery == [case.banner])
+    require(discovery == [banner])
     return saved_link(result.stdout)
 
 
@@ -687,10 +687,10 @@ def write_inputs(inputs):
         new.replace(path)
 
 
-def desk_matches(row, case):
-    desks = [desk for room in row["rooms"] for desk in room["agents"]]
-    return (len(desks) == 1 and not row["home"] and
-            (desks[0]["id"], desks[0]["name"], desks[0]["family"]) == (case.sid, case.name, case.family))
+def desk_matches(row, case, *others):
+    desks = sorted((desk["id"], desk["name"], desk["family"])
+                   for room in row["rooms"] for desk in room["agents"])
+    return not row["home"] and desks == sorted((item.sid, item.name, item.family) for item in (case, *others))
 
 
 def check_detail(detail: dict, case: Case) -> None:
@@ -701,13 +701,22 @@ def check_detail(detail: dict, case: Case) -> None:
 
 def read_detail(port, key, deadline, case):
     _, body = fetch(port, key, f"agent/{case.sid}.json", deadline)
-    check_detail(json.loads(body), case)
+    detail = json.loads(body)
+    check_detail(detail, case)
+    return detail
 
 
-def observe(port: int, key: str, archive: Path, case: Case) -> dict[Path, bytes]:
+def read_replies(port, key, deadline, cases):
+    for case in cases:
+        detail = read_detail(port, key, deadline, case)
+        require(all(other.reply not in json.dumps(detail) for other in cases if other is not case))
+
+
+def observe(port: int, key: str, archive: Path, cases: tuple[Case, ...]) -> dict[Path, bytes]:
     home = Path.home()
-    claude_only = case is CASES["claude"]
-    detail_path = f"agent/{case.sid}.json"
+    case = cases[0]
+    both = len(cases) == 2
+    detail_paths = tuple(f"agent/{item.sid}.json" for item in cases)
     with stage("assets"):
         deadline = time.monotonic() + 12
         for path in ("", "scan"):
@@ -720,41 +729,56 @@ def observe(port: int, key: str, archive: Path, case: Case) -> dict[Path, bytes]
         while True:
             empty = state(port, key, deadline, case)
             require(empty["rooms"] == empty["home"] == [])
+            if both:
+                require(all(item.reply not in json.dumps(empty) for item in cases))
             if empty["now"] is not None:
                 break
             pause(deadline)
-        if claude_only:
+        if case is CASES["claude"]:
             claude = home / ".claude"
             marker = claude / "listing-called"
             require(present(marker) and marker.read_bytes().startswith(b"called\n"))
-            require((claude / "listing.json").read_bytes() == b"[]" and not any((claude / "projects").iterdir())
-                    and not present(home / ".codex"))
-            fetch(port, key, detail_path, deadline, status=404)
+            require((claude / "listing.json").read_bytes() == b"[]" and not any((claude / "projects").iterdir()))
+            require(not any((home / ".codex").iterdir()) if both else not present(home / ".codex"))
+            for path in detail_paths:
+                fetch(port, key, path, deadline, status=404)
     with stage("desk"):
-        inputs = seed_claude(home) if claude_only else seed(home)
-        deadline = time.monotonic() + 25
-        while True:
-            row = state(port, key, deadline, case)
-            require(row["now"] is not None and row["now"] >= empty["now"] and not row["home"])
-            if row["rooms"]:
-                require(row["now"] > empty["now"] and desk_matches(row, case))
-                break
-            pause(deadline)
+        inputs = {}
+        previous = empty["now"]
+        for index, item in enumerate(cases):
+            inputs.update(seed_claude(home) if item is CASES["claude"] else seed(home))
+            deadline = time.monotonic() + 25
+            while True:
+                row = state(port, key, deadline, case)
+                now = row["now"]
+                require(now is not None and now >= previous and not row["home"])
+                if both:
+                    require(all(item.reply not in json.dumps(row) for item in cases))
+                if desk_matches(row, *cases[:index + 1]):
+                    require(now > previous)
+                    previous = now
+                    break
+                require(desk_matches(row, *cases[:index]) if index else not row["rooms"])
+                previous = now
+                pause(deadline)
+            if index + 1 < len(cases):
+                detail = read_detail(port, key, deadline, item)
+                require(cases[index + 1].reply not in json.dumps(detail))
     with stage("reply"):
-        read_detail(port, key, deadline, case)
+        read_replies(port, key, deadline, cases)
     with stage("denials"):
         wrong = ("B" if key[0] == "A" else "A") + key[1:]
         deadline = time.monotonic() + 10
-        for path in ("", "scan", "state.json", detail_path):
+        for path in ("", "scan", "state.json", *detail_paths):
             fetch(port, wrong, path, deadline, status=404)
     return inputs
 
 
-def reopen(port: int, key: str, pid: int, case: Case) -> None:
+def reopen(port: int, key: str, pid: int, cases: tuple[Case, ...]) -> None:
     home = Path.home()
     _, cli, _, _ = service_paths(home)
     missing = (home / "absent-codex", home / "absent-claude")
-    absent = (*missing, home / ".codex") if case is CASES["claude"] else missing
+    absent = (*missing, home / ".codex") if cases == (CASES["claude"],) else missing
     require(not any(present(path) for path in absent))
     proc_env = Path(f"/proc/{pid}/environ")
     before = proc_env.read_bytes()
@@ -766,9 +790,11 @@ def reopen(port: int, key: str, pid: int, case: Case) -> None:
     previous = None
     while True:
         require(main_pid(deadline) == pid)
-        row = state(port, key, deadline, case)
-        require(row["now"] is not None and desk_matches(row, case))
-        read_detail(port, key, deadline, case)
+        row = state(port, key, deadline, cases[0])
+        require(row["now"] is not None and desk_matches(row, *cases))
+        if len(cases) == 2:
+            require(all(case.reply not in json.dumps(row) for case in cases))
+        read_replies(port, key, deadline, cases)
         if previous is None:
             previous = row["now"]
         elif row["now"] > previous:
@@ -809,7 +835,8 @@ def uninstall(port: int, pid: int, inputs: dict[Path, bytes]) -> None:
 def fixture(mode) -> None:
     home = Path.home()
     archive = home / "source.tar.gz"
-    case = CASES[mode]
+    cases = (CASES["claude"], CASES["codex"]) if mode == "both" else (CASES[mode],)
+    banner = b"It shows your Claude Code agents and Codex sessions." if mode == "both" else cases[0].banner
     inputs = {}
     with stage("install"):
         require(not any(present(path) for path in (*service_paths(home), home / ".codex", home / ".claude", home / ".claude.json")))
@@ -818,15 +845,15 @@ def fixture(mode) -> None:
             Path("/opt/homebrew/bin/claude"), Path("/usr/local/bin/claude"))))
         unit = unit_properties("LoadState", "ActiveState")
         require(unit == {"LoadState": "not-found", "ActiveState": "inactive"})
-        if mode == "claude":
+        if CASES["claude"] in cases:
             require(all(name not in os.environ for name in ("CLAUDE_CONFIG_DIR", "CODEX_HOME")))
             inputs = prepare_claude(home)
-        else:
+        if CASES["codex"] in cases:
             (home / ".codex").mkdir(mode=0o700)
-        port, key = install(archive, case)
+        port, key = install(archive, banner)
     with stage("service"):
         pid = service(port)
-        if mode == "claude":
+        if CASES["claude"] in cases:
             unit_env = [line for line in service_paths(home)[2].read_bytes().splitlines()
                         if line.startswith(b"Environment=")]
             expected_path = b"PATH=" + os.fsencode(command_env["PATH"])
@@ -834,11 +861,13 @@ def fixture(mode) -> None:
             proc_env = Path(f"/proc/{pid}/environ").read_bytes().split(b"\0")
             require([entry for entry in proc_env if entry.startswith(b"PATH=")] == [expected_path]
                     and not any(entry.startswith((b"CODEX_HOME=", b"CLAUDE_CONFIG_DIR=")) for entry in proc_env))
+            if mode == "both":
+                require([entry for entry in proc_env if entry.startswith(b"HOME=")] == [b"HOME=" + os.fsencode(home)])
         require(main_pid(None) == pid)
-    inputs.update(observe(port, key, archive, case))
+    inputs.update(observe(port, key, archive, cases))
     with stage("reopen"):
         require(main_pid(None) == pid)
-        reopen(port, key, pid, case)
+        reopen(port, key, pid, cases)
     with stage("uninstall"):
         uninstall(port, pid, inputs)
         if mode == "claude":
@@ -872,7 +901,7 @@ def main():
             require(re.fullmatch(r"pals[a-f0-9]{12}", record.pw_name)
                     and Path.home() == Path(record.pw_dir) == Path("/home") / record.pw_name)
             account = Account(record.pw_name, uid, Path(record.pw_dir))
-            mode = "claude" if switch == FIXTURE_SWITCHES["claude"] else "codex"
+            mode = "codex" if switch == "--mixed" else next(mode for mode, flag in FIXTURE_SWITCHES.items() if flag == switch)
             env = fixture_env(account, mode)
             require(all(os.environ.get(name) == value for name, value in env.items()))
             command_env.update(env)
