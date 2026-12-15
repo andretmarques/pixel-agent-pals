@@ -19,7 +19,7 @@ const COATS = {
   opus: { body: '#e08763', hi: '#f0a282', lo: '#bf6745', hat: '#f7cb55', trim: '#b3322b' },
   sonnet: { body: '#55b8ab', hi: '#7acfc3', lo: '#3b9589', hat: '#a63d5f', trim: '#c9587c' },
   haiku: { body: '#f0bf57', hi: '#fad583', lo: '#cf9932', hat: '#4f9a42', trim: '#7cc267' },
-  lead: { body: '#a58fd8', hi: '#bdaae8', lo: '#8470bb', hat: '#5d5670', trim: '#f5c84f' },
+  lead: { body: '#a58fd8', hi: '#bdaae8', lo: '#8470bb', hat: '#cfd6da', trim: '#f5c84f' },
   'codex-astra': { body: '#31406a', hi: '#8aa3c8', lo: '#2a2f5e', hat: '#fff6d8', trim: '#8fe3ff', robot: ROBOT_SIZE },
   'codex-sol': { body: '#ffa12e', hi: '#ffd984', lo: '#d19a2c', hat: '#ffd36b', trim: '#d9473a', robot: ROBOT_SIZE },
   'codex-terra': { body: '#5fa85c', hi: '#8fd487', lo: '#3f7a41', hat: '#4a8c4b', trim: '#eef2f4', robot: ROBOT_SIZE },
@@ -87,7 +87,6 @@ function paintMascot(family, pose, frame, blink) {
   rect(c, x, y, w, 1, coat.hi);
   rect(c, x, y + h - 1, w, 1, coat.lo);
   rect(c, x + w - 1, y + 1, 1, h - 1, coat.lo);
-  if (family === 'lead') stamp(c, HEADSET, x - 1, y, coat);
 
   const armY = y + (small ? 2 : 3);
   if (pose === 'wave') {
@@ -101,6 +100,8 @@ function paintMascot(family, pose, frame, blink) {
     rect(c, x - 1, armY + 1, 1, 2, coat.body);
     rect(c, x + w, armY + 1, 1, 2, coat.lo);
   }
+
+  if (family === 'lead') stamp(c, HEADSET, x - 1, y, coat);
 
   const eyeY = y + (small ? 1 : 2), left = x + (small ? 1 : 2), right = x + w - (small ? 2 : 3);
   if (coat.robot) rect(c, x + 1, y + 1, 6, 4, INK);
