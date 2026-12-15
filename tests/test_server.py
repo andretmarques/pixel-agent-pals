@@ -134,7 +134,7 @@ def test_history_failure_keeps_the_page():
 
 def test_codex_refresh_publication():
     from test_agents import named, spawned as claude_spawned
-    from test_codex import codex_home, ev, running, spawned, write_log
+    from test_codex import asked, codex_home, ev, running, spawned, write_log
 
     now = int(time.time())
     with tempfile.TemporaryDirectory() as tmp, codex_home(tmp) as home, \
@@ -144,13 +144,19 @@ def test_codex_refresh_publication():
         transcript(root, "-x-app", "claude", [text("Claude A.")])
         listing = mock.Mock(return_value=[alpha])
         agents.listing = listing
-        path = write_log(home, "root", running(ev("task_complete", 5, last_agent_message="First reply.")), now)
+        index = home / "session_index.jsonl"
+        index.write_text('{"id":"root","thread_name":"Review the first recipe draft"}\n')
+        path = write_log(home, "root", running(asked("Count the first batch", 2),
+                                               ev("task_complete", 5, last_agent_message="First reply.")), now)
         helper = write_log(home, "helper", running(), now, spawned("root", "First helper"))
         board.refresh()
         good, old = board.shared["state"], agents.detail("root")
         assert old["message"] == "First reply." and old["subagents"][0]["name"] == "First helper"
 
-        write_log(home, "root", running(ev("task_complete", 5, last_agent_message="Second reply.")), now + 1)
+        assert (old.get("title"), old.get("request")) == ("Review the first recipe draft", "Count the first batch")
+        index.write_text('{"id":"root","thread_name":"Review the second recipe draft"}\n')
+        write_log(home, "root", running(asked("Count the second batch", 2),
+                                        ev("task_complete", 5, last_agent_message="Second reply.")), now + 1)
         write_log(home, "helper", running(), now + 1, spawned("root", "Second helper"))
         new = write_log(home, "new", running(), now)
         listing.return_value = []
@@ -195,6 +201,7 @@ def test_codex_refresh_publication():
         assert "error" not in board.shared["state"]
         fresh = agents.detail("root")
         assert fresh["message"] == "Second reply." and fresh["subagents"][0]["name"] == "Second helper"
+        assert (fresh["title"], fresh["request"]) == ("Review the second recipe draft", "Count the second batch")
         assert agents.detail("new") is not None and agents.detail("claude") is None
 
         new.unlink()
@@ -524,3 +531,451 @@ def test_discovery_permission_sources():
                     raise AssertionError("listing accepted an unreadable projects folder")
                 assert agents.detail("desk") is None
                 launch.assert_not_called()
+
+
+def test_keyed_panel_text():
+    from test_agents import user
+    from test_codex import asked, ev, spawned, write_log
+    from test_readme import keys_of
+    from test_refresh_availability import claude_log, keyed, studio
+
+    title = "Review recipe import before the community cookbook goes live"
+    request = "Compare https://bot:fake@reports.example/path?q=hidden with the old schedule."
+    with studio() as (root, home, run, get):
+        claude_log(root, run, root, [user("Check the draft"), user(request), text("First reply"),
+                                    {"type": "ai-title", "aiTitle": title}], sid="one")
+        agents.SESSIONS.mkdir(exist_ok=True)
+        (agents.SESSIONS / "one.json").write_text(json.dumps({"sessionId": "one", "nameSource": "derived"}))
+        write_log(home, "two", [asked("Check the draft"), asked(request, 2),
+                               ev("task_complete", 3, last_agent_message="Second reply")])
+        (home / "session_index.jsonl").write_text(json.dumps({"id": "two", "thread_name": title}) + "\n")
+        deadline = time.monotonic() + 5
+        assert get("agent/one.json", deadline)[0] == 404
+        board.refresh()
+        state = keyed(get, "state.json", deadline)
+        desks = {a["id"]: a["name"] for _, a in agents.people(state)}
+        assert not {"title", "request"} & keys_of(state)
+        pairs = []
+        for sid in ("one", "two"):
+            path = f"agent/{sid}.json"
+            detail = keyed(get, path, deadline)
+            values = [detail.get(k) for k in ("name", "title", "request", "message")]
+            pairs.append(values)
+            assert desks[sid] == values[0] == "Review recipe import…"
+            assert all(x not in json.dumps(detail) for x in ("bot:", "fake", "q=hidden", "/path"))
+            for key in ("wrong", ""):
+                assert get(path, deadline, key=key)[0] == 404
+        assert get("agent/unknown.json", deadline)[0] == 404
+        assert pairs == [["Review recipe import…", title, "Compare reports.example with the old schedule.", reply]
+                         for reply in ("First reply", "Second reply")]
+
+        # A second publication must preserve ownership when the desk names match.
+        other = title.replace("goes live", "is ready")
+        claude = agents.transcript("one")
+        claude.write_text("".join(json.dumps(record, separators=(",", ":")) + "\n" for record in
+                                [user(request.replace("reports.example", "cards.example")), text("New Claude reply"),
+                                 {"type": "ai-title", "aiTitle": other}]))
+        write_log(home, "helper", [asked("The helper’s hidden recipe request")], meta=spawned("two", "Pip"))
+        board.refresh()
+        first, second = [keyed(get, f"agent/{sid}.json", deadline) for sid in ("one", "two")]
+        assert (first["title"], first["request"], first["message"]) == (
+            other, "Compare cards.example with the old schedule.", "New Claude reply")
+        assert (second["title"], second["request"], second["message"]) == (
+            title, "Compare reports.example with the old schedule.", "Second reply")
+        assert second["subagents"][0]["name"] == "Pip" and not {"title", "request"} & keys_of(second["subagents"])
+        assert get("agent/helper.json", deadline)[0] == 404
+        state = keyed(get, "state.json", deadline)
+        assert not {"title", "request"} & keys_of(state)
+        for sample in (json.dumps(state), agents.HISTORY.read_text() if agents.HISTORY.exists() else ""):
+            assert all(value not in sample for value in (title, other, first["request"], second["request"]))
+
+
+def test_keyed_panel_paths():
+    import clean
+    from test_agents import user, within
+    from test_codex import asked, ev, write_log
+    from test_refresh_availability import claude_log, keyed, studio
+
+    title = "Read /api/exports/notes#title-fixture today"
+    request = "Open /api/exports/recipes?token=request-fixture today"
+    reply = "Reply /api/exports/recipes?token=reply-fixture"
+    with studio() as (root, home, run, get):
+        claude_log(root, run, root, [user(request), text(reply), {"type": "ai-title", "aiTitle": title}], sid="one")
+        (agents.SESSIONS / "one.json").write_text('{"sessionId":"one","nameSource":"derived"}')
+        write_log(home, "two", [asked(request), ev("task_complete", 3, last_agent_message=reply)])
+        (home / "session_index.jsonl").write_text(json.dumps({"id": "two", "thread_name": title}) + "\n")
+        board.refresh()
+        deadline = time.monotonic() + 5
+        desks = {a["id"]: a["name"] for _, a in agents.people(keyed(get, "state.json", deadline))}
+        for sid in ("one", "two"):
+            d = keyed(get, f"agent/{sid}.json", deadline)
+            assert d["name"] == desks[sid] == "Read notes#title-fixtur…"
+            assert d["message"] == (reply if sid == "one" else "Reply recipes?token=reply-fixture")
+            assert "title" not in d and "request" not in d, (sid, d)
+
+    link = "Open [/api/recipes?x=a/b](https://reports.example/a) today"
+    assert clean.title_text(link) is None
+    assert clean.request_text(link) == ""
+    assert clean.panel_text(clean.title_text("Read /a/notes#part"), clean.request_text("Read /b/notes?q=1"),
+                            "Desk") == {}
+    assert clean.panel_text(clean.title_text("Read /a/notes"), clean.request_text("Read /b/notes"),
+                            "Desk") == {"title": "Read notes"}
+
+    for value, title, headline in _panel_paths():
+        assert clean.title_text(value) == title, value
+        assert clean.request_text(value) == (headline or ""), value
+    with within(1):
+        for value, expected in (("[" * 100000 + "/api/recipes?q=x", None),
+                                ("/" * 100000 + "api/recipes?q=x", None),
+                                ('"/api/recipes?q=' + r'\"' * 50000, None),
+                                ('"/api/recipes?q=' + "'" * 100000, None)):
+            assert clean.title_text(value) == expected
+            assert clean.request_text(value) == (expected or "")
+
+
+def _panel_paths():
+    paths = [
+        ("///api/exports/notes?token=fixture", None),
+        ("///api/exports/notes#part", None),
+        ("///api/exports/recipes?token=fixture", None),
+        ("///api/recipes?token=fixture", None),
+        ("////api/recipes#fixture", None),
+        ("///api/exports/recipes?token=fixture-query", None),
+        ("////api/exports/recipes#fixture-query", None),
+        ("/api/http://foo?token=fixture", None),
+        ("/api/users:123?token=fixture&to=a@foo.example", None),
+        ("/api:exports/recipes?token=x@fixture-query.example", None),
+        ('"/api/recipes?next=a\'fixture-tail"', None),
+        ("'/api/recipes?next=a\"fixture-tail'", None),
+        ("/api/recipes?next=/a](/fixture-tail", None),
+        ("/api/recipes", "recipes"),
+        ('"./api/recipes?x=a b"', None),
+        ('"https://bot:fake@reports.example/path?q=x"', None),
+        ('"//bot:fake@reports.example/path?q=x"', None),
+        ('"bot:fa/ke?x#z@reports.example/path"', None),
+        ('"/api/bot:fake@reports.example/path?q=x"', None),
+        ('"/api/recipes?x=a"tail"', None),
+        ('("/my notes/recipes?x=a b")', None),
+        ("(/api/recipes?next=(a))", None),
+        ("/api/users:123?url=https://a@foo.example", None),
+        ("/api/recipes?next=/a](/fixture-tail)", None),
+        ("/api/recipes?x=a[abc](url)", None),
+        ('"/api/recipes?next=a\'fixture-tail', None),
+        ("'/api/recipes?next=a\"fixture-tail", None),
+        ("[/api/recipes?x=a/b](missing", None),
+        ('["/api/recipes?q=a tail"](url)', None),
+        ("[nested [label](/api/recipes?q=x)](url)", None),
+        ('"/api/recipes?q=a!"', None),
+        ("[/api/recipes?q=x](url)tail", None),
+        ("/bot:fa/ke?x#z@reports.example/path", None),
+        ("https://bot:fake@reports.example/path?q=x", "reports.example"),
+        ("//bot:fake@reports.example/path?q=x", None),
+        ("//reports.example/path?q=x", "//reports.example"),
+        ("/api/bot:fake@reports.example/path?q=x", None),
+        ("bot:fa/ke?x#z@reports.example/path", None),
+        ("user:p/ss@example.com/KEY", None),
+        ("u:p?s#s@a.co/KEY", None),
+    ]
+    decimal = str.maketrans({c: f"&#{ord(c)};" for c in "/?#:@&'\"]("})
+    for path, leaf in paths:
+        for form in (path, path.translate(decimal)):
+            for before, after in (("", ""), ("Open ", " today"), ("Read ", "")):
+                expected = before + leaf + after if leaf else None
+                yield before + form + after, expected, expected
+    for value in (
+        'Read "my notes/recipes?x=a b" today',
+        'Read "my notes/recipes#x=a b" today',
+        'Read "my notes/recipes?x=a" today',
+        'Open path="/api/recipes?x=a fixture" today',
+        'Open "/api/recipes?x=a\\" fixture" today',
+        'Open "https://reports.example/r?x=a fixture" today',
+        'Open "//reports.example/r?x=a fixture" today',
+        'Open "https://reports.example/path?q=one fixture-tail" today',
+        'Open "/api/recipes?q=one\\" fixture-tail" today',
+        'Open ([recipe](/api/recipes?q=fixture)) today',
+        'Open "/api/recipes?x=a\\" today',
+        'Open "/api/recipes?x=a\\\\" today',
+        'Open "//reports.example/r#one fixture" today',
+        'Open "//reports.example/r?x=a" today',
+        'Open ([recipe](/api/recipes?q=fixture))tail today',
+        'Open ([recipe](/api/recipes?q=fixture) today',
+        'Open "/api/recipes?q=' + "x" * 4001 + r'\" tail" today',
+        'Open "reports.example/r?x=a，fixture" today',
+        'Open "reports.example /r?x=a fixture" today',
+        'Open " reports.example/r?x=a fixture" today',
+        "Open ([recipe notes](/api/recipes?q=x today",
+        r"Open \[recipe](/api/recipes?q=x) today",
+        "Don't skip /api/recipes?q=x today",
+        "Open [see /api/recipes?x=a/b](https://reports.example/a) today",
+        "Open [/api/recipes?x=a/b](https://reports.example/a) today",
+        "Open /api/recipes?x=a. Next task",
+        "Open /api/recipes?x=a! Next task",
+        'Open "https://reports.example/path fixture" today',
+        'Open " https://reports.example/path " today',
+        'Open "bot:fake@reports.example#one fixture-tail" today',
+        "Open &ldquo;/api/recipes?q=one fixture-tail&rdquo; today",
+        'Open path = "/api/recipes?q=one fixture-tail" today',
+        'Open "[recipe](/api/recipes?q=fixture)" today',
+        "Open [[recipe](/api/recipes?q=one)] today",
+        "Open [recipe](/api/recipes?q=one)… today",
+        "Open ([recipe](/api/recipes?q=fixture), today",
+        "Review the developers' /api/recipes?q=fixture today",
+        "Open “https://reports.example/path” today",
+        "Open ‘/api/recipes’ today",
+        "Open 'https://reports.example/path' today",
+        "Open `/api/recipes` today",
+        "Open path= /api/recipes today",
+        "Open path =/api/recipes today",
+        "Open path=/api/recipes today",
+        'Open "[recipe](/api/recipes)" today',
+        "Open /api/recipes#part today",
+        "Open bot:fake@reports.example#one today",
+        "Open reports.example?q=fixture today",
+        "Open //reports.example#fixture today",
+        "Open " + "x" * 4001 + " /api/recipes#part today",
+        "Open https://reports.example/path https://other.example/path today",
+        "Open https://bot: fake@reports.example/path today",
+        "Open https: //reports.example/path today",
+        "Open reports.example /api/recipes today",
+        "Open //reports/path today",
+        "Open [recipe\tlabel](/api/recipes) today",
+        "Open [recipe](bot:fake@reports.example/path) today",
+        "Open [reports.example/path](/api/recipes) today",
+        "Open [www.reports.example](/api/recipes) today",
+        'Open "www.reports.example" today',
+        "Open /api/recipes\x0b.com?q=fixture today",
+        " " * 20 + "Read " + "x " * 1990 + "[recipe notes](/api/recipes) today",
+        "Open <relay><note>Fixture metadata</note></relay> today",
+        "Open &lt;relay&gt;&lt;note&gt;Fixture metadata&lt;/note&gt;&lt;/relay&gt; today",
+    ):
+        yield value, None, None
+        yield value.translate(decimal), None, None
+    for value, title, headline in (
+        ("Open [recipe notes](https://bot:fake@reports.example/path?q=x) today",
+         "Open [recipe notes](reports.example) today", "Open recipe notes today"),
+        ("Open https://reports.example/path today", "Open reports.example today", "Open reports.example today"),
+        ("Open https://reports.example?q=fixture today", "Open reports.example today", "Open reports.example today"),
+        ("Open https://reports.example#fixture today", "Open reports.example today", "Open reports.example today"),
+        ("Open https://localhost/path today", "Open localhost today", "Open localhost today"),
+        ("Open [recipe](https://reports.example?q=fixture), today",
+         "Open [recipe](reports.example), today", "Open recipe, today"),
+        ("Open https://reports.example/path?", "Open reports.example?", "Open reports.example?"),
+        ("Open bot:fake@reports.example today", "Open reports.example today", "Open reports.example today"),
+        ("Review the developers' /api/recipes today", "Review the developers' recipes today",
+         "Review the developers' recipes today"),
+        ("Open [recipe](/api/recipes)… today", "Open [recipe](recipes)… today", "Open recipe… today"),
+        ("Open [recipe](/api/recipes), today", "Open [recipe](recipes), today", "Open recipe, today"),
+        ("Open [/api/recipes](/api/notes) today", "Open [recipes](notes) today", "Open recipes today"),
+    ):
+        yield value, title, headline
+        yield value.translate(decimal), title, headline
+    for value in ("Don't skip this", "Review the developers' recipes today", 'Read "recipe notes" today',
+                  "Read <b>recipe</b> today", "Read the notes: try again"):
+        yield value, value, value
+        yield value.translate(decimal), value, value
+    for mark in ("&#35;", "&#x23;", "&#63;", "&amp;#63;", "&#6\u200b3;"):
+        yield "Open /api/recipes" + mark + "fixture today", None, None
+    for path in (
+        "&quot;/api/recipes?x=a' tail&quot;",
+        '&#39;/api/recipes?x=a" tail&#39;',
+        "/api/recipes?next=/a&#93;&#40;/fixture-tail",
+        "/api/users:123?to=a&#64;foo.example",
+        "/api/recipes?x=a, then read /api/notes#f",
+        "/api/recipes?x=" + "a" * 4001 + "@foo.example",
+    ):
+        yield "Open " + path + " today", None, None
+
+
+def test_keyed_panel_controls():
+    import clean
+
+    phrase = "Review recipe import before the community cookbook goes live."
+    address = "https://bot:fake@reports.example/path?q=hidden"
+    splits = ("\t", "\r", "\n", "&#9;", "&#x09;", "&Tab;", "&NewLine;", "&amp;#9;", "&#x2028;",
+              "&amp;#x09;", "&#\u200b9;", "\x0b", "&#11;", "&#27;[31", "&amp;amp;#9;", "&#x;")
+    cases = [(phrase + " Check " + address.replace("fake", f"fa{mark}ke"), None) for mark in splits]
+    cases += [(phrase + " Check " + address[:i] + "\t" + address[i:], None) for i in (2, 9, address.index("@"))]
+    cases += [(phrase + " Check bot:fa\n" + "k" * clean.PREFIX + "@reports.example", None),
+              (phrase + " Read user\t" + "x" * clean.PREFIX + "@reports.example", None),
+              (phrase + " " + "x" * clean.PREFIX + " " + address.replace("fake", "fa\nke"), None)]
+    cases += [("Check " + address.replace("fake", f"fa{mark}ke") + " today", "Check reports.example today")
+              for mark in ("\x1b[31m", "\x9b31m", "&#27;[31m", "&#x9b;31m", "\x07", "\u202e")]
+    cases += [("Open /api/exports/recipes" + suffix + " today", None)
+              for suffix in ("?token=fixture", "#part", "?x=a/b#part", "&#63;x=value", "?x=" + "a" * clean.PREFIX,
+                             "?next=https://reports.example/path", "?to=reader@example.org", "#part_")]
+    cases += [('Open "/my notes/recipes?x=a/b" today', None),
+              ("Open '~/my notes/recipes#part' today", None),
+              ("Open (/api/recipes?x=a/b), today", None),
+              ("Open `/api/recipes#part` today", None),
+              ("Open ./api/recipes?x=1 today", None),
+              ("Open api//recipes?x=1 today", None),
+              ("Open recipes/list#part today", None),
+              ("Open /recipes?x=1 today", None),
+              ("Open reports.example/path?q=x today", "Open reports.example today"),
+              ("Open //reports.example/path?q=x today", "Open //reports.example today"),
+              ("Open ///api/exports/recipes?token=fixture today", None),
+              ("Open bot:fa/ke?x#z@reports.example/path today", None),
+              ("Open /api/recipes_?", "Open recipes_?"),
+              ("Which recipe?", "Which recipe?"), ("Read # Notes today", "Read # Notes today"),
+              ("Open /local/notes/recipe.md today", "Open recipe.md today"),
+              ("check " * 800, ("check " * 9).strip() + "…"), ("x" * 4001, "x" * 59 + "…")]
+    cases += [("x" * n, "x" * n if n <= 60 else "x" * 59 + "…") for n in (59, 60, 61, 4000)]
+    matrix = [(value, expected, expected) for value, expected in cases] + list(_panel_paths())
+    for start in range(0, len(matrix), 50):
+        _check_panel_fields(matrix[start:start + 50], phrase)
+
+
+def _check_panel_fields(cases, phrase):
+    from test_agents import compact, user
+    from test_codex import asked, item, write_log
+    from test_refresh_availability import claude_log, keyed, studio
+
+    with studio() as (root, home, run, get):
+        deadline = time.monotonic() + 10
+        path = claude_log(root, run, root, [], sid="one")
+        (agents.SESSIONS / "one.json").write_text('{"sessionId":"one","nameSource":"derived"}')
+        index = home / "session_index.jsonl"
+        for field in ("title", "request", "fallback", "previous"):
+            previous = field == "previous"
+            rows = [("/api/http://foo?token=fixture", None, "Earlier request")] if previous else cases
+            for value, heading, headline in rows:
+                expected = heading if field == "title" else headline
+                broken = "\n" in value and "fake" not in value and "fa\nke" in value and field == "request"
+                blocks = ([{"type": "text", "text": part} for part in value.split("\n")] if broken else None)
+                claude_user = user(blocks if blocks is not None else value)
+                codex_user = item("UserMessage", 1, content=blocks) if blocks is not None else asked(value)
+                title = value if field == "title" else phrase
+                records = [user("Safe request")] if field == "title" else [claude_user]
+                codex_records = [asked("Safe request")] if field == "title" else [codex_user]
+                if previous:
+                    records.insert(0, user("Earlier request"))
+                    codex_records.insert(0, asked("Earlier request"))
+                if field != "fallback":
+                    records.append({"type": "ai-title", "aiTitle": title})
+                    index.write_text(json.dumps({"id": "two", "thread_name": title}) + "\n")
+                else:
+                    index.write_text('{"id":"two","thread_name":"---"}\n')
+                path.write_text("")
+                agents.follow(path)
+                path.write_text("".join(compact(record) + "\n" for record in records))
+                write_log(home, "two", codex_records, time.time())
+                board.refresh()
+                for sid in ("one", "two"):
+                    detail = keyed(get, f"agent/{sid}.json", deadline)
+                    key = "request" if field in ("request", "previous") else "title"
+                    assert (key in detail) == (expected is not None) and detail.get(key) == expected, (
+                        sid, field, value[:100], detail.get(key), expected)
+                    if field == "title":
+                        assert detail["request"] == "Safe request"
+                    if field in ("request", "previous"):
+                        assert detail["title"] == "Review recipe import before the community cookbook goes…"
+                    if field == "fallback":
+                        assert "request" not in detail
+                    if value.startswith(phrase):
+                        assert detail["name"] == "Review recipe import…"
+                        assert all(fragment not in json.dumps(detail) for fragment in ("bot:", "fake", "q=hidden", "/path"))
+
+
+def test_panel_relay_budget():
+    from test_agents import compact, slowdown, user
+
+    rec = dict(user("<relay>" + "<note>" * 8000 + "</relay>"), isMeta=True)
+    samples = []
+    with tempfile.TemporaryDirectory() as tmp:
+        for i in range(3):
+            path = Path(tmp) / f"{i}.jsonl"
+            path.write_text(compact(rec) + "\n")
+            assert path.stat().st_size == 48084
+            start = time.process_time()
+            seen = agents.digest(path, panel=True)
+            samples.append(time.process_time() - start)
+            assert seen["request"] is None and seen["turns"] == [rec]
+    budget = 0.050 * max(1, slowdown())
+    assert min(samples) < budget, (samples, budget)
+
+
+def test_claude_panel_sampling():
+    import turns
+    from test_agents import compact, result, user
+    from test_codex import asked, write_log
+    from test_refresh_availability import claude_log, keyed, studio
+
+    with studio() as (root, home, run, get):
+        relay = '<relay from="Coordinator" session="invented">Header<note>Read the recipe notes</note></relay>'
+        valid = dict(user(relay), isMeta=True)
+        invalid = [dict(user(value), isMeta=True) for value in (
+            "<relay><relay><note>Fixture metadata</note></relay>",
+            "<relay><relay><note>Wrong</note></relay></relay>",
+            "<relay><note>Wrong</note></relay></relay>",
+            "<relay><note>Wrong</note><note>Other</note></relay>",
+            "<relay><note>Wrong</note></relay><note>Outside</note>",
+            "<relay><note>  </note></relay>",
+            "<relay from=wrong><note>Wrong</note></relay>",
+            "<relay><note>Wrong<note>Nested</note></note></relay>",
+            "<relay><note>Wrong</note><note extra='x'></relay>",
+            "<relay></note><note>Wrong</relay>",
+            "<relay><note>Wrong</relay></note>",
+            "<relay>Header</relay><note>Wrong</note>Outside",
+        )]
+        assert turns.claude_request(invalid[0]) == ("Fixture metadata", None)
+        assert turns.claude_request(invalid[0], naming=False) == (None, None)
+        first = agents._first_request([compact(invalid[0]).encode()])
+        assert agents._title_values(first) == ("Fixture metadata", None)
+        encoded = dict(user("<relay>Header<note>&lt;Check&gt; /api/recipes</note></relay>"), isMeta=True)
+        invalid.append(dict(user("<relay>Header<note>&lt;Check&gt; /api/recipes?q=x</note></relay>"), isMeta=True))
+        invalid.append(dict(user("<relay><note>&lt;note&gt;Wrong&lt;/note&gt;</note></relay>"), isMeta=True))
+        invalid.append(dict(user(relay), isMeta="true"))
+        assert agents._title_values(agents._first_request([compact(valid).encode()]))[1] == "Read the recipe notes"
+        ordinary = (relay, invalid[0]["message"]["content"],
+                    "</note> Stray close", "&lt;relay&gt;&lt;note&gt;Encoded&lt;/note&gt;&lt;/relay&gt;",
+                    "<tag>Prelude</tag>" + relay)
+        for value in ordinary:
+            rec = user(value)
+            item = asked(value)["payload"]["item"]
+            assert not turns.claude_request(rec)[1] and not turns.claude_request(rec, naming=False)[1], value
+            assert not agents._title_values(agents._first_request([compact(rec).encode()]))[1]
+            assert not turns.codex_request(item)
+            line = compact(asked(value)).encode()
+            assert turns.codex_head([line], False, False)[2] in (None, "")
+            assert turns.codex_head([compact(asked("Earlier direct request")).encode(), line], True, False)[3] == (
+                "Earlier direct request")
+        write_log(home, "relay-ordinary", [asked(relay)])
+        write_log(home, "relay-previous", [asked("Earlier direct request"), *[asked(v) for v in ordinary]])
+        literal = dict(user("<relay><note><b>Read</b> recipes</note></relay>"), isMeta=True)
+        for naming in (True, False):
+            assert turns.claude_request(encoded, naming=naming)[1] == "<Check> recipes"
+            assert turns.claude_request(literal, naming=naming)[1] == "<b>Read</b> recipes"
+            assert turns.claude_request(valid, naming=naming)[1] == "Read the recipe notes"
+            for rec in invalid:
+                assert turns.claude_request(rec, naming=naming)[1] is None, rec
+        notes = [
+            user("Prepare the cookbook"), user("Earlier direct request"), valid, *invalid, *[user(v) for v in ordinary],
+            {**user("<relay><note>Malformed relay</note>"), "isMeta": True},
+            {**user("Private metadata"), "isMeta": True},
+            {**user("Sidechain"), "isSidechain": True}, {**user("Summary"), "isCompactSummary": True},
+            {**user("Transcript only"), "isVisibleInTranscriptOnly": True},
+            {"type": "user", "message": {"role": "assistant", "content": "Contradictory role"}},
+            result("tool"), user(" "), user("<note>" + "x" * 1_000_000), text("Reply"),
+        ]
+        claude_log(root, run, root, notes, sid="notes")
+        oversized = "A single request " + "x" * agents.CAP
+        claude_log(root, run, root, [user("First request headline"), user(oversized),
+                                   *[text("Working") for _ in range(60)]], sid="oversized")
+        claude_log(root, run, root, [valid, user(relay), text("Reply")], sid="relay-valid")
+        claude_log(root, run, root, [user(ordinary[1]), text("Reply")], sid="relay-ordinary-claude")
+        for sid in ("notes", "oversized", "relay-valid", "relay-ordinary-claude"):
+            (agents.SESSIONS / f"{sid}.json").write_text(json.dumps({"sessionId": sid, "nameSource": "derived"}))
+        board.refresh()
+        deadline = time.monotonic() + 5
+        detail = keyed(get, "agent/notes.json", deadline)
+        assert detail["request"] == "Read the recipe notes" and detail["message"] == "Reply"
+        detail = keyed(get, "agent/oversized.json", deadline)
+        assert detail["title"] == "First request headline"
+        assert "request" not in detail and detail["message"] == "Working"
+        detail = keyed(get, "agent/relay-valid.json", deadline)
+        assert detail["title"] == "Read the recipe notes" and "request" not in detail
+        for sid, name in (("relay-ordinary", "Read the recipe notes"), ("relay-ordinary-claude", "Fixture metadata")):
+            detail = keyed(get, f"agent/{sid}.json", deadline)
+            assert detail["name"] == name and not {"title", "request"} & detail.keys()
+        detail = keyed(get, "agent/relay-previous.json", deadline)
+        assert detail["title"] == "Earlier direct request" and "request" not in detail

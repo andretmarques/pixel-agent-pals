@@ -17,9 +17,9 @@ from time import monotonic
 import agents  # looked up at call time: agents.py will import this module
 import helpers
 import shell
-from clean import INVISIBLE, PREFIX, _asked, _condense, _headline, _shorten, _title
+from clean import INVISIBLE, PREFIX, _shorten, _title, panel_text, title_pair
 from common import codex_folder, parse
-from turns import EDIT_FILES, RUN_COMMAND, STEP_LIMIT, describe_tool, safe_step
+from turns import EDIT_FILES, RUN_COMMAND, STEP_LIMIT, codex_head, codex_request, describe_tool, safe_step
 
 HEAD = 1_000_000  # bytes read from a log's start, as agents.first_request reads
 OBSERVATIONS, CACHE_OBSERVATIONS = 2048, 16384
@@ -59,7 +59,7 @@ JS_VALUE = re.compile(rf"{JS_GAP}:({JS_GAP}(?:\({JS_GAP})*)({JS_STRINGS})({JS_GA
 JS_REGEX = re.compile(r"/(?![/*])(?:[^/\\[\r\n\u2028\u2029]|\\[^\r\n\u2028\u2029]|\[(?:[^\]\\\r\n\u2028\u2029]|\\[^\r\n\u2028\u2029])*\])*/\w*")
 JS_CLOSE = {"(": ")", "[": "]", "{": "}"}
 WAITING = "Waiting for your answer"
-RootFacts = namedtuple("RootFacts", "sid ctx cwd asked life doing ask steps studio_steps message context pulls studio_pulls calls reports trouble measurements")
+RootFacts = namedtuple("RootFacts", "sid ctx cwd asked life doing ask steps studio_steps message context pulls studio_pulls calls reports trouble measurements first_title latest_request")
 HelperFacts = namedtuple("HelperFacts", "sid ctx parent nickname measurements")
 
 
@@ -68,6 +68,12 @@ class _StudioRows(dict):
         super().__init__(rows)
         self.limits = limits
         self.tokens = None
+        self._panels = {}
+
+    def for_detail(self, rows):
+        accepted = _StudioRows(rows, limits=None)
+        accepted._panels = {sid: self._panels[sid] for sid in accepted if sid in self._panels}
+        return accepted
 
 
 def family(model):
@@ -141,34 +147,16 @@ def _payload(rec):
     return _dict(rec.get("payload"))
 
 
-def _head(head):
-    """The session_meta payload, the first request and the first turn_context payload, from a log's start."""
+def _head(head, split=False):
+    """The session metadata and the naming and context evidence from the head."""
     lines = head.split(b"\n")
-    meta, asked, first = {}, None, {}
+    meta = {}
     try:
         rec = parse(lines[0])
         meta = _payload(rec) if isinstance(rec, dict) and rec.get("type") == "session_meta" else {}
     except ValueError:
         pass
-    no_request = b'"UserMessage"' not in head
-    for line in lines[1:]:
-        if first and (asked is not None or no_request):
-            break
-        if b'"UserMessage"' not in line and b'"turn_context"' not in line:
-            continue
-        try:
-            rec = parse(line)
-        except ValueError:
-            continue
-        if not isinstance(rec, dict):
-            continue
-        p = _payload(rec)
-        if rec.get("type") == "turn_context":
-            first = first or p
-        elif asked is None and isinstance(p.get("item"), dict) and p["item"].get("type") == "UserMessage" and isinstance(p["item"].get("content"), list):
-            said = "\n".join(c["text"] for c in p["item"]["content"] if isinstance(c, dict) and isinstance(c.get("text"), str))
-            asked = _condense(_headline(_asked(said))) or None
-    return meta, asked, first
+    return (meta, *codex_head(lines[1:], split, b'"UserMessage"' not in head))
 
 
 def _metadata_id(head):
@@ -644,7 +632,7 @@ def _parse(path, size, now, daily):
     """Facts from this version of the log, with future limit reports ignored at read time."""
     head, tail, complete = _parts(path, size, HEAD)
     observed = divmod(time.time() if now is None else now, 1)
-    meta, asked, first = _head(head)
+    meta, asked, first, first_title, head_latest = _head(head) if size <= agents.CAP else _head(head, split=True)
     sid, source = meta.get("id"), meta.get("source")
     if not isinstance(sid, str):
         return None, complete
@@ -669,7 +657,7 @@ def _parse(path, size, now, daily):
     life = ctx = doing = ask = None
     outputs, looked, current = set(), False, True
     steps, studio_steps, pulls, studio_pulls, calls, reports = [], [], [], [], [], []
-    context = message = trouble = None
+    context = message = trouble = tail_latest = None
     remaining = agents.LOOK_BACK
     batch = _Measurements(daily, sid)
     for rec, ordinary, admitted in _scan(tail, lambda line: bool(WANT.search(line)), batch):
@@ -680,6 +668,7 @@ def _parse(path, size, now, daily):
             continue
         kind = p.get("type") if top in ("event_msg", "response_item") else top
         item = _dict(p.get("item")) if top == "event_msg" and kind == "item_completed" else {}
+        tail_latest = tail_latest or codex_request(item)
         what = item.get("type")
         if isinstance(what, str) and what in DOING:
             command = _command(item) if what == "CommandExecution" else ""
@@ -745,7 +734,7 @@ def _parse(path, size, now, daily):
                 if why:
                     ask = (agents._when(rec), why)
     return RootFacts(sid, _slim(ctx or first), meta.get("cwd"), asked, life, doing, ask, steps, studio_steps, message,
-                     context, pulls, studio_pulls, calls, tuple(reports), bool(trouble), batch.finish()), complete
+                     context, pulls, studio_pulls, calls, tuple(reports), bool(trouble), batch.finish(), first_title, tail_latest or head_latest), complete
 
 
 # One snapshot thread caches facts or None by path and version. I/O failures are retried.
@@ -808,14 +797,13 @@ def _read(path, st, now, daily):
     return facts
 
 
-def _root_agent(facts, size, mtime, now, names):
+def _root_agent(facts, size, mtime, now, name):
     sid, ctx, life, ask = facts.sid, facts.ctx, facts.life, facts.ask
     model = ctx.get("model")
     ended = life is not None and life[0] in ENDS
     started = life is None and size > agents.CAP or life is not None and not ended  # a turn older than the tail is still running
     working = started and now - mtime <= agents.HOME_SECONDS  # shortcut: no pid in the logs, so a killed Codex shows Working up to HOME_SECONDS; upgrade if Codex writes its process
     state = ("Needs you" if ask else "Working") if working else "Idle"
-    name = _title(names[sid], True) if isinstance(names.get(sid), str) else None
     stamps = [ask[0] if state == "Needs you" else None, life[1] if life else None, mtime]
     return {"id": sid, "name": name or facts.asked or "Unnamed agent", "family": family(model), "model": (_title(model) if model else None) or "Unknown model",
              "effort": ctx.get("effort"), "state": state,
@@ -916,7 +904,11 @@ def _collect(now, mode, snapshot_time=None):
             elif facts.measurements:
                 daily.groups.append((sid, facts.measurements))
         if isinstance(facts, RootFacts):
-            agent = _root_agent(facts, st.st_size, st.st_mtime, seated_at, names)
+            indexed = names.get(sid)
+            name, title = title_pair(indexed, True) if isinstance(indexed, str) else (None, None)
+            if name is None:
+                title = facts.first_title
+            agent = _root_agent(facts, st.st_size, st.st_mtime, seated_at, name)
             cwd = facts.ctx.get("cwd", facts.cwd)
             cwd = cwd if isinstance(cwd, str) else None
             if mode == "full":
@@ -925,6 +917,7 @@ def _collect(now, mode, snapshot_time=None):
             elif mode == "studio":
                 agent.update(model=model_name(facts.ctx.get("model")), context=facts.context, pulls=list(facts.studio_pulls))
                 roots[sid] = (agent, cwd, [], list(facts.studio_steps), facts.message)
+                roots._panels[sid] = panel_text(title, facts.latest_request, agent["name"])
                 if facts.reports:
                     report_groups.append(facts.reports)
             else:
@@ -987,5 +980,6 @@ def detail(session_id, rows):
     if row is not None:
         agent, _, _, steps, message = row
         if session_id == agent["id"]:
-            return {**agent, "steps": steps, "message": message, "link": _thread_link(session_id)}
+            fields = rows._panels.get(session_id, {}) if isinstance(rows, _StudioRows) else {}
+            return {**agent, "steps": steps, "message": message, "link": _thread_link(session_id), **fields}
     return None

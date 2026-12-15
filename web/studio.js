@@ -809,7 +809,10 @@ const heading = (text) => Object.assign(el('h2', '', text), { id: 'panel-name' }
 function fillPanel(a, note) {
   const portrait = art.mascot(a.family ?? 'unknown', a.state === 'Needs you' ? 'wave' : a.state === 'Idle' ? 'sleep' : 'stand'), face = document.createElement('canvas');
   face.width = portrait.width; face.height = portrait.height; face.getContext('2d').drawImage(portrait, 0, 0); face.setAttribute('aria-hidden', 'true');
-  const project = projectOf(a.id), parts = [el('div', 'who', face, el('div', '', heading(a.name), project ? el('p', '', project) : ''))];
+  const title = (typeof a.title === 'string' && a.title.trim()) || a.name;
+  const request = typeof a.request === 'string' && a.request.trim();
+  const project = projectOf(a.id), parts = [el('div', 'who', face, el('div', '', heading(title), project ? el('p', '', project) : ''))];
+  if (request && request !== title) parts.push(el('section', '', el('h3', '', 'Working on'), el('p', 'said', request)));
   if (note) parts.push(el('p', 'asking', note));
   if (a.state) {
     const said = a.message?.replace(/\*\*|`|^#+ /gm, '').trim();

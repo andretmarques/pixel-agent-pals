@@ -10,9 +10,9 @@ from contextvars import ContextVar
 from pathlib import Path
 
 from common import DATA, SYNTHETIC, Pending, Reads, _items, _message, _number, _synthetic, _uses, codex_folder, codex_installed, modified, parse, plural
-from clean import LOCATIONS, PATH, QUOTED, _asked, _condense, _headline, _location, _shorten, _title
+from clean import LOCATIONS, PATH, QUOTED, _asked, _condense, _headline, _location, _shorten, _title, panel_text, title_pair, title_text
 from shell import _runs_check
-from turns import PLAN_TOOLS, activity, context, describe_tool, finished, progress, question
+from turns import PLAN_TOOLS, activity, claude_request, context, describe_tool, finished, panel_fields, progress, question
 from places import HISTORY, UNPLACED, Registered, _known, _labels, _loaded, _rooms, bounded, label, observe, origin, project, provisional, repository, room, usage_labels
 from history import KEEP_SECONDS, _counted, people, recap, record
 from leads import LEAD, _leads, coordinator, lead_names, replaced, with_leads
@@ -54,13 +54,16 @@ def model_name(model):
     return name.capitalize() + (" " + ".".join(filter(None, version.groups())) if version else "")
 
 
-def _scan(path, want):
+def _scan(path, want, turns=None):
     """Parsed records, newest first, from the last CAP bytes. Only lines holding one of `want` are parsed."""
     try:
         with open(path, "rb") as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as m:
             end, floor = len(m), max(0, len(m) - CAP)
             while end > floor:
-                start = m.rfind(b"\n", 0, end) + 1
+                lower = max(0, floor - 1) if turns is not None and len(turns) == TURNS else 0
+                start = m.rfind(b"\n", lower, end) + 1
+                if lower and not start:
+                    break
                 line = m[start:end]
                 end = start - 1
                 if any(w in line for w in want):
@@ -188,9 +191,9 @@ def _note(state, rec):
         state.launched.setdefault(result["backgroundTaskId"], _when(rec))
     kind, notices = rec.get("type"), []
     if isinstance(kind, str) and kind in TITLES and isinstance(rec.get(TITLES[kind]), str):
-        title = _title(rec[TITLES[kind]], kind == "ai-title")
+        title, full = title_pair(rec[TITLES[kind]], kind == "ai-title")
         if title:  # nothing to read in it: the earlier title stays
-            state.titles[kind] = title
+            state.titles[kind] = title if title == full else (title, full)
     if kind == "user":  # a notice the agent quotes in its own reply does not finish a command
         for i in _items(rec):
             tool = i.get("tool_use_id")
@@ -275,23 +278,27 @@ def follow(path):
 
 def digest(path, helper=False, *, panel=False):
     """What the page reads from one transcript."""
-    turns = []
-    for rec in _scan(path, [b'"type":"user"', b'"type":"assistant"']):
+    turns, request = [], None
+    for rec in _scan(path, [b'"type":"user"', b'"type":"assistant"'], turns):
         if rec.get("type") in ("user", "assistant") and not _synthetic(rec):
-            turns.append(rec)
-            if len(turns) == TURNS:
+            if len(turns) < TURNS:
+                turns.append(rec)
+            if not helper and not request and rec.get("type") == "user":
+                request = claude_request(rec, naming=False)[1]
+            if len(turns) == TURNS and (helper or request):
                 break
     plan = [r for r in _scan(path, [b"update_plan", b"TodoWrite"]) if any(u.get("name") in PLAN_TOOLS for u in _uses(r))]
     model, effort = next(((_message(r)["model"], r.get("effort")) for r in _scan(path, [b'"type":"assistant"'])
                           if r.get("type") == "assistant" and _message(r).get("model") not in (None, SYNTHETIC)), (None, None))
     launches, failed, title = ([], False, None) if helper else follow(path)
+    title, full = _title_values(title)
     whole = launches is not None  # from the read itself: another thread may read the same log on before the caller looks
     try:
         projects = [] if helper else None if panel else recent_projects(path)
     except Pending:
         projects = None
     return {"turns": turns[::-1], "plan": plan[::-1], "model": model, "effort": effort, "projects": projects,
-            "tasks": launches or [], "pulls": [] if helper else pull_requests(path), "trouble": failed, "title": title, "whole": whole}
+            "tasks": launches or [], "pulls": [] if helper else pull_requests(path), "trouble": failed, "title": title, "full_title": full, "request": request, "whole": whole}
 
 
 def pull_requests(path):
@@ -371,22 +378,25 @@ _names = {}  # path -> (size when read, name, final)
 _naming = threading.Lock()  # held while a first request is read and kept, so `follow` cannot drop the old one in between
 
 
-def first_request(path):
+def _title_values(value):
+    return value if isinstance(value, tuple) else (value, value)
+
+
+def first_request(path, *, full=False):
     """The first request of a session, the name for one Claude Code did not give. Only the first 1,000,000 bytes are read. A found
     request stays until `follow` reads the log from its start; without one, the log is looked at again when it grows, unless 1,000,000 bytes were read."""
     with _naming:
         try:
             size = path.stat().st_size
             kept = _names.get(path)
-            if kept and (kept[2] or kept[0] == size):
-                return kept[1]
-            with open(path, "rb") as f:
-                lines = f.read(1_000_000).split(b"\n")
+            if not kept or not (kept[2] or kept[0] == size):
+                with open(path, "rb") as f:
+                    name = _first_request(f.read(1_000_000).split(b"\n"))
+                kept = _names[path] = (size, name, name is not None or size >= 1_000_000)
         except OSError:
-            return None
-        name = _first_request(lines)
-        _names[path] = (size, name, name is not None or size >= 1_000_000)
-        return name
+            return (None, None) if full else None
+        desk, title = _title_values(kept[1])
+        return (desk, title) if full else desk
 
 
 def _first_request(lines):
@@ -397,14 +407,9 @@ def _first_request(lines):
             rec = parse(line)
         except ValueError:
             continue
-        if not isinstance(rec, dict) or rec.get("type") != "user" or any(rec.get(k) for k in ("isSidechain", "isCompactSummary", "isVisibleInTranscriptOnly")):
-            continue
-        said = "\n".join(i["text"] for i in _items(rec) if i.get("type") == "text" and isinstance(i.get("text"), str))
-        if rec.get("isMeta") and not (said.lstrip().startswith("<relay") and "<note>" in said):  # a request from another session is flagged like Claude Code's own text
-            continue
-        said = _condense(_headline(_asked(said)))
-        if said:
-            return said
+        desk, full = claude_request(rec)
+        if desk:
+            return desk if desk == full else (desk, full)
     return None
 
 
@@ -468,8 +473,12 @@ def _wait_for(row, commands, earliest):
                    activity="Waiting on " + " and ".join(filter(None, parts)), done=False)
 
 
-def _derived_name(log, seen):
-    return seen["title"] or (log and first_request(log))
+def _selected_title(name, derived, log, seen):
+    if not derived:
+        return name, title_text(name) if isinstance(name, str) else None
+    if seen["title"]:
+        return seen["title"], seen.get("full_title")
+    return first_request(log, full=True) if log else (None, None)
 
 
 def describe(agent, now, sessions, log, seen, published_helpers=None):
@@ -485,9 +494,7 @@ def describe(agent, now, sessions, log, seen, published_helpers=None):
     helpers = subagents(sid, now) if published_helpers is None else published_helpers
     bridge = info.get("bridgeSessionId")
     points = progress(seen["plan"])
-    name = agent.get("name")
-    if info.get("nameSource") == "derived":
-        name = _derived_name(log, seen)
+    name, title = _selected_title(agent.get("name"), info.get("nameSource") == "derived", log, seen)
     row = {"id": sid, "name": name or "Unnamed agent", "family": family(seen["model"]),
             "model": model_name(seen["model"]), "effort": seen["effort"], "state": state,
             "activity": doing, "done": state == "Idle" and finished(seen["turns"]), "context": context(seen["turns"]),
@@ -496,6 +503,8 @@ def describe(agent, now, sessions, log, seen, published_helpers=None):
             "since": since,
             "link": f"https://claude.ai/code/{bridge}" if isinstance(bridge, str) and bridge.startswith("session_") else None,
             "action": "claude", "subagents": helpers, "lead": coordinator(log), "team": None}
+    if "panel" in seen:
+        seen["panel"].update(panel_text(title, seen.get("request"), row["name"]))
     _wait_for(row, *_background(agent, now, seen))
     return row
 
@@ -556,7 +565,7 @@ class _Accepted(list):
     """The published Claude entries and their private pre-join sample."""
 
 
-_ClaudeSeat = collections.namedtuple("_ClaudeSeat", "listing row where sign has_log steps message background")
+_ClaudeSeat = collections.namedtuple("_ClaudeSeat", "listing row where sign has_log fields background")
 
 
 def listing():
@@ -810,7 +819,8 @@ def build_snapshot():
         seen = _cached(log)
         if log and not seen["whole"]:
             retry.add(log)
-        a = describe(agent, now, sessions, log, seen)
+        fields = {}
+        a = describe(agent, now, sessions, log, {**seen, "panel": fields})
         if log is not None:
             try:
                 log.stat()
@@ -829,9 +839,10 @@ def build_snapshot():
         word = agent.get("status") or agent.get("state")
         sign = last_sign(sid, a["since"], log) if a["state"] == "Idle" and not a["subagents"] and (word == "idle" or not agent.get("pid")) else None
         # An unknown word with a live process may be work, so it stays.
-        steps, message = _panel_fields(seen["turns"])
+        steps, message = panel_fields(seen["turns"])
+        fields.update(steps=[step[:600] for step in steps], message=message)
         accepted.seats.append(_ClaudeSeat(agent.copy(), a, where, sign if sign and now - sign > HOME_SECONDS else None,
-                                          log is not None, [step[:600] for step in steps], message, _background(agent, now, seen)))
+                                          log is not None, fields, _background(agent, now, seen)))
     accepted.leads = getattr(previous, "leads", {}) if interrupted else {
         seat.row["lead"]: lead_names.get(seat.row["lead"]) for seat in accepted.seats if seat.row["lead"]}
     seats, claude_roots, shown = [], {}, set()
@@ -889,7 +900,7 @@ def build_snapshot():
         if key not in transfers:
             accepted.append((seat.listing, a["subagents"]))
             if interrupted:
-                accepted.panels.setdefault(a["id"], {**a, "steps": seat.steps, "message": seat.message})
+                accepted.panels.setdefault(a["id"], {**a, **seat.fields})
     for key, a, where, sign in seats:
         if key in transfers:
             continue
@@ -902,7 +913,8 @@ def build_snapshot():
             observed_rows.add(id(a))
             if isinstance(where, Registered):
                 registered.add(key)
-    found = {sid: row for sid, row in found.items() if "codex:" + sid not in transfers}
+    found = codex_rows.for_detail((sid, row) for sid, row in found.items()
+                                  if "codex:" + sid not in transfers)
     for sid in [k for k, v in _rooms.items() if v[1] < now - KEEP_SECONDS]:  # not on one missed listing: the agent may be back
         del _rooms[sid]
     if here:
@@ -961,19 +973,6 @@ def snapshot():
     return state
 
 
-def _panel_fields(turns):
-    steps, message = [], None
-    for turn in reversed(turns):
-        if turn.get("type") != "assistant":
-            continue
-        for item in reversed(_items(turn)):
-            if item.get("type") == "tool_use" and len(steps) < 8 and isinstance(item.get("name"), str):
-                steps.append(describe_tool(item))
-            elif item.get("type") == "text" and message is None and isinstance(item.get("text"), str):
-                message = item["text"][:600]
-    return steps, message
-
-
 def detail(session_id):
     """The panel for one listed agent. The id is only matched, never turned into a path."""
     now = time.time()
@@ -995,6 +994,7 @@ def detail(session_id):
     agent, published_helpers = entry
     log = _listed_log(listed, session_id) if lookup is None else transcript(session_id)
     seen = _cached(log, panel=True)  # once: each read of a long log moves on in it
-    steps, message = _panel_fields(seen["turns"])
-    agent = describe(agent, now, session_info(), log, seen, published_helpers)
-    return {**agent, "steps": steps, "message": message}
+    steps, message = panel_fields(seen["turns"])
+    fields = {"steps": steps, "message": message}
+    agent = describe(agent, now, session_info(), log, {**seen, "panel": fields}, published_helpers)
+    return {**agent, **fields}

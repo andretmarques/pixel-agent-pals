@@ -43,7 +43,7 @@ def _prose_char(char):
     return not char.isascii() and (char.isalpha() or unicodedata.category(char).startswith("M"))
 
 
-def _asked(said):
+def _asked(said, decode=html.unescape):
     """What the person asked, from a user record's text, in one pass over its leading tagged blocks: a command with its
     arguments, a relayed note, else the text after the blocks. Shell lines and Claude Code's own blocks are skipped.
     Empty when nothing is left or a tag never closes."""
@@ -53,7 +53,7 @@ def _asked(said):
             i += 1
         tag = TAG.match(said, i)
         if not tag:
-            return html.unescape(" ".join(filter(None, (name, args))) if name else said[i:].strip())
+            return decode(" ".join(filter(None, (name, args))) if name else said[i:].strip())
         end = said.find(f"</{tag[1]}>", tag.end())
         if end < 0:
             return ""
@@ -63,7 +63,7 @@ def _asked(said):
         elif tag[1] == "command-args":
             args = inner.strip()
         elif tag[1] == "relay" and "<note>" in inner and "</note>" in inner:
-            return html.unescape(inner.split("<note>", 1)[1].split("</note>", 1)[0].strip())
+            return decode(inner.split("<note>", 1)[1].split("</note>", 1)[0].strip())
         i = end + len(tag[1]) + 3
 
 
@@ -275,3 +275,147 @@ def _cut_name(said):
             said = " ".join(words) if len(words) > 1 else words[0][:LONG - 1]
         said = said.rstrip(",;:-–—\u200d") + "…"
     return said if any(c.isalnum() for c in said) else ""
+
+
+SGR = re.compile(r"(?:\x1b\[|\x9b)[0-9:;]{0,64}m")
+PANEL_HIDDEN = re.compile(r"(?!\s)" + INVISIBLE.pattern)
+PANEL_ADDRESS = re.compile("[" + AT + ":：﹕]")
+PANEL_NUMERIC = re.compile(r"&#(?:([0-9]+)|[xX]([0-9a-fA-F]+));")
+PANEL_BAD_NUMERIC = re.compile(r"&#(?![0-9]+;|[xX][0-9a-fA-F]+;)")
+
+
+def _panel_entity(match):
+    digits = (match[1] or match[2]).lstrip("0")
+    code = int(digits or "0", 10 if match[1] else 16) if len(digits) <= 3 else -1
+    # HTML drops some controls and maps C1 CSI and NEL to punctuation. Inspect them as written.
+    return chr(code) if 0 <= code < 32 or code in (0x85, 0x9b) else match[0]
+
+
+RELAY_MARK = re.compile(r"<\s*(?:/\s*)?(?:relay|note)\b>?", re.I)
+PANEL_WORD = re.compile(r"\S+")
+PANEL_TAG = re.compile(r"</?[a-zA-Z][\w-]*>")
+PANEL_REFERENCE = re.compile(r"[/\\" + AT + r"]|\]\s*\(|(?i:www\.)|(?<![\w.-])[\w.-]+\.[\w-]+[?#][\w%]")
+PANEL_QUOTE = re.compile(r"""["`“”‘]|(?<!\w)['’]|(?<![sS])['’](?!\w)""")
+PANEL_SPLIT = re.compile(r"(?<!\S)(?:[\w+.-]+\s*:\s+//|[\w-]+(?:\.[\w-]+)+\s+/)")
+PANEL_PUNCTUATION = re.compile(r"[.,;:!?…]*(?=\s|$)")
+PANEL_PATH = re.compile(r"(?:~?/*[\w.%+-]+)(?:/+[\w.%+-]+)*/?")
+PANEL_WEB = re.compile(
+    r"(?P<scheme>(?P<http>https?://)|//)?(?P<login>[\w.-]+:[\w.%+-]+@)?"
+    r"(?P<host>(?:[\w-]+\.)*[\w-]+)(?::[0-9]+)?"
+    r"(?P<path>/(?:[\w.%~+-]+/)*[\w.%~+-]*)?(?P<suffix>[?#][\w.%~+&=-]+)?",
+    re.I,
+)
+
+
+def _panel_reference(word, *, target=False):
+    """Admit a whole plain path or an address the existing cleaner recognizes."""
+    if len(word) > PREFIX:
+        return False, False
+    if not target:
+        word = word.rstrip(".,;!…")
+        word = word.removesuffix("?")
+    web = PANEL_WEB.fullmatch(word)
+    if web and not web["http"] and ("." not in web["host"] or (web["suffix"] and not web["path"])):
+        web = None
+    if web and (web["scheme"] or web["login"] or "/" in word or word.lower().startswith("www.")):
+        # The bare login matcher can start inside a link label.
+        if web["login"] and (web["scheme"] == "//" or target and not web["scheme"]):
+            return False, False
+        start = 2 if web["scheme"] == "//" else 0
+        site = LOCATIONS.fullmatch(word, start) or BARE.fullmatch(word, start)
+        address_start = web.end("scheme") if web["scheme"] else web.start("host")
+        if site and site["address"] and site.start("address") == address_start:
+            return True, True
+        if web["scheme"] or web["login"]:
+            return False, False
+    path = (target or "/" in word) and not word.startswith("//") and PANEL_PATH.fullmatch(word)
+    return bool(path), False
+
+
+def _panel_references(text):
+    if not PANEL_REFERENCE.search(PANEL_TAG.sub("", text)):
+        return True
+    if PANEL_QUOTE.search(text) or PANEL_SPLIT.search(text) or re.search(r"[\v\f\x85]", text):
+        return False
+    pos, addresses = 0, 0
+    while word := PANEL_WORD.search(text, pos):
+        link = LINKS.match(text, word.start(), word.start() + PREFIX)
+        if link:
+            end = PANEL_PUNCTUATION.match(text, link.end())
+            if (not end or "[" in link[1] or "(" in link[1]
+                    or any(c != " " and c.isspace() for c in link[1])
+                    or link.start() < PREFIX < end.end()):
+                return False
+            target = text[link.end(1) + 2:link.end() - 1]
+            valid, address = _panel_reference(target, target=True)
+            if not valid:
+                return False
+            addresses += address
+            words = link[1].split()
+            pos = end.end()
+        else:
+            words = (word[0],)
+            pos = word.end()
+        for part in words:
+            if PANEL_REFERENCE.search(PANEL_TAG.sub("", part)):
+                valid, address = _panel_reference(part)
+                if not valid or (link and address):
+                    return False
+                addresses += address
+            elif (any(c in part for c in "[]=\\") or part.startswith(("?", "#")) and len(part) > 1
+                  or PANEL_ADDRESS.search(part.rstrip(":：﹕"))):
+                return False
+        if addresses > 1:
+            return False
+    return True
+
+
+def _panel_source(text):
+    """Check a complete candidate before handing it to the bounded display cleaners."""
+    for layer in range(3):
+        text = SGR.sub("", text)
+        if "\x1b" in text or "\x9b" in text:
+            return ""
+        text = PANEL_HIDDEN.sub("", text)
+        if "&" not in text:
+            break
+        if PANEL_BAD_NUMERIC.search(text):
+            return ""
+        try:
+            decoded = html.unescape(PANEL_NUMERIC.sub(_panel_entity, text))
+        except ValueError:
+            return ""
+        if layer == 2:
+            if text != decoded or "&#" in text:
+                return ""
+        elif text == decoded:
+            break
+        text = decoded
+    # Anyone with the studio link can read this text. Check the whole address
+    # before a line or length cut can hide its login boundary.
+    if PANEL_ADDRESS.search(text) and any(c != " " and c.isspace() for c in text):
+        return ""
+    return text if not RELAY_MARK.search(text) and _panel_references(text.lstrip()) else ""
+
+
+def title_text(value):
+    title = _fit(_shorten(_head(_panel_source(value))))
+    return title if any(c.isalnum() for c in title) else None
+
+
+def title_pair(value, derived=False):
+    desk = _title(value, derived)
+    return (desk, title_text(value)) if desk else (None, None)
+
+
+def request_text(said):
+    if RELAY_MARK.search(said):
+        return ""
+    return _headline(_asked(said, _panel_source))
+
+
+def panel_text(title, request, name):
+    fields = {"title": title} if title else {}
+    if request and request != (title or name):
+        fields["request"] = request
+    return fields

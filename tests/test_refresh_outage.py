@@ -85,7 +85,10 @@ def test_warm_panels():
             folder = f.test_agents.make_repo(root, "garden")
             t = f.test_agents
             records = [t.call("Read", str(i), description=f"Tool{i}" + "a" * 650) for i in range(10)]
+            title = "Review recipe import before the community cookbook goes live"
+            records[:0] = [t.user(title), t.user("Count the recipe cards"), *[t.text("Working") for _ in range(61)]]
             path = f.claude_log(root, run, folder, records + [t.call(123, "invalid"), t.text("x" * 650)])
+            (agents.SESSIONS / "claude-desk.json").write_text(json.dumps({"sessionId": "claude-desk", "nameSource": "derived"}))
             f.claude_log(root, run, folder, [], sid="no-reply")
             f.log(home, "desk", folder)
             with mock.patch.object(agents, "_cached", wraps=agents._cached) as cached,                     mock.patch.object(agents, "_scan", wraps=agents._scan) as scan:
@@ -122,6 +125,7 @@ def test_warm_panels():
                         detail = panel(get, "claude-desk")
                         assert panel(get, "no-reply")["message"] is None
                     assert not (search.called or sessions.called or cache.called), "retained panel performed Claude reads"
+                    assert (detail.get("title"), detail.get("request")) == (title, "Count the recipe cards")
                     assert detail["message"] == "x" * 600
                     assert len(detail["steps"]) == 8 and max(map(len, detail["steps"])) <= 600
                     assert [step[:5] for step in detail["steps"]] == [f"Tool{i}" for i in range(9, 1, -1)]
@@ -131,10 +135,11 @@ def test_warm_panels():
                     request.join(5)
                     assert not request.is_alive()
             f.board.refresh()
-            t.transcript(root, "newer", "claude-desk", [t.text("Newest reply")])
+            t.transcript(root, "newer", "claude-desk", [t.user("Check the cookbook"), t.user("Read the list"), t.text("Newest reply")])
             newest = agents.PROJECTS / "newer" / path.name
             os.utime(newest, (path.stat().st_mtime + 1,) * 2)
-            assert panel(get, "claude-desk")["message"] == "Newest reply"
+            detail = panel(get, "claude-desk")
+            assert (detail["title"], detail["request"], detail["message"]) == ("Check the cookbook", "Read the list", "Newest reply")
 
 
 def test_warm_outcomes():
