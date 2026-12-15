@@ -157,7 +157,10 @@ def claude_request(rec, *, naming=True):
     if rec.get("isMeta"):
         relay, end, _ = leading.partition("</relay>")
         tag = clean.TAG.match(relay)
-        if not (end and tag and tag[1] == "relay" and re.search(r"<note>[\s\S]*?</note>", relay[tag.end():])):
+        if not (end and tag and tag[1] == "relay"):
+            return desk, None
+        note = relay.find("<note>", tag.end())
+        if note < 0 or relay.find("</note>", note + len("<note>")) < 0:
             return desk, None
     return desk, clean.request_text(said)
 

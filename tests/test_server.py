@@ -645,14 +645,43 @@ def test_keyed_panel_controls():
                         assert all(fragment not in json.dumps(detail) for fragment in ("bot:", "fake", "q=hidden", "/path"))
 
 
+def test_panel_relay_budget():
+    from test_agents import compact, slowdown, user
+
+    rec = dict(user("<relay>" + "<note>" * 8000 + "</relay>"), isMeta=True)
+    samples = []
+    with tempfile.TemporaryDirectory() as tmp:
+        for i in range(3):
+            path = Path(tmp) / f"{i}.jsonl"
+            path.write_text(compact(rec) + "\n")
+            assert path.stat().st_size == 48084
+            start = time.process_time()
+            seen = agents.digest(path, panel=True)
+            samples.append(time.process_time() - start)
+            assert seen["request"] is None and seen["turns"] == [rec]
+    budget = 0.050 * max(1, slowdown())
+    assert min(samples) < budget, (samples, budget)
+
+
 def test_claude_panel_sampling():
+    import turns
     from test_agents import result, user
     from test_refresh_availability import claude_log, keyed, studio
 
     with studio() as (root, home, run, get):
         relay = '<relay from="Coordinator" session="invented">Header<note>Read the recipe notes</note></relay>'
+        valid = dict(user(relay), isMeta=True)
+        invalid = [dict(user(value), isMeta=True) for value in (
+            "<relay></note><note>Wrong</relay>",
+            "<relay><note>Wrong</relay></note>",
+            "<relay>Header</relay><note>Wrong</note>Outside",
+        )]
+        for naming in (True, False):
+            assert turns.claude_request(valid, naming=naming)[1] == "Read the recipe notes"
+            for rec in invalid:
+                assert turns.claude_request(rec, naming=naming)[1] is None, rec
         notes = [
-            user("Prepare the cookbook"), user("Earlier direct request"), {**user(relay), "isMeta": True},
+            user("Prepare the cookbook"), user("Earlier direct request"), valid, *invalid,
             {**user("<relay><note>Malformed relay</note>"), "isMeta": True},
             {**user("Private metadata"), "isMeta": True},
             {**user("Sidechain"), "isSidechain": True}, {**user("Summary"), "isCompactSummary": True},
