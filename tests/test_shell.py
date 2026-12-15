@@ -131,6 +131,31 @@ CHECK_COMMAND_CASES = (
     (True, r"bash -c $'echo \'done\'; make'", None),
     (False, r"""bash -lc $'echo \'"x; make"\''""", None),
     (False, r"""bash -c $'echo \"foo; make\"'""", None),
+    (False, "bash ./script.sh <<'EOF'\nmake\nEOF", None),
+    (False, "sh orchard <<'EOF'\nmake\nEOF", None),
+    (False, "/bin/dash /orchard/run arg <<'EOF'\nmake\nEOF", None),
+    (False, "zsh -- tools/run.zsh <<'EOF'\nmake\nEOF", None),
+    (False, "true && bash ./script.sh -s <<'EOF'\nmake\nEOF", None),
+    (False, "bash orchard<<E\nmake\nE", None),
+    (True, "sh <<'EOF'\nmake\nEOF", None),
+    (True, "bash <<'EOF'\nmake\nEOF", None),
+    (True, "dash <<'EOF'\nmake\nEOF", None),
+    (True, "zsh <<'EOF'\nmake\nEOF", None),
+    (True, "bash -s ./script.sh <<'EOF'\nmake\nEOF", None),
+    (True, "bash -es arg <<'EOF'\nmake\nEOF", None),
+    (True, "bash - <<'EOF'\nmake\nEOF", None),
+    (True, "bash -- <<'EOF'\nmake\nEOF", None),
+    (True, "sh /dev/stdin <<'EOF'\nmake\nEOF", None),
+    (True, "bash /dev/fd/0 <<'EOF'\nmake\nEOF", None),
+    (True, "dash /proc/self/fd/0 <<'EOF'\nmake\nEOF", None),
+    (True, "bash -o pipefail <<'EOF'\nmake\nEOF", None),
+    (True, "bash -c cat <<'EOF'\nmake\nEOF", None),
+    (True, "bash $file <<'EOF'\nmake\nEOF", None),
+    (True, "bash 'orchard' <<'EOF'\nmake\nEOF", None),
+    (True, "bash -s x\\;bash orchard <<'EOF'\nmake\nEOF", None),
+    (True, "bash 0<<E\nmake\nE", None),
+    (True, "bash ./test.sh <<E\ndata\nE", None),
+    (True, "bash orchard <<E\ndata\nE\npytest", None),
 )
 
 
@@ -180,6 +205,11 @@ def test_shell_quote_boundary():
     assert not agents._runs_check(text)
     assert agents._runs_check(text + "'")
     assert not agents._runs_check(" " * shell.COMMAND + "make")
+    assert agents._runs_check("bash orchard <<E\nmake")
+    assert not agents._runs_check("bash " + "x" * 94 + " <<E\nmake\nE")
+    assert not agents._runs_check("bash " + "x" * 95 + " <<E\nmake\nE")
+    assert agents._runs_check("  bash " + "x" * 93 + " <<E\nmake\nE")
+    assert agents._runs_check("bash ./script.sh <<'EOF'\nmake\nEOF\n" + " " * shell.COMMAND)
 
 
 LONG_COMMAND_PIECES = (

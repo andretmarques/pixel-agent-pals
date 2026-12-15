@@ -44,7 +44,21 @@ def _runs_check(command):
             unquoted = QUOTES.sub(lambda token: " " * len(token[0]), head)
             if unquoted[separator] != head[separator] or "${" in unquoted[:separator]:
                 return True
-        words = head[separator + 1:].split()
+        segment = head[separator + 1:]
+        words = segment.split()
+        if (len(words) >= 2 and re.fullmatch(r"[\w./+ \t-]+", segment)
+                and (separator < 0 or not re.search(r"['\"]", unquoted[:separator]))):
+            program = words[0].split("/")
+            operand = 2 if words[1] == "--" else 1
+            if program[-1] in SHELLS and ".." not in program and len(words) > operand:
+                script = words[operand]
+                path = script.split("/")
+                parts = [part for part in path if part not in ("", ".")]
+                descriptor = segment[-1] not in " \t" and re.fullmatch(r"[0-9]+", words[-1])
+                if (path[-1] not in ("", ".", "..") and ".." not in path
+                        and not script.startswith(("-", "+")) and not descriptor
+                        and not (script.startswith("/") and parts[0] in ("dev", "proc"))):
+                    return False  # The heredoc feeds the script's standard input.
         if words[:2] == ["sudo", "-u"] and len(words) >= 3 and re.fullmatch(r"[\w.-]+", words[2]):
             words = words[3:]
         owner = next(itertools.dropwhile(BEFORE.fullmatch, words), "")
