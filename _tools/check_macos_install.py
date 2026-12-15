@@ -622,53 +622,9 @@ class Run:
         return health_deadline
 
     def identity(self):
-        # Pin the path to each resource as well as the resource itself.
-        parents = {self.home, self.root, self.data, self.data.parent, self.cli.parent, self.plist.parent}
-        parents.update(path.parent for path in tuple(parents) if path != self.home)
-        fixed = {path: pin(path, stat.S_ISDIR) for path in sorted(parents)}
-        fixed.update({path: pin(path, stat.S_ISREG) for path in (
-            self.archive, self.launcher, self.plist, self.data / "settings.json", self.data / "key")})
-        require(hashlib.sha256(fixed[self.archive][4]).hexdigest() == self.digest)
-        require(stat.S_IMODE(fixed[self.data / "key"][3]) == 0o600)
-        require(fixed[self.data / "key"][4] == self.key.encode())
-        settings = json.loads(fixed[self.data / "settings.json"][4])
-        require(settings == {"port": self.port, "wifi": False} and settings["wifi"] is False
-                and type(settings["port"]) is int)
-
         command = [str(self.launcher), "serve"]
-        quote = lambda value: "'" + value.replace("'", "'\\\\''") + "'"
-        wrapper = f'#!/bin/sh\nexec {quote(PYTHON)} {quote(str(self.app / "pals.py"))} "$@"\n'
-        require(fixed[self.launcher][4] == wrapper.encode() and fixed[self.launcher][3] & stat.S_IXUSR)
-        fixed[self.cli] = pin(self.cli, stat.S_ISLNK)
-        require(fixed[self.cli][4] == str(self.launcher))
-        payload, app = archive_payload(self.archive), tree(self.app)
-        for name, (mode, body) in payload.items():
-            value = app[name]
-            require(value[4] == body and (body is None or value[3] & 0o111 == mode))
-        for name in app.keys() - payload.keys():
-            if name == ".":
-                continue
-            if name == "__pycache__":
-                require(app[name][4] is None)
-                continue
-            cache = re.fullmatch(r"__pycache__/(.+)\.cpython-\d+\.pyc", name)
-            require(cache and cache[1] + ".py" in payload and app[name][4] is not None)
-        require(not ({path.name for path in self.data.iterdir()} -
-                     {"app", "run", "key", "settings.json", "history.jsonl", "log.txt"}))
-        for path in (self.data / "log.txt", self.data / "history.jsonl"):
-            meta = info(path)
-            if meta is not None:
-                owned(meta, stat.S_ISREG)
-                require(meta.st_nlink == 1)
-
         env = self.environment("install")
         explicit = {name: env[name] for name in ("PATH", "CLAUDE_CONFIG_DIR", "CODEX_HOME") if name in env}
-        log = str(self.data / "log.txt")
-        definition = plistlib.loads(fixed[self.plist][4])
-        require(definition == dict(
-            Label=LABEL, ProgramArguments=command, EnvironmentVariables=explicit, RunAtLoad=True,
-            KeepAlive={"SuccessfulExit": False}, StandardOutPath=log, StandardErrorPath=log)
-                and definition["RunAtLoad"] is True and definition["KeepAlive"]["SuccessfulExit"] is False)
         with r.stage("identity job"):
             target = f"{self.domain}/{LABEL}"
             loaded = launch(self.home, target)
@@ -703,6 +659,50 @@ class Run:
                     lines.pop(1)
                 require(result.returncode == 0 and not result.stderr
                         and lines == [f"p{pid}".encode(), f"n127.0.0.1:{self.port}".encode()])
+        # Pin each resource and its path after the last live probe to catch changes during it.
+        parents = {self.home, self.root, self.data, self.data.parent, self.cli.parent, self.plist.parent}
+        parents.update(path.parent for path in tuple(parents) if path != self.home)
+        fixed = {path: pin(path, stat.S_ISDIR) for path in sorted(parents)}
+        fixed.update({path: pin(path, stat.S_ISREG) for path in (
+            self.archive, self.launcher, self.plist, self.data / "settings.json", self.data / "key")})
+        require(hashlib.sha256(fixed[self.archive][4]).hexdigest() == self.digest)
+        require(stat.S_IMODE(fixed[self.data / "key"][3]) == 0o600)
+        require(fixed[self.data / "key"][4] == self.key.encode())
+        settings = json.loads(fixed[self.data / "settings.json"][4])
+        require(settings == {"port": self.port, "wifi": False} and settings["wifi"] is False
+                and type(settings["port"]) is int)
+
+        quote = lambda value: "'" + value.replace("'", "'\\\\''") + "'"
+        wrapper = f'#!/bin/sh\nexec {quote(PYTHON)} {quote(str(self.app / "pals.py"))} "$@"\n'
+        require(fixed[self.launcher][4] == wrapper.encode() and fixed[self.launcher][3] & stat.S_IXUSR)
+        fixed[self.cli] = pin(self.cli, stat.S_ISLNK)
+        require(fixed[self.cli][4] == str(self.launcher))
+        payload, app = archive_payload(self.archive), tree(self.app)
+        for name, (mode, body) in payload.items():
+            value = app[name]
+            require(value[4] == body and (body is None or value[3] & 0o111 == mode))
+        for name in app.keys() - payload.keys():
+            if name == ".":
+                continue
+            if name == "__pycache__":
+                require(app[name][4] is None)
+                continue
+            cache = re.fullmatch(r"__pycache__/(.+)\.cpython-\d+\.pyc", name)
+            require(cache and cache[1] + ".py" in payload and app[name][4] is not None)
+        require(not ({path.name for path in self.data.iterdir()} -
+                     {"app", "run", "key", "settings.json", "history.jsonl", "log.txt"}))
+        for path in (self.data / "log.txt", self.data / "history.jsonl"):
+            meta = info(path)
+            if meta is not None:
+                owned(meta, stat.S_ISREG)
+                require(meta.st_nlink == 1)
+
+        log = str(self.data / "log.txt")
+        definition = plistlib.loads(fixed[self.plist][4])
+        require(definition == dict(
+            Label=LABEL, ProgramArguments=command, EnvironmentVariables=explicit, RunAtLoad=True,
+            KeepAlive={"SuccessfulExit": False}, StandardOutPath=log, StandardErrorPath=log)
+                and definition["RunAtLoad"] is True and definition["KeepAlive"]["SuccessfulExit"] is False)
         return fixed, app, pid, line
 
     def process(self, pid, deadline=None):

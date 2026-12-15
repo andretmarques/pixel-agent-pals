@@ -276,7 +276,14 @@ class UpgradeChecks(unittest.TestCase):
                 return env
 
             real_probe = runtime.probe
+            uninstall_paths = {
+                "clean archive during uninstall probe": runner.archive,
+                "CLI during uninstall probe": runner.cli,
+                "settings during uninstall probe": runner.data / "settings.json",
+            }
             replacement_paths = {
+                "CLI during replacement probe": runner.cli,
+                "settings during replacement probe": runner.data / "settings.json",
                 "archive during replacement probe": runner.root / "upgrade-2.tar.gz",
                 "earlier archive during replacement probe": runner.root / "upgrade-1.tar.gz",
                 "provider during replacement probe": home / ".codex/session_index.jsonl",
@@ -287,8 +294,8 @@ class UpgradeChecks(unittest.TestCase):
                 if len(actions) == 2 and (scenario, args) in (
                         ("slow replacement identity", port), ("slow old retirement", ps)):
                     clock[0] = 126
-                if args == port and uninstall_started and scenario == "clean archive during uninstall probe":
-                    path = runner.archive
+                if args == port and uninstall_started:
+                    path = uninstall_paths.get(scenario)
                 elif args == port and changes == [scenario] and len(actions) == 1:
                     if scenario == "staging during replacement probe":
                         (runner.data / "app.new").symlink_to(home / "missing")
@@ -297,7 +304,7 @@ class UpgradeChecks(unittest.TestCase):
                     path = None
                 if path is not None:
                     path.rename(home / "displaced")
-                    shutil.copy2(home / "displaced", path)
+                    shutil.copy2(home / "displaced", path, follow_symlinks=False)
                 return result
 
             retire()
@@ -316,6 +323,7 @@ class UpgradeChecks(unittest.TestCase):
     def test_upgrade_ownership(self):
         for scenario in ("changed job", "changed process", "changed listener", "changed archive", "changed script",
                          "changed clean archive", "changed project root", "changed stub", "changed provider", "foreign staging",
+                         "CLI during replacement probe", "settings during replacement probe",
                          "archive during replacement probe", "earlier archive during replacement probe",
                          "provider during replacement probe", "staging during replacement probe"):
             with self.subTest(scenario=scenario), self.mixed_upgrade(scenario) as (runner, actions, _), \
@@ -429,7 +437,7 @@ class UpgradeChecks(unittest.TestCase):
     def test_upgrade_cleanup(self):
         runtime = self.runtime
         early = ("failed clean cleanup", "interrupted install", "timed out install", "changed owner",
-                 "clean archive during uninstall probe")
+                 "clean archive during uninstall probe", "CLI during uninstall probe", "settings during uninstall probe")
         late = ("lingering job", "lingering replacement", "old pid returns", "open socket", "lost input")
         for scenario in ("retired", *early, *late):
             with self.subTest(scenario=scenario), self.mixed_upgrade(scenario) as (runner, actions, _), \
@@ -482,13 +490,13 @@ class UpgradeChecks(unittest.TestCase):
                     self.assertLess(upgrade_end, lines.index("pass cleanup"))
                     self.assertIn("pass native", lines)
                 else:
+                    self.assertEqual(actions.count(("uninstall",)), int(scenario in late))
                     self.assertEqual(exit_code, 1)
                     if scenario == "failed clean cleanup":
                         self.assertEqual(actions, [])
-                    elif scenario == "clean archive during uninstall probe":
+                    elif scenario.endswith("during uninstall probe"):
                         self.assertEqual(actions, [("--local", "--port", "7357"), ()])
                         self.assertTrue((runner.home / "displaced").is_file())
-                    self.assertEqual(actions.count(("uninstall",)), int(scenario in late))
                     self.assertIn("fail native", lines)
                     self.assertNotIn("pass native", lines)
                     self.assertNotIn("pass cleanup", lines)
