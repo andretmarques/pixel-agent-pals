@@ -170,6 +170,7 @@ class RecipeGallery:
                 steps = ["Check the recipe cards"] if self.scene == "claude" else []
                 message = RECIPE_REPLY if self.scene in ("claude", "codex") else None
                 if self.scene == "codex":
+                    steps = ["Running checks", "Editing units.py"]
                     return codex.detail(agent_id, {agent_id: (row, None, [], steps, message)})
                 return {**row, "steps": steps, "message": message}
         return None
@@ -197,6 +198,8 @@ def recipe_panel(browser, scene, agent_id, model, helper_model, name):
     assert helpers.locator("li .line").inner_text().startswith(helper_model)
     assert panel.locator(".facts").get_by_text(model, exact=True).is_visible()
     if scene == "codex":
+        steps = panel.locator("section").filter(has=page.get_by_role("heading", name="Recent steps", exact=True))
+        assert steps.locator("ol li").all_text_contents() == ["Running checks", "Editing units.py"]
         assert panel.get_by_text("Context 25% full", exact=True).is_visible()
         link = panel.get_by_role("link", name="Open in Codex", exact=True)
         link.wait_for(timeout=3000)

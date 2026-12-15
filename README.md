@@ -44,7 +44,7 @@ Both tools show desks, a Today timeline, the last message and helpers when their
 | --- | --- | --- |
 | Sessions | `claude agents --json` and local transcripts | Recent session logs and the local session index |
 | Front desk | Questions and permission prompts reported as waiting | Supported command approval requests |
-| Panel details | Recent steps, context usage and pull request links when available | Recent steps, latest usable assistant update or completed reply, and context usage when reported |
+| Panel details | Recent steps, context usage and pull request links when available | Recent steps with fixed command labels and cleaned file names, latest usable assistant update or completed reply, and context usage when reported |
 | Work and plan usage | Work timeline, Claude tokens and optional plan limits | Work timeline, reported Codex tokens and recent rate-limit reports |
 | Project coordinator and links | Local project threads. **Open in Claude** when Remote Control supplies a link | **Open in Codex** for eligible local threads |
 
@@ -69,13 +69,13 @@ Keep the studio on a second screen while you work. When a call appears, tap it t
 
 ### Read the latest reply and see who helped
 
-Tap a desk to read its last message when one is available. Look under **Helpers** in the same panel to see who worked with it. Codex panels can also show up to eight recent command and file actions. Commands use fixed labels; file actions show one cleaned file name. Pals also cleans and shows up to 600 characters of the latest usable assistant update or completed reply.
+Tap a desk to read its last message when one is available. Look under **Helpers** in the same panel to see who worked with it. Codex panels can also show up to eight recent command and file actions. Commands use fixed labels; file actions show one cleaned file name, or a generic label when the path is unsafe or missing. Pals also cleans and shows up to 600 characters of the latest usable assistant update or completed reply.
 
 ![The Review recipe import panel shows Sonnet, its Haiku helper Pip and the reply The importer read all 12 recipe cards.](docs/claude-details.png)
 
 *Claude Code shows Sonnet’s reply and its Haiku helper, Pip.*
 
-![The Review recipe import panel shows Astra at 25% context, Open in Codex, its Luna helper Pip and the reply The importer read all 12 recipe cards.](docs/details.png)
+![The Review recipe import panel shows Astra at 25% context, Running checks, Editing routes.py, Open in Codex, its Luna helper Pip and the reply The importer read all 12 recipe cards.](docs/details.png)
 
 *Use Open in Codex to continue the recipe import thread. Astra has used 25% of its context window, and Pip helped with the task.*
 

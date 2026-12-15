@@ -456,12 +456,15 @@ def test_codex_cast():
             assert (detail["name"], detail["family"], detail["model"]) == (a["name"], a["family"], a["model"])
             for view in (a, detail):
                 assert view["link"] is None and view["team"] is None and view["action"] == "codex"
-            assert (detail["steps"], detail["context"], detail["pulls"]) == ([], None, [])
+            assert (detail["steps"], detail["context"], detail["pulls"]) == (
+                (["Running checks", "Editing routes.py"] if a["id"] == "demo-6" else []), None, [])
             if a["id"] == "demo-6":
                 assert detail["subagents"] == a["subagents"]
                 helper, = detail["subagents"]
                 assert (helper["name"], helper["model"], helper["effort"]) == ("Pip", "Codex Luna", "low")
                 assert detail["message"] == "The river route avoids the steepest hill."
+
+        assert "Running checks" in alts["docs/details.png"] and "Editing routes.py" in alts["docs/details.png"]
 
         worked = [(p["project"], a) for p in state["today"]["projects"] for a in robots(p["agents"])]
         assert sorted((p, a["name"], a["family"]) for p, a in worked) == sorted(

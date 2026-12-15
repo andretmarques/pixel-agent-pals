@@ -5,7 +5,7 @@ from unittest import mock
 
 import agents, codex, demo, test_codex, test_readme
 import server as board
-from test_agents import LISTING, NOON, lines_of, text, transcript, use_root, within
+from test_agents import LISTING, NOON, lines_of, make_repo, text, transcript, use_root, within
 from test_codex import ESC, PLAIN, call, codex_home, ctx, ev, item, rec, ri, running, write_log
 
 
@@ -103,6 +103,7 @@ def test_studio_codex_fields():
             ri("message", 12, role="assistant", content=hidden[0]),
             item("CommandExecution", 13, command=["/bin/zsh", "-lc", "pytest -q /srv/MARKER-TEST/path",
                                                    "MARKER-POSITIONAL"], aggregated_output="MARKER-FAILURE", exit_code=2),
+            item("FileChange", 14, changes=[{"path": "src/notes.py", "diff": "MARKER-DIFF"}]),
             ev("token_count", 10, rate_limits={"limit_id": "codex", "primary": {
                 "window_minutes": 300, "used_percent": 11, "resets_at": now + 60, "account": "MARKER-ACCOUNT"}}),
         ), now)
@@ -115,7 +116,8 @@ def test_studio_codex_fields():
             assert detail["message"] == "Visible reply."
             assert detail == agents.detail("root")
             assert desk["context"] == detail["context"] == 0.25, (desk["context"], detail["context"])
-            assert (detail["steps"], detail["pulls"]) == ([], [])
+            assert (detail["steps"], detail["pulls"]) == (
+                ["Editing notes.py", "Running checks", "Running a command"], [])
             assert desk["trouble"] is detail["trouble"] is True
             assert state["usage"] == [{"provider": "codex", "limits": {"hours": {"used": 11, "resets": now + 60}}}]
             assert "MARKER" not in json.dumps([state, detail])
@@ -127,10 +129,84 @@ def test_studio_codex_fields():
         history = agents.HISTORY.read_text()
         assert history.splitlines()
         assert "Visible reply." not in history and "MARKER" not in history
+        assert "steps" not in json.dumps([state, history])
         assert '"context"' not in history
         public = json.dumps([state, detail]) + history
         for key in ("last_token_usage", "total_token_usage", "total_tokens", "model_context_window", "rate_limits"):
             assert json.dumps(key) not in public, key
+
+
+def test_keyed_codex_steps():
+    import test_refresh_availability as f
+
+    now = time.time()
+    with f.studio() as (root, home, run, get):
+        cwd = make_repo(root, "garden")
+        private = [
+            item("FileChange", 5, changes=[{"path": "MARKER-DIRECTORY/notes.py", "diff": "MARKER-DIFF"}]),
+            item("CommandExecution", 6, command=["pytest", "-q", "MARKER-ARGV"],
+                 description="MARKER-DESCRIPTION", aggregated_output="MARKER-SNAKE-OUTPUT",
+                 aggregatedOutput="MARKER-CAMEL-OUTPUT"),
+            item("CommandExecution", 7, command=["/bin/zsh", "-lc", "pytest -q MARKER-WRAPPER",
+                                                  "MARKER-POSITIONAL"]),
+            item("CommandExecution", 8, command=["MARKER-EXECUTABLE", "MARKER-ARGUMENT"]),
+            item("McpToolCall", 9, tool="private__MARKER-TOOL", arguments="MARKER-ARGUMENTS"),
+            ri("reasoning", 10, text="MARKER-REASONING"),
+            ri("custom_tool_call_output", 11, output="MARKER-RESPONSE-OUTPUT"),
+        ]
+        path = write_log(home, "root", [*running(*private), ctx(t=12)],
+                         mtime=now, meta={"id": "root", "cwd": str(cwd)})
+        deadline = time.monotonic() + 5
+        assert get("agent/root.json", deadline)[0] == 404
+        board.refresh()
+        state = f.keyed(get, "state.json", deadline)
+        panel = f.keyed(get, "agent/root.json", deadline)
+        expected = ["Running a command", "Running checks", "Running checks", "Editing notes.py"]
+        assert panel["steps"] == expected, panel["steps"]
+        assert panel["pulls"] == []
+        assert get("agent/missing.json", deadline)[0] == 404
+        assert get("agent/root.json", deadline, "wrong-key")[0] == 404
+        assert "steps" not in json.dumps(state)
+        public = json.dumps([state, panel])
+        assert "MARKER" not in public
+        agents.record(agents.HISTORY, None, state, state["now"])
+        agents.record(agents.HISTORY, state, {"rooms": [], "home": []}, state["now"] + 10)
+        history = agents.HISTORY.read_text()
+        assert "notes.py" not in history and "steps" not in history
+
+        older = write_log(home, "duplicate-old", [*running(item(
+            "FileChange", 5, changes=[{"path": "old.py"}])), ctx(t=11)],
+            mtime=now + 1, meta={"id": "root", "cwd": str(cwd)})
+        newer = write_log(home, "duplicate-new", [*running(item(
+            "FileChange", 5, changes=[{"path": "new.py"}])), ctx(t=11)],
+            mtime=now + 2, meta={"id": "root", "cwd": str(cwd)})
+        board.refresh()
+        assert f.keyed(get, "agent/root.json", time.monotonic() + 5)["steps"] == ["Editing new.py"]
+
+        replacement = write_log(home, "duplicate-new", [*running(item(
+            "FileChange", 5, changes=[{"path": "changed.py"}])), ctx(t=11)],
+            mtime=now + 3, meta={"id": "root", "cwd": str(cwd)})
+        with mock.patch.object(agents, "recap", side_effect=RuntimeError("fixture refresh failure")):
+            board.refresh()
+        failed = f.keyed(get, "state.json", time.monotonic() + 5)
+        assert failed["error"] == board.UNREADABLE
+        assert f.keyed(get, "agent/root.json", time.monotonic() + 5)["steps"] == ["Editing new.py"]
+        board.refresh()
+        assert f.keyed(get, "agent/root.json", time.monotonic() + 5)["steps"] == ["Editing changed.py"]
+
+        path.unlink()
+        replacement.unlink()
+        older.unlink()
+        with mock.patch.object(codex, "_parts", side_effect=AssertionError("unexpected child reread")), \
+                mock.patch.object(codex, "read", side_effect=AssertionError("unexpected child read")):
+            assert get("agent/root.json", time.monotonic() + 5)[0] == 200
+        board.refresh()
+        assert get("agent/root.json", time.monotonic() + 5)[0] == 404
+
+        f.claude_log(root, run, cwd, [text("Claude owns this shared ID")], sid="root")
+        board.refresh()
+        claude = f.keyed(get, "agent/root.json", time.monotonic() + 5)
+        assert claude["action"] == "claude" and "new.py" not in json.dumps(claude)
 
 
 def test_studio_context_refresh():
