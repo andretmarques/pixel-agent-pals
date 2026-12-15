@@ -2,7 +2,7 @@
 from itertools import combinations, product
 from math import isfinite
 
-from studio_bubbles import Q, SIZES, bubble_fixture
+from studio_bubbles import Q, bubble_fixture
 
 FOUR_BY_FIVE = (5,) * 4
 FIVE_BY_FOUR = (4,) * 5
@@ -15,13 +15,17 @@ CALL_CASES = (((1194, 802), FOUR_BY_FIVE), ((1180, 820), (7, 7, 6)))
 Q190 = ("Should the export keep the old column order so existing spreadsheets still open, or switch to "
         "the new alphabetical order that the docs describe, and do you want the migration to run before or "
         "after the release?")
+BOARD_SIZES = ((1210, 702), (834, 1078), (1194, 802), (834, 1178))
 BOARD_SHAPES = (*BAND_SHAPES, (4, 4, 3, 3, 3, 3))
+DROPPED_BAND_CASE = "band-1194x713-5x4"
+DROPPED_BAND_BUBBLE = "0-0"
+SCALE_TWO_CASE = "band-1194x802-4x5"
 ROWS = {
-    ((1194, 802), FOUR_BY_FIVE): ([10, 10], 46, 52),
-    ((1194, 802), FIVE_BY_FOUR): ([8, 8, 4], 46, 52),
-    ((1194, 802), SEVEN_ROOMS): ([6, 6, 8], 46, 52),
-    ((834, 1178), FIVE_BY_FOUR): ([4, 4, 4, 4, 4], 40, 46),
-    ((1210, 702), (7, 7, 6)): ([7, 7, 6], 40, 46),
+    SCALE_TWO_CASE: ([10, 10], 46, 52),
+    "band-1194x802-5x4": ([8, 8, 4], 46, 52),
+    "band-1194x802-3-3-3-3-3-3-2": ([6, 6, 8], 46, 52),
+    "band-834x1178-5x4": ([4, 4, 4, 4, 4], 40, 46),
+    "board-1210x702-7-7-6": ([7, 7, 6], 40, 46),
 }
 ACCESSOR = """
 Object.defineProperty(window.studioLayout, 'plan', {get: () => plan});
@@ -112,7 +116,7 @@ def case_id(group, size, shape):
 
 def fit_cases():
     bands = [(size, FIVE_BY_FOUR) for size in BOUNDARIES] + list(product(BAND_SIZES, BAND_SHAPES))
-    boards = [(size, shape) for size, shape in product(SIZES, BOARD_SHAPES)
+    boards = [(size, shape) for size, shape in product(BOARD_SIZES, BOARD_SHAPES)
               if (size, shape) not in bands]
     for group, configurations in (("band", bands), ("evening", (DUSK,)),
                                   ("board", boards), ("calls", CALL_CASES)):
@@ -131,6 +135,11 @@ def fit_fixture(case: dict, base: dict) -> dict:
     rooms = [dict(project=f"room-{i + 1}", agents=[
         dict(template, id=f"{i}-{j}", name=f"Desk {i + 1}.{j + 1}") for j in range(count)
     ]) for i, count in enumerate(shape)]
+    if case["id"] == DROPPED_BAND_CASE:
+        for room in rooms:
+            for desk in room["agents"]:
+                if desk["id"] != DROPPED_BAND_BUBBLE:
+                    desk["activity"] = ""
     if case["group"] == "calls":
         questions = (Q, Q190, Q190) if shape == FOUR_BY_FIVE else (Q190,)
         for i, question in enumerate(questions):
@@ -198,7 +207,7 @@ def lobby_bounds(actual, require):
     return bounds
 
 
-def check_band(tab: dict, standalone: dict, require) -> None:
+def check_band(tab: dict, standalone: dict, require, bubble_id=None) -> None:
     size = tuple(tab["viewport"])
     details = f"actual tab={scroll(tab)} standalone={scroll(standalone)}"
     fitted = not tab["scrolls"] and tab["overflow"] <= 1
@@ -229,6 +238,11 @@ def check_band(tab: dict, standalone: dict, require) -> None:
         for kind in ("signs", "plates", "bubbles"):
             before, after = ({row[0]: row[1] for room in side["rooms"] for row in room[kind]}
                              for side in (tab, standalone))
+            if kind == "bubbles" and bubble_id:
+                require(all(bubble_id in boxes and inside(boxes[bubble_id], side["stage"])
+                            for boxes, side in ((before, tab), (after, standalone))),
+                        "band-geometry", f"expected visible bubble {bubble_id} on both sides, "
+                        f"tab={before.get(bubble_id)} standalone={after.get(bubble_id)}")
             require(before.keys() == after.keys(), "band-geometry",
                     f"dropped band changed {kind} IDs, expected={sorted(before)} actual={sorted(after)}")
             for key, rect in before.items():
@@ -267,26 +281,20 @@ def overlaps(a, b):
                 or a[1] + a[3] <= b[1] + .2 or b[1] + b[3] <= a[1] + .2)
 
 
-def shape_of(actual):
-    return tuple(len(room["plates"]) for room in sorted(
-        actual["rooms"], key=lambda room: room["signs"][0][0]))
-
-
-def check_board(actual: dict, require) -> None:
+def check_board(actual: dict, case_id: str, require) -> None:
     plates = [plate for room in actual["rooms"] for plate in room["plates"]]
     require(not actual["scrolls"] and actual["overflow"] <= 1, "fit-scroll",
             f"expected fitted tab with 20 plates, actual={scroll(actual)} plates={len(plates)}")
     require(len(plates) == 20, "fit-identity", f"expected 20 plates, actual={len(plates)}")
 
-    configuration = tuple(actual["viewport"]), shape_of(actual)
-    expected = ROWS.get(configuration)
+    expected = ROWS.get(case_id)
     if expected:
         rows = {}
         for zone in actual["zones"]:
             rows[zone["y"]] = rows.get(zone["y"], 0) + zone["cols"]
         shape = [rows[y] for y in sorted(rows)], actual["wall"], actual["front"]
         require(shape == expected, "fit-row", f"expected={expected} actual={shape}")
-    if configuration == ((1194, 802), FOUR_BY_FIVE):
+    if case_id == SCALE_TWO_CASE:
         min_width = min(rect[2] for _, rect in plates)
         detail = f"expected scale=2 minPlateWidth=102 CSS px, actual scale={actual['scale']} minPlateWidth={min_width}"
         require(actual["scale"] == 2 and min_width == 102, "scale-two", detail)
@@ -366,7 +374,6 @@ def check_fit(browser, url: str, case: dict, base: dict, scene, require, observa
                 and actual["standalone"] is standalone
                 and (actual["hour"], actual["dusk"], actual["night"]) == (hour, evening, False),
                 "fit-identity", f"expected viewport, flag and clock, actual={actual}")
-        observations.append((case["id"], standalone))
         sides.append(actual)
     for side in sides:
         geometry(side, state, require)
@@ -374,12 +381,14 @@ def check_fit(browser, url: str, case: dict, base: dict, scene, require, observa
             require(not side["calls"], "fit-identity", f"expected zero calls, actual={side['calls']}")
     if calls:
         check_calls(sides[0], require)
-    elif (case["width"], case["height"]) in SIZES and case["shape"] in BOARD_SHAPES:
-        check_board(sides[0], require)
+    elif (case["width"], case["height"]) in BOARD_SIZES and case["shape"] in BOARD_SHAPES:
+        check_board(sides[0], case["id"], require)
     if len(sides) == 2:
-        check_band(*sides, require)
+        bubble_id = DROPPED_BAND_BUBBLE if case["id"] == DROPPED_BAND_CASE else None
+        check_band(*sides, require, bubble_id)
     if evening:
         check_evening(*sides, require)
+    observations.extend((case["id"], side["standalone"]) for side in sides)
 
 
 def check_matrix(observations, coverage):
@@ -387,7 +396,8 @@ def check_matrix(observations, coverage):
     pairs.update(case_id("band", size, FIVE_BY_FOUR) for size in BOUNDARIES)
     pairs.add(case_id("evening", *DUSK))
     boards = {case_id("band", size, shape) if case_id("band", size, shape) in pairs
-              else case_id("board", size, shape) for size, shape in product(SIZES, BOARD_SHAPES)}
+              else case_id("board", size, shape) for size, shape in product(BOARD_SIZES, BOARD_SHAPES)}
+    coverage(boards & ROWS.keys(), ROWS, "required fit boards")
     calls = {case_id("calls", size, shape) for size, shape in CALL_CASES}
     tabs = (boards - pairs) | calls
     coverage(observations, list(product(pairs, (False, True))) + [(case, False) for case in tabs],
