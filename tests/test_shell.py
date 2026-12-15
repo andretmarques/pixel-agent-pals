@@ -15,6 +15,34 @@ CHECK_COMMAND_CASES = (
     (True, "npm test", ["npm", "test"]),
     (True, "docker run fixture pytest", ["docker", "run", "fixture", "pytest"]),
     (True, "docker build .", ["docker", "build", "."]),
+    (False, ". tests/env.sh", [".", "tests/env.sh"]),
+    (False, ". tests/env.sh && echo hi", None),
+    (False, "source build/env.sh", ["source", "build/env.sh"]),
+    (False, "source build/venv/bin/activate && python app.py", ["source", "build/venv/bin/activate"]),
+    (False, "source .env.test", ["source", ".env.test"]),
+    (False, "source make.env", ["source", "make.env"]),
+    (False, "source setup.sh pytest", ["source", "setup.sh", "pytest"]),
+    (True, "source ./scripts/test.sh", ["source", "./scripts/test.sh"]),
+    (True, ". ./build.sh", [".", "./build.sh"]),
+    (True, "source -- lint", ["source", "--", "lint"]),
+    (True, "source $dir/test.sh", ["source", "$dir/test.sh"]),
+    (True, "source ./-setup.test.sh", ["source", "./-setup.test.sh"]),
+    (True, "source -- -setup.test.sh", ["source", "--", "-setup.test.sh"]),
+    (True, "source build/env.sh && pytest", None),
+    (False, "source -setup.test.sh", ["source", "-setup.test.sh"]),
+    (False, ". -x pytest", [".", "-x", "pytest"]),
+    (False, "source --", ["source", "--"]),
+    (False, ". build/ pytest", [".", "build/", "pytest"]),
+    (False, "source -- .test.sh", ["source", "--", ".test.sh"]),
+    (False, "source $test", ["source", "$test"]),
+    (False, "source test*.sh", ["source", "test*.sh"]),
+    (False, "source -- setup.sh pytest", ["source", "--", "setup.sh", "pytest"]),
+    (True, ". -- test.bash", [".", "--", "test.bash"]),
+    (True, "source build.dash", ["source", "build.dash"]),
+    (True, ". lint.ksh", [".", "lint.ksh"]),
+    (True, "source pytest.zsh", ["source", "pytest.zsh"]),
+    (False, "source protest.sh", ["source", "protest.sh"]),
+    (False, "source -- make.env", ["source", "--", "make.env"]),
 )
 
 
@@ -47,7 +75,7 @@ RUNS = [
     "out=\"$(npm test 2>&1)\"; echo \"$out\"", "out=$(pytest -q)", "cat > t.py <<EOF\nx\nEOF\npytest t.py", "cat <<< hello && make", "\"pytest\" -q", "ls\npytest", "pytest & wait", "bash scripts/test.sh", "./build.sh", "cat <<< hello\nmake", "rtk npm test",
     "pytest -k add", "go test -run remove ./...", "make install", "mvn clean install", "mvn install", "timeout 1.5 pytest", "echo 'use <<X'\nnpm test", "ls # see <<EOF\nmake", "cat <<< make\nmake", "echo $((1 << N))\npytest",
     "bash <<EOF\nnpm test\nEOF", "bash -o pipefail -c 'npm test'", "bash -eo pipefail -c \"npm test | tail\"", "python3 -m unittest tests.test_a", "pytest -m smoke",
-    "source ./scripts/test.sh", ". ./build.sh", ". tests/env.sh && echo hi", "cat <<EOF\nx\nEOF\npytest; cat <<EOF\nmake", "echo '<<EOF'\nmake\nEOF", "ls # see <<EOF\nmake\nEOF", "echo $((1 << N))\npytest\nN", "cat <<EOF\nmake"]
+    "cat <<EOF\nx\nEOF\npytest; cat <<EOF\nmake", "echo '<<EOF'\nmake\nEOF", "ls # see <<EOF\nmake\nEOF", "echo $((1 << N))\npytest\nN", "cat <<EOF\nmake"]
 
 
 def test_a_check_counts_only_when_it_runs():
@@ -79,7 +107,7 @@ def test_direct_checks():
                 ["bash -c", "pytest"], ["./bash -c", "pytest"], ["other-sh", "-c", "pytest"],
                 ["runner", "-c", "npm test"], ["runner", "-lc", "pytest"],
                 ["env", "bash", "-nc", "pytest"], ["runner", "x" * 199_987, "pytest"],
-                ["runner", *[""] * 200_000, "pytest"]]
+                ["runner", *[""] * 200_000, "pytest"], ["source", "", "pytest"]]
     runs.extend(argv for expected, _, argv in CHECK_COMMAND_CASES if expected and argv is not None)
     mentions.extend(argv for expected, _, argv in CHECK_COMMAND_CASES if not expected and argv is not None)
     runs.extend([
