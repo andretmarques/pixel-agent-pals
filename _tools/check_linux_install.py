@@ -17,6 +17,7 @@ import stat
 import subprocess
 import sys
 import tarfile
+import threading
 import time
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -189,6 +190,47 @@ def reserve() -> Account:
     raise RuntimeError
 
 
+def creator_sample() -> str:
+    rows = {}
+    try:
+        result = run("/usr/bin/ps", "-e", "-o", "pid=,ppid=,s=,comm=", timeout=1)
+        for line in result.stdout.removesuffix(b"\n").split(b"\n"):
+            if re.search(rb"[\x00-\x1f\x7f]", line):
+                return "unavailable"
+            pid, parent, state, command = line.split(None, 3)
+            if not (pid.isdigit() and parent.isdigit() and re.fullmatch(rb"[DIRSTtWXZ]", state)):
+                return "unavailable"
+            pid, parent = int(pid), int(parent)
+            if not pid or pid == parent or pid in rows:
+                return "unavailable"
+            rows[pid] = parent, state, command
+        root = os.getpid()
+        parent = rows.pop(root)[0]
+    except (KeyError, OSError, ValueError, subprocess.SubprocessError):
+        return "unavailable"
+    seen = {root}
+    while parent in rows and parent not in seen:
+        seen.add(parent)
+        parent = rows[parent][0]
+    if parent in seen:
+        return "unavailable"
+    sudo_names = (b"sudo", b"sudo-rs")
+    sudo = {pid for pid, (parent, _, cmd) in rows.items() if parent == root and cmd in sudo_names}
+    sudo |= {pid for pid, (parent, _, cmd) in rows.items() if parent in sudo and cmd in sudo_names}
+    timeouts = {pid for pid, (parent, _, cmd) in rows.items()
+                if parent in sudo and cmd in (b"timeout", b"coreutils")}
+    matches = [(pid, state) for pid, (parent, state, cmd) in rows.items() if parent in timeouts
+               and (cmd == b"useradd" or (state == b"Z" and cmd == b"useradd <defunct>"))]
+    if len(matches) != 1:
+        return "unavailable"
+    pid, state = matches[0]
+    if state == b"Z":
+        return "exited"
+    if state in (b"R", b"S", b"D"):
+        return "child" if any(parent == pid for parent, _, _ in rows.values()) else "live"
+    return "unavailable"
+
+
 def creator_diagnostic(account, passwd_path=Path("/etc/passwd")):
     data = json.dumps((account.name, account.uid, str(account.home), str(passwd_path))).encode()
     try:
@@ -237,14 +279,30 @@ def provision(account: Account) -> None:
             "/usr/sbin/useradd", "--no-log-init", "--uid", str(account.uid),
             "--home-dir", str(account.home),
             "--create-home", "--gid", "users", "--password", "!", "--", account.name)
+    sample = "unavailable"
+
+    def capture():
+        nonlocal sample
+        sample = creator_sample()
+
+    timer = threading.Timer(45, capture)
+    timer.daemon = True
     try:
+        try:
+            timer.start()
+        except RuntimeError:
+            pass
         result = admin(*argv, timeout=65, check=False)
     except subprocess.TimeoutExpired:
         print("fail creator-unconfirmed", flush=True)
         raise
+    finally:
+        finished_sample = sample  # A running callback may finish after cancellation.
+        timer.cancel()
     if not 0 <= result.returncode <= 124:
         print("fail creator-unconfirmed", flush=True)
     if result.returncode == 124:
+        print(f"creator sample {finished_sample}", flush=True)
         print(f"creator diagnostic {creator_diagnostic(account)}", flush=True)
         print("fail creator-timeout", flush=True)
     result.check_returncode()
