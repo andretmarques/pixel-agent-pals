@@ -5,6 +5,7 @@ import os
 import re
 import subprocess
 import sys
+import threading
 import time
 from contextlib import contextmanager, redirect_stderr, redirect_stdout
 from io import StringIO
@@ -482,11 +483,152 @@ def test_cleanup_both(runtime):
         assert re.fullmatch(r"pass provision .*s\npass manager .*s\nfail fixture\npass retirement .*s\n", output.getvalue())
 
 
+def test_creator_sample(runtime):
+    root = b"10 1 S python3\n"
+    wrappers = b"11 10 S sudo\n12 11 S timeout\n"
+    creator = b"13 12 S useradd\n"
+    tree = root + wrappers + creator
+    foreign = b"90 1 S sudo\n91 90 S timeout\n92 91 S useradd\n93 92 S private-foreign-child\n"
+    for label, rows in (
+        ("exited", tree.replace(b"S useradd", b"Z useradd") + foreign),
+        ("exited", tree.replace(b"S useradd", b"Z useradd <defunct>") + b"14 13 S private-child\n"),
+        ("child", tree + b"14 13 S private-child\n15 14 S private-grandchild\n" + foreign),
+        ("child", tree.replace(b"S useradd", b"D useradd") + b"14 13 S private-child\n"),
+        ("live", tree + foreign + b"14 12 S private-timeout-child\n15 14 S private-grandchild\n"),
+        ("live", tree.replace(b"S useradd", b"R useradd")),
+        ("live", root + b"11 10 S sudo-rs\n14 11 S sudo-rs\n12 14 S coreutils\n" + creator),
+        ("unavailable", b""),
+        ("unavailable", root + foreign),
+        ("unavailable", wrappers + creator),
+        ("unavailable", root + wrappers),
+        ("unavailable", tree.replace(b"12 11", b"12 20")),
+        ("unavailable", tree.replace(b"11 10", b"11 12")),
+        ("unavailable", tree.replace(b"10 1 S python3", b"10 13 S python3")),
+        ("unavailable", root + b"11 10 S sudo\n14 11 S sudo\n15 14 S sudo\n12 15 S timeout\n" + creator),
+        ("unavailable", tree.replace(b"12 11 S timeout", b"12 11 S other")),
+        ("unavailable", tree.replace(b"S useradd", b"T useradd")),
+        ("unavailable", tree.replace(b"S useradd", b"S useradd <defunct>")),
+        ("unavailable", tree + b"14 12 S useradd\n"),
+        ("unavailable", tree + b"13 91 S private-duplicate\n"),
+        ("unavailable", tree + b"private-malformed\n"),
+        ("unavailable", tree + b"14 -1 S private-parent\n"),
+        ("unavailable", tree + b"14 1 SS private-state\n"),
+    ):
+        output, stderr = StringIO(), StringIO()
+        with patch.object(os, "getpid", return_value=10), \
+                patch.object(runtime, "run", return_value=subprocess.CompletedProcess(
+                    (), 0, rows, b"private-ps-stderr")) as ps, redirect_stdout(output), redirect_stderr(stderr):
+            assert runtime.creator_sample() == label, (label, rows)
+        ps.assert_called_once_with("/usr/bin/ps", "-e", "-o", "pid=,ppid=,s=,comm=", timeout=1)
+        assert output.getvalue() == stderr.getvalue() == ""
+
+    for error in (OSError("private-error"), subprocess.CalledProcessError(1, "private-ps"),
+                  subprocess.TimeoutExpired("private-ps", 1, output=b"private-partial")):
+        output, stderr = StringIO(), StringIO()
+        with patch.object(runtime, "run", side_effect=error), redirect_stdout(output), redirect_stderr(stderr):
+            assert runtime.creator_sample() == "unavailable"
+        assert output.getvalue() == stderr.getvalue() == ""
+
+
+def test_creator_timer(runtime):
+    account = runtime.Account("pals0123456789ab", 28765, Path("/home/pals0123456789ab"))
+    for status, timing, label in (
+        (124, "finished", "exited"), (124, "finished", "child"), (124, "finished", "live"),
+        (124, "finished", "unavailable"), (124, "pending", "unavailable"),
+        (124, "late", "unavailable"), (124, "start error", "unavailable"),
+        (123, "finished", "child"), (125, "pending", "unavailable"),
+        (0, "pending", "unavailable"), (0, "finished", "live"),
+        ("lookup", "finished", "live"), ("interrupt", "finished", "child"),
+        ("timeout", "finished", "exited"),
+    ):
+        output, stderr = StringIO(), StringIO()
+        sampling, release = threading.Event(), threading.Event()
+        worker = None
+
+        def sample():
+            if timing == "late":
+                sampling.set()
+                assert release.wait(5)
+                return "child"
+            return label
+
+        def admin(*args, **options):
+            nonlocal worker
+            timer.return_value.start.assert_called_once_with()
+            callback = timer.call_args.args[1]
+            if timing == "finished":
+                callback()
+            if timing == "late":
+                worker = threading.Thread(target=callback, daemon=True)
+                worker.start()
+                assert sampling.wait(5)
+            if status == "interrupt":
+                raise KeyboardInterrupt("private-interruption")
+            if status == "timeout":
+                raise subprocess.TimeoutExpired(args, 65, stderr=b"private-outer-timeout")
+            return subprocess.CompletedProcess(args, 0 if status == "lookup" else status,
+                                               b"private-creator-stdout", b"private-creator-stderr")
+
+        with patch.object(threading, "Timer") as timer, patch.object(runtime, "admin", side_effect=admin), \
+                patch.object(runtime, "creator_sample", side_effect=sample) as snapshot, \
+                patch.object(runtime, "creator_diagnostic", return_value="complete") as diagnostic, \
+                patch.object(runtime, "records", return_value=(None, None)), \
+                patch.object(runtime, "present", return_value=False), \
+                patch.object(runtime, "manager_state", return_value=b"inactive\n"), \
+                patch.object(runtime, "lookup", return_value=account) as lookup, \
+                patch.object(runtime, "start_manager") as manager, patch.object(runtime, "run_fixture") as fixture, \
+                patch.object(runtime, "retire") as retire, redirect_stdout(output), redirect_stderr(stderr):
+            if timing == "start error":
+                timer.return_value.start.side_effect = RuntimeError("private-timer-start")
+            if status == "lookup":
+                lookup.side_effect = RuntimeError("private-lookup")
+            try:
+                errors = {"lookup": RuntimeError, "interrupt": KeyboardInterrupt, "timeout": subprocess.TimeoutExpired}
+                if status == 0:
+                    runtime.exercise(account, b"", "claude")
+                else:
+                    fails(lambda: runtime.exercise(account, b"", "claude"),
+                          (errors.get(status, subprocess.CalledProcessError),))
+                if worker is not None:
+                    assert worker.is_alive()
+            finally:
+                release.set()
+                if worker is not None:
+                    worker.join(5)
+                    assert not worker.is_alive()
+        assert timer.call_count == 1 and timer.call_args.args[0] == 45
+        assert timer.return_value.daemon is True
+        timer.return_value.cancel.assert_called_once_with()
+        assert snapshot.call_count == int(timing in ("late", "finished"))
+        assert stderr.getvalue() == ""
+        if status == 124:
+            diagnostic.assert_called_once_with(account)
+            assert output.getvalue() == (f"creator sample {label}\ncreator diagnostic complete\n"
+                                         "fail creator-timeout\nfail provision\n")
+        else:
+            diagnostic.assert_not_called()
+        if status == 0:
+            manager.assert_called_once_with(account)
+            fixture.assert_called_once_with(account, b"", "claude")
+            retire.assert_called_once_with(account)
+            assert re.fullmatch(r"pass provision .*s\npass manager .*s\npass fixture .*s\npass retirement .*s\n",
+                                output.getvalue())
+        else:
+            manager.assert_not_called()
+            fixture.assert_not_called()
+            retire.assert_not_called()
+            if status != 124:
+                prefix = "fail creator-unconfirmed\n" if status in (125, "timeout") else ""
+                assert output.getvalue() == prefix + "fail provision\n"
+
+
 def run(runtime):
     Account = runtime.Account
     creator_diagnostic = runtime.creator_diagnostic
     exercise = runtime.exercise
     run = runtime.run
+    test_creator_sample(runtime)
+    test_creator_timer(runtime)
 
     with TemporaryDirectory() as root:
         passwd_path = Path(root) / "private-passwd"
@@ -534,18 +676,35 @@ def run(runtime):
     account = Account("pals0123456789ab", 28765, Path("/home/pals0123456789ab"))
     for status, label in ((123, ""), (125, ""), (124, "absent"), (124, "complete"),
                           (124, "mismatch"), (124, "unavailable"), (0, ""), (None, "")):
-        output = StringIO()
+        output, stderr = StringIO(), StringIO()
         creator = subprocess.CompletedProcess((), status, b"creator stdout", b"creator stderr")
         outer_timeout = subprocess.TimeoutExpired((), 65) if status is None else None
-        with patch(runtime.__name__ + ".admin", return_value=creator, side_effect=outer_timeout) as sudo, \
+
+        def admin(*args, **options):
+            if status == 124 and timer.called:
+                timer.call_args.args[1]()
+            if outer_timeout:
+                raise outer_timeout
+            return creator
+
+        def run_child(*args, **options):
+            if args[0] == "/usr/bin/ps":
+                rows = b"10 1 S python3\n11 10 S sudo\n12 11 S timeout\n13 12 Z useradd\n90 1 S private-process\n"
+                if label == "unavailable":
+                    rows += b"private-malformed\n"
+                return subprocess.CompletedProcess(args, 0, rows, b"private-ps-stderr")
+            return subprocess.CompletedProcess(args, 0, (label + "\n").encode(), b"private-diagnostic-stderr")
+
+        with patch.object(threading, "Timer") as timer, patch.object(os, "getpid", return_value=10), \
+                patch(runtime.__name__ + ".admin", side_effect=admin) as sudo, \
                 patch(runtime.__name__ + ".records", return_value=(None, None)), \
                 patch(runtime.__name__ + ".present", return_value=False), \
                 patch(runtime.__name__ + ".manager_state", return_value=b"inactive\n"), \
                 patch(runtime.__name__ + ".lookup", return_value=account) as check_account, \
                 patch(runtime.__name__ + ".start_manager"), patch(runtime.__name__ + ".run_fixture"), \
                 patch(runtime.__name__ + ".stop_manager") as stop, patch(runtime.__name__ + ".remove_account") as remove, \
-                patch(runtime.__name__ + ".run", return_value=subprocess.CompletedProcess((), 0, (label + "\n").encode())) as child, \
-                redirect_stdout(output), redirect_stderr(output):
+                patch(runtime.__name__ + ".run", side_effect=run_child) as child, \
+                redirect_stdout(output), redirect_stderr(stderr):
             try:
                 exercise(account, b"", "claude")
             except subprocess.CalledProcessError as error:
@@ -554,8 +713,10 @@ def run(runtime):
                 assert error is outer_timeout
             else:
                 assert status == 0, "creator failure did not propagate"
-        assert sudo.call_args.args[:5] == (
-            "/usr/bin/timeout", "--foreground", "--kill-after=1s", "60s", "/usr/sbin/useradd")
+        assert sudo.call_args.args == (
+            "/usr/bin/timeout", "--foreground", "--kill-after=1s", "60s", "/usr/sbin/useradd",
+            "--no-log-init", "--uid", "28765", "--home-dir", "/home/pals0123456789ab",
+            "--create-home", "--gid", "users", "--password", "!", "--", "pals0123456789ab")
         assert sudo.call_args.kwargs == {"timeout": 65, "check": False}
         if status == 0:
             stop.assert_called_once_with(account)
@@ -567,10 +728,12 @@ def run(runtime):
             check_account.assert_not_called()
             stop.assert_not_called()
             remove.assert_not_called()
-            expected = {123: "", 124: f"creator diagnostic {label}\nfail creator-timeout\n",
+            sample_label = "unavailable" if label == "unavailable" else "exited"
+            expected = {123: "", 124: f"creator sample {sample_label}\ncreator diagnostic {label}\nfail creator-timeout\n",
                         125: "fail creator-unconfirmed\n", None: "fail creator-unconfirmed\n"}
             assert output.getvalue() == expected[status] + "fail provision\n", (status, output.getvalue())
-        assert child.call_count == (status == 124)
+        assert stderr.getvalue() == ""
+        assert child.call_count == 2 * (status == 124)
     with patch(runtime.__name__ + ".run", return_value=subprocess.CompletedProcess((), 0, b"absent\n", b"")) as runner:
         assert creator_diagnostic(account) == "absent"
     assert runner.call_args.kwargs["timeout"] == 1
