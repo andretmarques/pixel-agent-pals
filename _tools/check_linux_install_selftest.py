@@ -14,7 +14,7 @@ from itertools import product
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import call, patch
 
 def test_desks(runtime):
     c, x = runtime.CASES["claude"], runtime.CASES["codex"]
@@ -802,6 +802,16 @@ def run(runtime):
     test_creator_diagnostic_label(runtime)
 
     account = Account("pals0123456789ab", 28765, Path("/home/pals0123456789ab"))
+    with patch.object(runtime, "records", return_value=(object(), object())), \
+            patch.object(runtime, "present", return_value=False), \
+            patch.object(runtime, "manager_state", return_value=b"inactive\n"), \
+            patch.object(runtime, "admin", side_effect=RuntimeError) as sudo, \
+            patch.object(runtime, "retire") as retire, \
+            patch.object(runtime, "lookup", return_value=account) as lookup, redirect_stdout(StringIO()):
+        fails(lambda: exercise(account, b"", "both"))
+    sudo.assert_not_called()
+    lookup.assert_not_called()
+    retire.assert_not_called()
     live = b"10 1 S python3\n11 10 S sudo\n12 11 S timeout\n13 12 S useradd\n"
     zombie = live.replace(b"S useradd", b"Z useradd") + b"90 1 S private-process\n"
     child_row = b"  14   13 D synthetic-child\n"
@@ -816,6 +826,7 @@ def run(runtime):
         (124, malformed, "unavailable", None, "unavailable"),
         (124, live + child_row, "child sleeping phase complete", "complete", "unavailable"),
         (124, live, "live sleeping phase account-only", "account-only", "complete"),
+        (124, live.replace(b"S useradd", b"D useradd"), "live uninterruptible phase complete", "complete", "complete"),
         (124, live + malformed_child, "unavailable", None, "complete"),
         (124, live + child_row + b"\n", "unavailable", None, "complete"),
         (124, live + b"14 13 Q synthetic-child\n", "unavailable", None, "complete"),
@@ -881,6 +892,7 @@ def run(runtime):
         assert timer.return_value.daemon is True
         timer.return_value.cancel.assert_called_once_with()
         if status == 0:
+            assert check_account.call_args_list[:2] == [call(account), call(account)]
             manager.assert_called_once_with(account)
             fixture.assert_called_once_with(account, b"", mode)
             assert mixed.call_count == int(mode == "codex")
