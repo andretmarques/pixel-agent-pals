@@ -55,31 +55,8 @@ def test_opening_apostrophe_capitalization():
         ("Hello there, broken-build issue", "broken-build issue"),
     ]
     for i, (said, want) in enumerate(cases):
-        with tempfile.TemporaryDirectory() as tmp:
-            got = first_name(tmp, [user(said)], sid=f"opening{i}")
-            assert got == want, (said, got)
-
-    # A saved AI title follows the same derived-name rule as a first request.
-    with tempfile.TemporaryDirectory() as tmp:
-        for i, (said, want) in enumerate(cases[:2]):
-            stored = {"type": "ai-title", "aiTitle": said}
-            assert first_name(tmp, [user("Other request."), stored], sid=f"opening-title{i}") == want
-
-    # Codex applies the condenser to its first request and its saved thread name.
-    with tempfile.TemporaryDirectory() as tmp, codex_home(tmp) as home:
-        for i, (said, _) in enumerate(cases[:2]):
-            write_codex_log(home, f"opening{i}", [codex_event("task_started", 0), codex_ctx(), codex_asked(said)])
-        names = {"saved0": "Hello there, what's broken in the build?",
-                 "saved1": "Hello there, what’s broken in the build?"}
-        for sid in names:
-            write_codex_log(home, sid, [codex_event("task_started", 0), codex_ctx(), codex_asked("Other request.")])
-        (home / "session_index.jsonl").write_text("".join(json.dumps({"id": sid, "thread_name": name}) + "\n"
-                                                                       for sid, name in names.items()))
-        found = {agent["id"]: agent["name"] for agent, _ in agents.codex.sessions()}
-        assert found["opening0"] == "What's broken…"
-        assert found["opening1"] == "What’s broken…"
-        assert found["saved0"] == "What's broken…"
-        assert found["saved1"] == "What’s broken…"
+        got = derived_names(said, f"opening{i}")
+        assert got == [want] * 4, (said, got)
 
 
 def derived_names(raw, sid):
@@ -234,13 +211,33 @@ def test_name_cut_boundaries():
         assert stored == (want or None), (raw, stored, want)
 
     greeting = "Hi there. Can you fix the login?"
-    assert agents._condense(agents._headline(agents._asked(greeting))) == "Hi there."
     assert agents._title(greeting, True) == "Fix the login"
     for raw in ("a Supercalifragilisticexpialidocious breaks", "================ERROR: fix the login page"):
         assert agents._title(raw) == raw
 
 
+def test_greeting_sentences():
+    cases = (
+        ("Hi there. Can you fix the login?", "Fix the login"),
+        ("Hi there!!! fix login", "Fix login"),
+        ("Hey there! Can you add tests", "Add tests"),
+    )
+    for i, (raw, want) in enumerate(cases):
+        got = derived_names(raw, f"greeting{i}")
+        assert got == [want] * 4, (raw, got)
+
+
 HEADLINES = [
+    ("Ask Mr. Smith/Dr. Jones about it", "Ask Mr. Smith/Dr. Jones about it"),
+    ("Please see Dr. Jones today. Then go", "Please see Dr. Jones today."),
+    ("Please call Mr. Smith. Then go", "Please call Mr. Smith."),
+    ("Please tell Mrs. Smith now. Then go", "Please tell Mrs. Smith now."),
+    ("Fix it. Then ship", "Fix it. Then ship"),
+    ("Please call Dr. tomorrow", "Please call Dr."),
+    ("Please call Dr. 42", "Please call Dr."),
+    ("Check the XMr. Smith", "Check the XMr."),
+    ("Please call Prof. Smith", "Please call Prof."),
+    ("Please call Dr.! Smith", "Please call Dr.!"),
     ("See **one.example/demo** now", "See one.example now"),
     ("See __https://one.example/demo__ now", "See __one.example__ now"),
     ("1. Fix the login page", "Fix the login page"),

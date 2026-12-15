@@ -169,7 +169,7 @@ def claude_request(rec, *, naming=True):
         if not start or start[0] != "<note>" or not end or end[0] != "</note>" or next(marks, None):
             return desk, None
         note = relay[start.end():end.start()].strip()
-        return desk, clean._headline(clean._panel_source(note)) or None
+        return desk, clean._headline(clean._panel_source(note), panel=True) or None
     return desk, clean.request_text(said)
 
 
