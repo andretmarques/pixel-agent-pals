@@ -3,7 +3,6 @@ import ctypes
 import hashlib
 import json
 import os
-import re
 import stat
 import tempfile
 import time
@@ -243,13 +242,11 @@ def archives(run, runtime):
             file.write(installer)
         view.installer_pins = view.archive_inputs()
         require(view.installer_pins[0][4] == body and view.installer_pins[1][4] == installer)
-        view.sources = {case: parts[:2] + (view.installer_pins,) + parts[3:] for case, parts in run.sources.items()}
         views.append(view)
     return tuple(views)
 
 
-def health(view, calls):
-    deadline = time.monotonic() + 25
+def health(view, calls, deadline):
     while True:
         frame = view.sample(deadline, None)
         if frame["now"] is not None:
@@ -258,7 +255,7 @@ def health(view, calls):
         require(not frame["rooms"])
         r.pause(deadline)
     view.replies(deadline, view.cases)
-    require(view.listings() > calls)
+    require(view.listings(view.original[2], since=calls) > 0)
     view.denials(time.monotonic() + 10)
 
 
@@ -279,7 +276,9 @@ def upgrade(run, runtime):
 
         def check_inputs():
             require(all(runtime.pin(path, stat.S_ISDIR) == value for path, value in surviving.items()))
-            require(all(view.inputs() == view.sources for view in (run, first, second)))
+            require(run.inputs() == run.sources)
+            require(all(view.archive_inputs() == view.installer_pins for view in (first, second)))
+            runtime.absent(run.home, run.data / "app.new")
 
         port = r.free_port()
         require(port != 7257)
@@ -291,26 +290,18 @@ def upgrade(run, runtime):
                 domain = runtime.domain_status(run.home)
                 runtime.absent(run.home, run.home / ".curlrc")
                 runtime.absent(run.home, run.home / ".config/curlrc")
-                runtime.absent(run.home, run.data / "app.new")
                 calls = view.listings()
                 if view is first:
                     require(runtime.label_absent(run.home, domain))
                     runtime.destinations(run.home, prepared=True)
-                check_inputs()
+                view.port = port
                 if view is first:
                     args = ("--local", "--port", str(port))
                 else:
                     require(first.identity() == first.original)
                     args = ()
-                result = runtime.invoke("/bin/sh", str(view.script), *args, env=env, cwd=run.root, timeout=90)
-                require(result.returncode == 0)
-                runtime.discovery(result.stdout, [b"It shows your Claude Code agents and Codex sessions."])
-                runtime.pin(view.data / "settings.json", stat.S_ISREG)
-                key_pin = runtime.pin(view.data / "key", stat.S_ISREG)
-                require(stat.S_IMODE(key_pin[3]) == 0o600 and re.fullmatch(rb"[A-Za-z0-9_-]{22}", key_pin[4]))
-                saved = r.saved_link(result.stdout)
-                require(saved[0] == port and (view is first or saved == (first.port, first.key)))
-                view.port, view.key = saved
+                check_inputs()
+                health_deadline = view.install_archive(env, *args, expected_key=None if view is first else first.key)
                 check_inputs()
                 view.original = view.identity()
                 installed = hashlib.sha256(view.original[1]["agents.py"][4]).hexdigest()
@@ -323,18 +314,19 @@ def upgrade(run, runtime):
                     persistent.extend((view.data / "key", view.data / "settings.json"))
                     require(all(before[path] == after[path] for path in persistent))
                     require(installed != older_digest and first.original[2] != second.original[2])
+                health(view, calls, health_deadline)
+                print(f"upgrade revision {view.sha} installed agents.py sha256 {installed}", flush=True)
+                require(view.identity() == view.original)
+                if view is second:
                     deadline = time.monotonic() + 15
                     while not old_gone(first, deadline):
                         r.pause(deadline)
                     require(second.identity() == second.original)
-                print(f"upgrade revision {view.sha} installed agents.py sha256 {installed}", flush=True)
-                health(view, calls)
-                require(view.identity() == view.original)
                 check_inputs()
         with r.stage("upgrade cleanup"):
             require(old_gone(first))
             check_inputs()
-            second.call("uninstall")
+            second.call("uninstall", preflight=check_inputs)
             second.cleanup()
             require(old_gone(first))
             check_inputs()

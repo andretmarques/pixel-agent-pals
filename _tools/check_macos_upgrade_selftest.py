@@ -150,6 +150,7 @@ class UpgradeChecks(unittest.TestCase):
             gone = (1, b"", b"")
             plist, wrapper = runner.plist.read_bytes(), runner.launcher.read_bytes()
             actions, requested = [], []
+            clock = [100]
             git, _ = self.archive_git(runner, "full", requested)
             ps_new = (*ps[:3], "43", *ps[4:])
             lsof_new = (*listener[:4], "43", *listener[5:])
@@ -191,7 +192,8 @@ class UpgradeChecks(unittest.TestCase):
                     raise subprocess.TimeoutExpired(args, timeout, output=b"private installer text")
                 if scenario != "no listing":
                     with (runner.root / "listing-called").open("ab") as marker:
-                        marker.write(b"called\n")
+                        pid = 42 if number == 1 or scenario == "old listing only" else 43
+                        marker.write(f"called {pid}\n".encode())
                 if number == 1:
                     runner.data.mkdir()
                     runner.launcher.write_bytes(wrapper)
@@ -238,9 +240,13 @@ class UpgradeChecks(unittest.TestCase):
 
             environment = runtime.Run.environment
             changes = []
+            uninstall_started = False
 
             def late_change(view, phase):
+                nonlocal uninstall_started
                 env = environment(view, phase)
+                if phase == "uninstall" and view.sha == REVISIONS[1]:
+                    uninstall_started = True
                 if phase != "install" or view.sha != REVISIONS[1] or len(actions) != 1 or changes:
                     return env
                 changes.append(scenario)
@@ -269,8 +275,34 @@ class UpgradeChecks(unittest.TestCase):
                         shutil.copy2(home / "displaced", path)
                 return env
 
+            real_probe = runtime.probe
+            replacement_paths = {
+                "archive during replacement probe": runner.root / "upgrade-2.tar.gz",
+                "earlier archive during replacement probe": runner.root / "upgrade-1.tar.gz",
+                "provider during replacement probe": home / ".codex/session_index.jsonl",
+            }
+
+            def probe(*args, **kwargs):
+                result = real_probe(*args, **kwargs)
+                if len(actions) == 2 and (scenario, args) in (
+                        ("slow replacement identity", port), ("slow old retirement", ps)):
+                    clock[0] = 126
+                if args == port and uninstall_started and scenario == "clean archive during uninstall probe":
+                    path = runner.archive
+                elif args == port and changes == [scenario] and len(actions) == 1:
+                    if scenario == "staging during replacement probe":
+                        (runner.data / "app.new").symlink_to(home / "missing")
+                    path = replacement_paths.get(scenario)
+                else:
+                    path = None
+                if path is not None:
+                    path.rename(home / "displaced")
+                    shutil.copy2(home / "displaced", path)
+                return result
+
             retire()
-            with patch.object(runtime, "git", side_effect=git), \
+            with patch.object(time, "monotonic", side_effect=lambda: clock[0]), \
+                 patch.object(runtime, "probe", side_effect=probe), patch.object(runtime, "git", side_effect=git), \
                  patch.object(runtime, "invoke", side_effect=command) as invoked, \
                  patch.object(runtime.Run, "environment", late_change), \
                  patch.object(runtime.fixtures, "UPGRADE_REVISIONS", tuple(zip(REVISIONS, map(digest, AGENTS)))), \
@@ -283,12 +315,18 @@ class UpgradeChecks(unittest.TestCase):
 
     def test_upgrade_ownership(self):
         for scenario in ("changed job", "changed process", "changed listener", "changed archive", "changed script",
-                         "changed clean archive", "changed project root", "changed stub", "changed provider", "foreign staging"):
+                         "changed clean archive", "changed project root", "changed stub", "changed provider", "foreign staging",
+                         "archive during replacement probe", "earlier archive during replacement probe",
+                         "provider during replacement probe", "staging during replacement probe"):
             with self.subTest(scenario=scenario), self.mixed_upgrade(scenario) as (runner, actions, _), \
                  patch.object(self.runtime.fixtures, "health"):
                 with self.assertRaises(RuntimeError):
                     self.runtime.fixtures.upgrade(runner, self.runtime)
                 self.assertEqual(actions, [("--local", "--port", "7357")])
+                if scenario == "staging during replacement probe":
+                    self.assertTrue((runner.data / "app.new").is_symlink())
+                elif scenario.endswith("during replacement probe"):
+                    self.assertTrue((runner.home / "displaced").is_file())
 
     def test_upgrade_transition(self):
         faults = ("old installed bytes", "same pid", "live old pid", "another listener",
@@ -316,6 +354,7 @@ class UpgradeChecks(unittest.TestCase):
 
         def fetch(port, key, path, deadline, *, status=200):
             self.assertEqual(port, 7357)
+            r.remaining(deadline, 2)
             if status == 404:
                 self.assertEqual(key, "A" + "C" * 21)
                 self.assertLessEqual(deadline - time.monotonic(), 10)
@@ -362,8 +401,9 @@ class UpgradeChecks(unittest.TestCase):
     def test_upgrade_health(self):
         failures = ("bad first detail", "crossed reply", "earlier reply", "missing desk",
                     "no listing", "pending", "error", "state leak", "timeout", "unpublished desk", "wrong key")
+        replacement_failures = ("old listing only", "slow replacement identity")
         paths = ["", "scan", "state.json", "agent/claude-desk.json", "agent/tide.json"]
-        for scenario in ("first publication", "unpublished", *failures):
+        for scenario in ("first publication", "unpublished", "slow old retirement", *failures, *replacement_failures):
             with self.subTest(scenario=scenario), self.mixed_upgrade(scenario) as (runner, actions, _), \
                  self.publication(runner, scenario, actions) as (states, details, denials):
                 if scenario in failures:
@@ -371,6 +411,14 @@ class UpgradeChecks(unittest.TestCase):
                         self.runtime.fixtures.upgrade(runner, self.runtime)
                     self.assertEqual(actions, [("--local", "--port", "7357")])
                     self.assertEqual(states, ["state.json"])
+                elif scenario in replacement_failures:
+                    with self.assertRaises((RuntimeError, TimeoutError)):
+                        self.runtime.fixtures.upgrade(runner, self.runtime)
+                    self.assertEqual(actions, [("--local", "--port", "7357"), ()])
+                    observed = 2 if scenario == "old listing only" else 1
+                    self.assertEqual(states, ["state.json"] * observed)
+                    self.assertEqual(details, ["claude-desk", "tide"] * observed)
+                    self.assertEqual(denials, paths)
                 else:
                     self.runtime.fixtures.upgrade(runner, self.runtime)
                     self.assertEqual(details, ["claude-desk", "tide"] * 2)
@@ -380,7 +428,8 @@ class UpgradeChecks(unittest.TestCase):
 
     def test_upgrade_cleanup(self):
         runtime = self.runtime
-        early = ("failed clean cleanup", "interrupted install", "timed out install", "changed owner")
+        early = ("failed clean cleanup", "interrupted install", "timed out install", "changed owner",
+                 "clean archive during uninstall probe")
         late = ("lingering job", "lingering replacement", "old pid returns", "open socket", "lost input")
         for scenario in ("retired", *early, *late):
             with self.subTest(scenario=scenario), self.mixed_upgrade(scenario) as (runner, actions, _), \
@@ -388,13 +437,13 @@ class UpgradeChecks(unittest.TestCase):
                 order = []
                 real_call = runtime.Run.call
 
-                def cli(view, *args):
+                def cli(view, *args, **kwargs):
                     if view is runner:
                         self.assertEqual(args, ("uninstall",))
                         self.assertEqual(actions, [])
                         order.append("clean uninstall")
                         return b""
-                    return real_call(view, *args)
+                    return real_call(view, *args, **kwargs)
 
                 def cleaned(view):
                     if view is runner:
@@ -436,6 +485,9 @@ class UpgradeChecks(unittest.TestCase):
                     self.assertEqual(exit_code, 1)
                     if scenario == "failed clean cleanup":
                         self.assertEqual(actions, [])
+                    elif scenario == "clean archive during uninstall probe":
+                        self.assertEqual(actions, [("--local", "--port", "7357"), ()])
+                        self.assertTrue((runner.home / "displaced").is_file())
                     self.assertEqual(actions.count(("uninstall",)), int(scenario in late))
                     self.assertIn("fail native", lines)
                     self.assertNotIn("pass native", lines)

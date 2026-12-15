@@ -178,12 +178,12 @@ class CodexChecks(unittest.TestCase):
             entry.size = len(installer)
             payload.addfile(entry, io.BytesIO(installer))
         for scenario in ("clean", "label", "harbor", "existing", "link", "foreign", "extra", "replaced",
-                         "settings", "command", "fallback", "override", "codex occupied", "unsupported", "codex inode"):
+                         "settings", "command", "fallback", "override", "codex occupied", "unsupported",
+                         "codex inode", "late clean archive"):
             home = self.root / scenario
             home.mkdir()
-            source = home / ".codex"
+            source, sentinel = home / ".codex", home / "preserve"
             runner = runtime.Run(home, "a" * 40, runtime.r.CASES["codex"])
-            sentinel = home / "preserve"
             sentinel.write_bytes(b"keep")
             bin_dir = home / "bin"
             bin_dir.mkdir()
@@ -217,6 +217,8 @@ class CodexChecks(unittest.TestCase):
                     changed.append(path)
                     return self.changed_inode(value)
                 if path == source and not (source / "added").exists() and not (home / "old").exists():
+                    if scenario == "late clean archive":
+                        shutil.copy2(runner.archive.rename(home / "old"), runner.archive)
                     if scenario == "extra":
                         (source / "added").write_bytes(b"occupied")
                     if scenario == "replaced":
@@ -751,7 +753,7 @@ class CodexChecks(unittest.TestCase):
             if path == "state.json":
                 now, visible = next(frames)
                 with (runner.root / "listing-called").open("ab") as marker:
-                    marker.write(b"called\n")
+                    marker.write(b"called 42\n")
                 row = dict(now=now, rooms=[{"agents": visible}] if visible else [], home=[])
                 if visible:
                     row.update({"pending": {"claudePending": True}, "error": {"error": "refresh stopped"},
@@ -990,9 +992,7 @@ class CodexChecks(unittest.TestCase):
 
 
 def run(runtime, checks):
-    CodexChecks.runtime = runtime
-    CodexChecks.setUp = checks.setUp
-    CodexChecks.installed = checks.installed
+    CodexChecks.runtime, CodexChecks.setUp, CodexChecks.installed = runtime, checks.setUp, checks.installed
     suite = unittest.defaultTestLoader.loadTestsFromTestCase(CodexChecks)
     upgrade_tests = runpy.run_path(str(Path(__file__).with_name("check_macos_upgrade_selftest.py")))["upgrade_tests"]
     result = unittest.TextTestRunner().run(unittest.TestSuite((suite, upgrade_tests(CodexChecks))))

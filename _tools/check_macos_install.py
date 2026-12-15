@@ -307,7 +307,7 @@ except OSError:
     sys.exit(1)
 ' || exit 1
 fi
-printf "called\\n" >> "${0%/*}/../listing-called"
+printf "called %s\\n" "$PPID" >> "${0%/*}/../listing-called"
 """.replace(b"@FINAL_LISTING@", fixtures.FINAL_LISTING.encode())
 
 
@@ -599,21 +599,27 @@ class Run:
                 absent(self.home, self.home / "harbor")
                 require(self.archive_inputs() == self.installer_pins)
                 fixtures.prepare_defaults(self, pin)
-            result = invoke("/bin/sh", str(self.script), "--local", "--port", str(self.port),
-                            env=env, cwd=self.root, timeout=90)
-            if result.returncode and any(line.startswith(b"The studio didn't start.") for line in result.stderr.splitlines()):
-                with r.stage("bootstrap"):
-                    require(False)
-            require(result.returncode == 0)
-            banner = b"It shows your Claude Code agents and Codex sessions." if self.mixed else self.cases[0].banner
-            discovery(result.stdout, [banner])
-            pin(self.data / "settings.json", stat.S_ISREG)
-            key = pin(self.data / "key", stat.S_ISREG)
-            require(stat.S_IMODE(key[3]) == 0o600 and re.fullmatch(rb"[A-Za-z0-9_-]{22}", key[4]))
-            port, self.key = r.saved_link(result.stdout)
-            require(port == self.port)
+            self.install_archive(env, "--local", "--port", str(self.port))
         with r.stage("bootstrap"):
             self.original = self.identity()
+
+    def install_archive(self, env, *args, expected_key=None):
+        require(self.archive_inputs() == self.installer_pins)
+        result = invoke("/bin/sh", str(self.script), *args, env=env, cwd=self.root, timeout=90)
+        health_deadline = time.monotonic() + 25
+        if result.returncode and any(line.startswith(b"The studio didn't start.") for line in result.stderr.splitlines()):
+            with r.stage("bootstrap"):
+                require(False)
+        require(result.returncode == 0)
+        banner = b"It shows your Claude Code agents and Codex sessions." if self.mixed else self.cases[0].banner
+        discovery(result.stdout, [banner])
+        pin(self.data / "settings.json", stat.S_ISREG)
+        key = pin(self.data / "key", stat.S_ISREG)
+        require(stat.S_IMODE(key[3]) == 0o600 and re.fullmatch(rb"[A-Za-z0-9_-]{22}", key[4]))
+        port, saved_key = r.saved_link(result.stdout)
+        require(port == self.port and (expected_key is None or saved_key == expected_key))
+        self.key = saved_key
+        return health_deadline
 
     def identity(self):
         # Pin the path to each resource as well as the resource itself.
@@ -703,14 +709,13 @@ class Run:
         return probe("/bin/ps", "-ww", "-p", pid, "-o", "lstart=", "-o", "uid=", "-o", "command=",
                      env=child_env(self.home), cwd=self.root, timeout=r.remaining(deadline, 6))
 
-    def listings(self):
+    def listings(self, pid=None, *, since=0):
         absent(self.home, self.root / "listing-bad")
         marker = self.root / "listing-called"
-        if info(marker) is None:
-            return 0
-        body = pin(marker, stat.S_ISREG)[4]
-        require(re.fullmatch(rb"(called\n)*", body))
-        return len(body.splitlines())
+        body = b"" if info(marker) is None else pin(marker, stat.S_ISREG)[4]
+        require(re.fullmatch(rb"(called [1-9][0-9]*\n)*", body))
+        rows = body.splitlines()[since:]
+        return len(rows) if pid is None else rows.count(f"called {pid}".encode())
 
     def archive_inputs(self):
         return tuple(pin(path, stat.S_ISREG) for path in (self.archive, self.script))
@@ -729,10 +734,8 @@ class Run:
     def inputs(self, cases=None):
         require(pin(self.root, stat.S_ISDIR) == self.scratch)
         self.input_absences()
-        claude, codex = r.CASES["claude"], r.CASES["codex"]
-        archive = self.archive_inputs()
-        if codex in self.cases:
-            require(archive == self.installer_pins)
+        claude = r.CASES["claude"]
+        require(self.archive_inputs() == self.installer_pins)
         inputs = {}
         for case in self.cases if cases is None else cases:
             if case is claude:
@@ -741,11 +744,11 @@ class Run:
                 stub = self.claude_stub()
                 if self.mixed:
                     require(stub == self.stub_pins and all(source.get(name) == value for name, value in self.claude_empty.items()))
-                inputs[case] = source, tree(self.claude_root.parent / "garden"), archive, stub
+                inputs[case] = source, tree(self.claude_root.parent / "garden"), stub
             else:
                 source, harbor = tree(self.home / ".codex"), tree(self.home / "harbor")
                 require(source["."] == self.empty["."] and harbor.keys() == {"."})
-                inputs[case] = source, harbor, archive
+                inputs[case] = source, harbor
         return inputs
 
     def sample(self, deadline, previous, *, populated=False):
@@ -854,7 +857,7 @@ class Run:
             self.denials(time.monotonic() + 10)
         return now
 
-    def call(self, *args):
+    def call(self, *args, preflight=None):
         require(args in ((), ("uninstall",)))
         phase = "uninstall" if args else "reopen"
         env = self.environment(phase)
@@ -866,6 +869,8 @@ class Run:
             require(self.identity() == self.original)
         if r.CASES["codex"] in self.cases:
             require(self.inputs() == self.sources)
+        if preflight is not None:
+            preflight()
         result = invoke(str(self.cli), *args, env=env, cwd=self.root, timeout=15)
         require(result.returncode == 0)
         self.environment(phase)

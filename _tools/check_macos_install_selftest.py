@@ -72,6 +72,7 @@ class Checks(unittest.TestCase):
             archive.addfile(entry, io.BytesIO(b"fixture"))
         runner.digest = hashlib.sha256(runner.archive.read_bytes()).hexdigest()
         runner.script.write_bytes(b"fixture installer")
+        runner.installer_pins = runner.archive_inputs()
         runner.launcher.write_text(f'#!/bin/sh\nexec \'/usr/bin/python3\' \'{runner.app}/pals.py\' "$@"\n')
         runner.launcher.chmod(0o755)
         runner.cli.symlink_to(runner.launcher)
@@ -277,11 +278,11 @@ class Checks(unittest.TestCase):
         runner = self.runtime.Run(self.root, "a" * 40)
         marker = runner.root / "listing-called"
         self.assertEqual(runner.listings(), 0)
-        for body, count in ((b"called\n", 1), (b"called\ncalled\n", 2)):
+        for body, count in ((b"called 42\n", 1), (b"called 42\ncalled 43\n", 2)):
             with self.subTest(body=body):
                 marker.write_bytes(body)
                 self.assertEqual(runner.listings(), count)
-        for body in (b"called\\n", b"called", b"called\r\n", b"called\nother\n"):
+        for body in (b"called 42\\n", b"called 42", b"called 42\r\n", b"called 42\nother\n"):
             with self.subTest(body=body):
                 marker.write_bytes(body)
                 with self.assertRaises(RuntimeError):
