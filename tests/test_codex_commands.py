@@ -1,10 +1,13 @@
 """Checks for Codex command metadata and scanner limits."""
-import contextlib, os, socket, subprocess, tempfile
+import contextlib, io, json, os, socket, subprocess, tempfile, time
+from pathlib import Path
 from unittest import mock
 
-import agents, codex
-from test_agents import make_repo, use_root
+import agents, codex, server
+from test_agents import call as claude_call
+from test_agents import compact, make_repo, result, transcript, use_root, user
 from test_codex import BASE, ESC, by_id, call, codex_home, ev, item, output, padding, ri, running, write_log
+from test_shell import CHECK_COMMAND_CASES
 
 
 @contextlib.contextmanager
@@ -21,6 +24,125 @@ def inert_reader():
         finally:
             for spy in spies:
                 spy.assert_not_called()
+
+
+def test_shell_check_outcomes():
+    def note_call(state, cid, script="pytest"):
+        agents._note(state, claude_call("Bash", cid, command=script))
+
+    def claude_result(cid, failed):
+        return user([{"type": "tool_result", "tool_use_id": cid, "is_error": failed}])
+
+    def note_result(state, cid, failed):
+        agents._note(state, claude_result(cid, failed))
+
+    def command(t, value="pytest", **result):
+        return item("CommandExecution", t, command=value, **result)
+
+    failed_check = command(2, exit_code=1)
+    pending = call(3, "pending", 'tools.exec({cmd: "pytest", sandbox_permissions:"use_default"})')
+    cases, mismatches = {}, []
+    with inert_reader():
+        for number, (expected, script, argv) in enumerate(CHECK_COMMAND_CASES):
+            outcomes = []
+            for failed in (True, False):
+                state = agents._Followed()
+                if not failed:
+                    note_call(state, "seed")
+                    note_result(state, "seed", True)
+                note_call(state, "candidate", script)
+                note_result(state, "candidate", failed)
+                outcomes.append(state.newest[1])
+            expected_pair = [expected, not expected]
+            if outcomes != expected_pair:
+                mismatches.append(("Claude", script, expected_pair, outcomes))
+
+            for mode, value in (("string", script), ("argv", argv), ("wrapper", ["/bin/zsh", "-lc", script])):
+                if value is not None:
+                    cases[f"case-{number}-{mode}-failure"] = ([command(3, value, exit_code=1)], expected)
+                    cases[f"case-{number}-{mode}-success"] = (
+                        [failed_check, command(3, value, exit_code=0)], not expected)
+
+        state = agents._Followed()
+        note_call(state, "first")
+        assert state.newest[1] is False
+        note_result(state, "first", True)
+        note_call(state, "next")
+        assert state.newest[1] is True
+        note_result(state, "next", False)
+        assert state.newest[1] is False
+
+        state = agents._Followed()
+        note_call(state, "older")
+        note_call(state, "newer")
+        note_result(state, "newer", True)
+        note_result(state, "older", False)
+        assert state.newest[1] is True, "late Claude result replaced the newer failure"
+
+        for label, incomplete in (("pending", pending), ("missing-result", command(3))):
+            cases[f"{label}-alone"] = ([incomplete], False)
+            cases[f"{label}-after-failure"] = ([failed_check, incomplete], True)
+        cases["recovered"] = ([failed_check, command(3, exit_code=0)], False)
+
+        now = BASE + 10
+        claude_id = "claude-recovery"
+        listing = [{"sessionId": claude_id, "cwd": "/x/app", "name": "Fixture", "status": "busy"}]
+        with tempfile.TemporaryDirectory() as tmp, codex_home(tmp) as home, \
+                mock.patch.object(time, "time", return_value=now), \
+                mock.patch.object(agents, "listing", return_value=listing), \
+                mock.patch.object(agents, "PLAN", Path(tmp) / "plan.json"), \
+                mock.patch.object(agents, "repository", return_value=None), \
+                mock.patch.object(agents, "_lookup", None), \
+                mock.patch("history._counted", {}), \
+                mock.patch.object(server, "source", agents), \
+                mock.patch.object(server, "shared", {"state": {}, "previous": None}), \
+                mock.patch.object(server, "key", return_value="fixture-key"), \
+                mock.patch.object(server, "Server") as make_listener:
+            root = use_root(tmp)
+            transcript(root, "-x-app", claude_id, [])
+            log = root / "projects" / "-x-app" / f"{claude_id}.jsonl"
+            for sid, (events, _) in cases.items():
+                write_log(home, sid, running(*events), now)
+            server.refresh()
+            server.make_server("127.0.0.1", 0)
+            _, handler = make_listener.call_args.args
+
+            def get(path, status=200):
+                request = mock.Mock(path=path, wfile=io.BytesIO())
+                handler.do_GET(request)
+                request.send_response.assert_called_once_with(status)
+                if status == 200:
+                    return json.loads(request.wfile.getvalue())
+
+            desks = {desk["id"]: desk for _, desk in agents.people(get("/fixture-key/state.json"))}
+            for sid, (_, expected) in cases.items():
+                detail = get(f"/fixture-key/agent/{sid}.json")
+                assert detail["id"] == sid
+                desk_value, detail_value = desks[sid]["trouble"], detail["trouble"]
+                if desk_value is not expected or detail_value is not expected:
+                    mismatches.append(("Codex keyed desk/detail", sid, expected, desk_value, detail_value))
+            get("/wrong-key/state.json", 404)
+            get("/wrong-key/agent/recovered.json", 404)
+
+            for label, records, expected in (
+                ("unfinished", [claude_call("Bash", "first", command="pytest")], False),
+                ("failed", [claude_result("first", True)], True),
+                ("pending", [claude_call("Bash", "next", command="pytest")], True),
+                ("malformed", [claude_result("next", "false")], True),
+                ("recovered", [claude_result("next", False)], False),
+                ("failed again", [claude_call("Bash", "later", command="pytest"), claude_result("later", True)], True),
+                ("legacy success", [claude_call("Bash", "legacy", command="pytest"), result("legacy")], False),
+            ):
+                with log.open("a") as out:
+                    out.writelines(compact(record) + "\n" for record in records)
+                server.refresh()
+                desk = next(desk for _, desk in agents.people(get("/fixture-key/state.json")) if desk["id"] == claude_id)
+                detail = get(f"/fixture-key/agent/{claude_id}.json")
+                actual = (desk["trouble"], detail["trouble"])
+                if actual != (expected, expected):
+                    mismatches.append(("Claude keyed desk/detail", label, (expected, expected), actual))
+
+    assert not mismatches, mismatches
 
 
 def test_codex_direct_options():

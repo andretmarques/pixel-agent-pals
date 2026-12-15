@@ -6,7 +6,7 @@ CHECKS = re.compile(r"(?<![\w-])(?:test|tests|pytest|jest|vitest|mocha|rspec|tox
 # Programs that only look at files, move them, print, install or steer the shell: a check's name after one of them is only mentioned.
 LOOKERS = set("""grep egrep fgrep rg ag ack find fd ls tree cat bat head tail less more sed awk cut sort uniq wc diff cmp stat file du df echo printf cd pushd mkdir rmdir rm cp mv ln touch chmod
     chown tar zip unzip curl wget git gh which type command hash man open code vim nano test [ [[ for case select function export alias set unset read kill pkill pgrep ps rsync scp
-    date basename dirname realpath pwd pip pip3 brew apt apt-get""".split())
+    date basename dirname realpath pwd pip pip3 brew apt apt-get tee gzip sha256sum""".split())
 INSTALLS, BUILDERS = {"install", "i", "add", "remove", "uninstall", "pip"}, {"make", "mvn", "gradle", "gradlew"}  # npm install jest runs no check, make install does
 BEFORE = re.compile(r"\w+=.*|-.*|\d[\d.]*[smhd]?|[!{]|if|then|else|elif|while|until|do|time|env|sudo|nice|nohup|exec|timeout|caffeinate|xargs|rtk")  # words that may stand before the program
 SHELL = re.compile(r"(?:^|[\s;&|(/])(?:ba|da|z)?sh(?!\S)[^;&|\n]*$")
@@ -80,6 +80,10 @@ def _checks_words(words, *, direct=False):
             words = words[2:]
     name = words[0].rsplit("/", 1)[-1] if words else ""
     if name in LOOKERS or name not in BUILDERS and INSTALLS.intersection(words[1:2]):
+        return False
+    if name == "ssh" and len(words) == 2 and words[1] and not words[1].startswith("-"):
+        return False
+    if (name, words[1:2]) in (("npm", ["ls"]), ("docker", ["ps"])):
         return False
     if direct:
         if re.split(r"\s", name, maxsplit=1)[0] in SHELLS:

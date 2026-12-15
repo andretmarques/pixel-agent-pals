@@ -3,7 +3,23 @@ import agents
 from test_agents import within
 
 
+CHECK_COMMAND_CASES = (
+    (False, "echo x | tee make.log", ["tee", "make.log"]),
+    (False, "ssh build.example", ["ssh", "build.example"]),
+    (False, "gzip build/x", ["gzip", "build/x"]),
+    (False, "sha256sum build/out.tgz", ["sha256sum", "build/out.tgz"]),
+    (False, "npm ls jest", ["npm", "ls", "jest"]),
+    (False, "docker ps --filter name=make", ["docker", "ps", "--filter", "name=make"]),
+    (True, "pytest | tee make.log", None),
+    (True, "ssh fixture.example make test", ["ssh", "fixture.example", "make", "test"]),
+    (True, "npm test", ["npm", "test"]),
+    (True, "docker run fixture pytest", ["docker", "run", "fixture", "pytest"]),
+    (True, "docker build .", ["docker", "build", "."]),
+)
+
+
 MENTIONS = [
+    *[script for expected, script, _ in CHECK_COMMAND_CASES if not expected],
     "grep -rn pytest .", "rg 'npm test' src | head", "git grep -n build", "find . -name tests -type d", "cat tests/test_agents.py | tail -5", "ls build", "cd tests",
     "mkdir -p build && cd build", "rm -rf build", "echo running tests", "test -f package.json", "if [ -f build ]; then echo yes; fi", "[[ -d tests ]] || exit 1",
     "git add -A && git commit -m 'Fix the build\n\nnpm test passes now'", 'git commit -m "$(cat <<\'EOF\'\nFix it\n\nRun the tests with make\nEOF\n)"', "# run the tests\nls", "ls  # then make",
@@ -22,6 +38,9 @@ MENTIONS = [
 
 
 RUNS = [
+    *[script for expected, script, _ in CHECK_COMMAND_CASES if expected],
+    "ssh build.example && pytest", 'npm ls "$(pytest)"',
+    "wait pytest", "wait make", "sleep make", "exit tests/env.sh", "exit $build", 'return "$test"', "exit $(make test)",
     "pytest", "npm test", "npm run build", "npm run test:unit -- --watch=false", "go test ./...", "make", "python3 -m pytest", "python3 tests/test_agents.py", "npx jest", "./gradlew build", "uv run pytest",
     "/opt/homebrew/bin/pytest -q", "'./my tools/../pytest'x; tsc", "cd app && pytest", "cd app; CI=1 NODE_ENV='a b' npm test", "(cd app && npm run lint)", "if ! npm test; then echo no; fi", "time make -j8", "timeout 60 pytest -x",
     "sudo make", "env CI=1 pytest", "npm \\\n  test", "pytest 2>&1 | tail -20", "grep -c x y || make", "ls tests && pytest", "bash -c \"cd app && npm test\"", "/bin/zsh -lc 'pytest -q'", "git ls-files '*.js' | xargs eslint",
@@ -61,7 +80,10 @@ def test_direct_checks():
                 ["runner", "-c", "npm test"], ["runner", "-lc", "pytest"],
                 ["env", "bash", "-nc", "pytest"], ["runner", "x" * 199_987, "pytest"],
                 ["runner", *[""] * 200_000, "pytest"]]
+    runs.extend(argv for expected, _, argv in CHECK_COMMAND_CASES if expected and argv is not None)
+    mentions.extend(argv for expected, _, argv in CHECK_COMMAND_CASES if not expected and argv is not None)
     runs.extend([
+        ["sudo", "/usr/bin/ssh", "build.example", "make", "test"],
         ["env", "/opt/python3.12", "-IBumpytest"],
         ["python3", "-W", "ignore", "-Xdev", "-m", "pytest"],
         ["python3", "-BWignore", "-X", "dev", "test.py"],
@@ -73,6 +95,7 @@ def test_direct_checks():
         ["python3", "-" + "B" * 199_981, "-m", "pytest"],
     ])
     mentions.extend([
+        ["sudo", "/usr/bin/ssh", "build.example"],
         ["python3", "-B", "-c", "build=1/0"], ["python3", "-B", "-c", "build=1"],
         ["python3", "-c", "raise SystemExit(1)", "pytest"], ["python3", "-c", "pass", "pytest"],
         ["python3", "-", "build"], ["python3", "tool.py", "pytest"], ["python3", "-m", "tool", "build"],
