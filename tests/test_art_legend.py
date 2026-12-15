@@ -58,6 +58,9 @@ def active_readme(readme):
             before, delimiter, line = line.partition("-->" if in_comment else "<!--")
             if not in_comment:
                 visible += before
+            else:
+                # Table cells split at raw pipes before inline Markdown is interpreted.
+                visible += "|" * before.count("|")
             if delimiter:
                 in_comment = not in_comment
         lines.append(visible)
@@ -143,6 +146,7 @@ def test_legend_does_not_count_hidden_or_mismatched_words():
         replace_text(legend, ticket, f"| {meaning} | {cue} |\n"),
         replace_text(legend, ticket, f"| A note | {meaning} |\n| Extra | {cue} |\n"),
         replace_text(legend, ticket, f"| {cue} | A thread |\n| {meaning} | Extra |\n"),
+        replace_text(legend, ticket, f"| {cue} <!-- | --> | {meaning} |\n"),
         fenced + without,
         commented + without,
         replace_text(legend, ticket, "<!-- hidden table break -->\n" + ticket),
