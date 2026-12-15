@@ -365,6 +365,8 @@ def statusline(rest):
         # a shell, ours or one the person named, reports a command it cannot run with exit 126 or 127 and no output
         if done is not None and not (done.returncode in (126, 127) and not done.stdout):
             sys.stdout.buffer.write(done.stdout)
+            if done.returncode not in (0, 126, 127):
+                sys.stderr.buffer.write(done.stderr)
             return
     words = [f"{agents.WINDOWS[k] if k != 'five_hour' else '5-hour'} {round(v['used_percentage'])}%" for k, v in windows.items()]
     print(" · ".join(words))
