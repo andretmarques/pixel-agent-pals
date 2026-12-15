@@ -9,7 +9,7 @@ from contextlib import suppress
 from contextvars import ContextVar
 from pathlib import Path
 
-from common import DATA, SYNTHETIC, Pending, Reads, _items, _message, _number, _synthetic, _uses, codex_folder, codex_installed, modified, parse, plural
+from common import DATA, SYNTHETIC, Pending, Reads, _items, _message, _number, _synthetic, _uses, cache_hit, codex_folder, codex_installed, modified, parse, plural
 from clean import LOCATIONS, PATH, QUOTED, _asked, _condense, _headline, _location, _shorten, _title, panel_text, title_pair, title_text
 from shell import _runs_check
 from turns import PLAN_TOOLS, activity, claude_request, context, describe_tool, finished, panel_fields, progress, question
@@ -389,7 +389,7 @@ def first_request(path, *, full=False):
         try:
             size = path.stat().st_size
             kept = _names.get(path)
-            if not kept or not (kept[2] or kept[0] == size):
+            if not cache_hit(kept, size):
                 with open(path, "rb") as f:
                     name = _first_request(f.read(1_000_000).split(b"\n"))
                 kept = _names[path] = (size, name, name is not None or size >= 1_000_000)
