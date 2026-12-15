@@ -203,10 +203,18 @@ def test_keyed_codex_steps():
         board.refresh()
         assert get("agent/root.json", time.monotonic() + 5)[0] == 404
 
+        collision = write_log(home, "collision", [*running(item(
+            "FileChange", 5, changes=[{"path": "codex-only.py"}])), ctx(t=11)],
+            mtime=now + 4, meta={"id": "root", "cwd": str(cwd)})
+        board.refresh()
+        assert f.keyed(get, "agent/root.json", time.monotonic() + 5)["steps"] == ["Editing codex-only.py"]
         f.claude_log(root, run, cwd, [text("Claude owns this shared ID")], sid="root")
         board.refresh()
+        state = f.keyed(get, "state.json", time.monotonic() + 5)
         claude = f.keyed(get, "agent/root.json", time.monotonic() + 5)
-        assert claude["action"] == "claude" and "new.py" not in json.dumps(claude)
+        claude_desk = next(row for _, row in agents.people(state) if row["id"] == "root")
+        assert "codex-only.py" not in json.dumps(claude_desk)
+        assert claude["action"] == "claude" and "codex-only.py" not in json.dumps(claude)
 
 
 def test_studio_context_refresh():

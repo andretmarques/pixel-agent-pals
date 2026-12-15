@@ -56,12 +56,18 @@ def test_studio_command_labels():
 def test_studio_file_labels():
     for path in ("src/notes.py", r"src\notes.py"):
         assert turns.safe_step("FileChange", path, 512) == "Editing notes.py"
+    for path in ("/Users/Example Folder/notes.py", r"C:\Users\Example Folder\notes.py",
+                 "../Example Folder/notes.py"):
+        assert turns.safe_step("FileChange", path, 512) == "Editing notes.py"
+    assert turns.safe_step("FileChange", "src/café notes.py", 512) == "Editing café notes.py"
+    assert turns.safe_step("FileChange", "src/notes  draft.py", 512) == "Editing notes draft.py"
     assert turns.safe_step("FileChange", "a/" + "n" * 52, 512) == "Editing " + "n" * 52
     assert turns.safe_step("FileChange", "a/" + "n" * 53, 512) == "Editing files"
     assert turns.safe_step("FileChange", "/a/" + "b/" * 252 + "x.py", 512) == "Editing x.py"
     assert turns.safe_step("FileChange", "/a/" + "b/" * 253 + "x.py", 512) == "Editing files"
     for path in (None, "", "  ", "a/\x01", "a/\u202e", "a/../", "a/.", "https://example.test/a.py",
-                 "example.test/a.py", "a//notes.py", "a/notes.py?q=x", "a/<notes.py", "a/\ud800"):
+                 "example.test/a.py", "a//notes.py", "src/   /notes.py", "src/ notes /notes.py",
+                 "localhost/privateToken", "LOCALHOST/privateToken", "a/notes.py?q=x", "a/<notes.py", "a/\ud800"):
         assert turns.safe_step("FileChange", path, 512) == "Editing files", repr(path)
 
 

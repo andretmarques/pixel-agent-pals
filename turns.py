@@ -47,7 +47,10 @@ def safe_step(kind, value, path_limit):
     leaf = parts[-1]
     directory = parts[:-1]
     if (not leaf or leaf in (".", "..") or leaf != leaf.strip() or len(leaf) > clean.NAME - len("Editing ")
-            or any(not part or part not in (".", "..") and not all(c.isalnum() or c in " _-" for c in part) for part in directory)
+            or directory and directory[0].lower() == "localhost"
+            or any(not part or part not in (".", "..") and
+                   (part != part.strip() or not all(c.isalnum() or c in " _-" for c in part))
+                   for part in directory)
             or not all(c.isalnum() or c in " ._-" for c in leaf)):
         return EDIT_FILES
     title = clean._title(" ".join(leaf.split()))
