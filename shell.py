@@ -73,6 +73,17 @@ def _checks_words(words, *, direct=False):
     if not words:
         return False
 
+    if words[0] in (".", "source"):
+        operand = 2 if words[1:2] == ["--"] else 1
+        if len(words) <= operand or (operand == 1 and words[1].startswith("-")):
+            return False
+        leaf = words[operand].rsplit("/", 1)[-1]
+        if not re.fullmatch(r"[\w+-][\w.+-]*", leaf):
+            return False
+        if "." in leaf and not leaf.endswith((".sh", ".bash", ".dash", ".ksh", ".zsh")):
+            return False
+        return bool(CHECKS.search(leaf))
+
     program = words[0].rsplit("/", 1)[-1] if direct else words[0]
     if re.fullmatch(r"(?:.*/)?python[\d.]*", program):
         if direct:
