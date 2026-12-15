@@ -294,7 +294,7 @@ def _panel_entity(match):
 RELAY_MARK = re.compile(r"<\s*(?:/\s*)?(?:relay|note)\b>?", re.I)
 PANEL_WORD = re.compile(r"\S+")
 PANEL_TAG = re.compile(r"</?[a-zA-Z][\w-]*>")
-PANEL_REFERENCE = re.compile(r"[/\\" + AT + r"]|\]\s*\(|(?<![\w.-])[\w.-]+\.[\w-]+[?#][\w%]")
+PANEL_REFERENCE = re.compile(r"[/\\" + AT + r"]|\]\s*\(|(?i:www\.)|(?<![\w.-])[\w.-]+\.[\w-]+[?#][\w%]")
 PANEL_QUOTE = re.compile(r"""["`“”‘]|(?<!\w)['’]|(?<![sS])['’](?!\w)""")
 PANEL_SPLIT = re.compile(r"(?<!\S)(?:[\w+.-]+\s*:\s+//|[\w-]+(?:\.[\w-]+)+\s+/)")
 PANEL_PUNCTUATION = re.compile(r"[.,;:!?…]*(?=\s|$)")
@@ -316,7 +316,8 @@ def _panel_reference(word, *, target=False):
         word = word.removesuffix("?")
     web = PANEL_WEB.fullmatch(word)
     if web and (web["scheme"] or web["login"] or "/" in word or word.lower().startswith("www.")):
-        if web["scheme"] == "//" and web["login"]:
+        # The bare login matcher can start inside a link label.
+        if web["login"] and (web["scheme"] == "//" or target and not web["scheme"]):
             return False, False
         start = 2 if web["scheme"] == "//" else 0
         site = LOCATIONS.fullmatch(word, start) or BARE.fullmatch(word, start)
@@ -325,7 +326,8 @@ def _panel_reference(word, *, target=False):
             return True, True
         if web["scheme"] or web["login"]:
             return False, False
-    return not word.startswith("//") and bool(PANEL_PATH.fullmatch(word)), False
+    path = (target or "/" in word) and not word.startswith("//") and PANEL_PATH.fullmatch(word)
+    return bool(path), False
 
 
 def _panel_references(text):
@@ -340,7 +342,7 @@ def _panel_references(text):
             end = PANEL_PUNCTUATION.match(text, link.end())
             if (not end or "[" in link[1] or "(" in link[1]
                     or any(c != " " and c.isspace() for c in link[1])
-                    or link.start() < PREFIX < link.end()):
+                    or link.start() < PREFIX < end.end()):
                 return False
             target = text[link.end(1) + 2:link.end() - 1]
             valid, address = _panel_reference(target, target=True)
@@ -355,7 +357,7 @@ def _panel_references(text):
         for part in words:
             if PANEL_REFERENCE.search(PANEL_TAG.sub("", part)):
                 valid, address = _panel_reference(part)
-                if not valid:
+                if not valid or (link and address):
                     return False
                 addresses += address
             elif (any(c in part for c in "[]=\\") or part.startswith(("?", "#")) and len(part) > 1

@@ -737,6 +737,10 @@ def _panel_paths():
         "Open reports.example /api/recipes today",
         "Open //reports/path today",
         "Open [recipe\tlabel](/api/recipes) today",
+        "Open [recipe](bot:fake@reports.example/path) today",
+        "Open [reports.example/path](/api/recipes) today",
+        "Open [www.reports.example](/api/recipes) today",
+        'Open "www.reports.example" today',
         "Open /api/recipes\x0b.com?q=fixture today",
         " " * 20 + "Read " + "x " * 1990 + "[recipe notes](/api/recipes) today",
         "Open <relay><note>Fixture metadata</note></relay> today",
@@ -754,6 +758,7 @@ def _panel_paths():
          "Review the developers' recipes today"),
         ("Open [recipe](/api/recipes)… today", "Open [recipe](recipes)… today", "Open recipe… today"),
         ("Open [recipe](/api/recipes), today", "Open [recipe](recipes), today", "Open recipe, today"),
+        ("Open [/api/recipes](/api/notes) today", "Open [recipes](notes) today", "Open recipes today"),
     ):
         yield value, title, headline
         yield value.translate(decimal), title, headline
