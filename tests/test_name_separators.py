@@ -31,6 +31,7 @@ def test_adjacent_address_privacy():
         ("see [::1]/Hide8/Hide7/c.md", "see [::1]/c.md"),
         ("Test [::1]:8080,/Mask9@host.example?q=Hide7", "Test [::1],host.example"),
         ("see a.co/Hide8/:Mask9@b.io/Trap6?q=Hide7", "see a.co"),
+        ("see a.co/Hide8/<colon>Mask9@b.io?q=Hide7", "see a.co"),
         ("see a.co/?to=:Mask9@Trap6.io", "see a.co"),
         ("see a.co/Hide8/user:Mask9@Trap6.io", "see a.co"),
         ("Test [::1]:Mask9@host.example", "Test [::1]host.example"),
@@ -48,3 +49,21 @@ def test_adjacent_address_privacy():
         for value in (*names, desk, title, request):
             if value is not None:
                 assert all(marker not in value for marker in ("Mask9", "Hide8", "Hide7", "Trap6", "@")), (raw, value)
+
+
+def test_adjacent_address_scan_controls():
+    pair = "a.co/Hide8/:Mask9@b.io"
+    cases = [
+        ("see [::::]/a/b/c", "see [::::]c", "see [::::]c"),
+        ("see [::ffff:192.0.2.1]/a/b/c", "see [::ffff:192.0.2.1]/c", "see [::ffff:192.0.2.1]/c"),
+        ("Test [::ffff:192.0.2.999]:8080,/a@host.example", None, "Test [::ffff:192.0.2.999]host.example"),
+        (f"https://x.co/p {pair}", f"x.co {pair}", "x.co a.co"),
+        (f"{pair} https://x.co/p", f"{pair} x.co", "a.co/b.io x.co"),
+    ]
+    for raw, stage, expected in cases:
+        first = clean.LOCATIONS.sub(clean._location, raw)
+        assert first == (stage or raw), (raw, "LOCATIONS", first)
+        second = clean.BARE.sub(lambda m: clean._location(m, raw), first)
+        assert second == expected, (raw, "BARE", second)
+        shortened = clean._shorten(raw)
+        assert shortened == expected, (raw, shortened)

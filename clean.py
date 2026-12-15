@@ -1,5 +1,6 @@
 """The one cleaning step for log text that reaches the page."""
 import html, re, unicodedata
+from ipaddress import IPv6Address
 from itertools import chain
 
 
@@ -180,10 +181,16 @@ def _display(plain, first, second):
 
 
 def _after_bracketed_host(text, end):
-    if end and text[end - 1] == "]":
-        host = BRACKETED_HOST.search(text, max(0, end - 47), end)
-        return host is not None and ":" in host[0]
-    return False
+    if not end or text[end - 1] != "]":
+        return False
+    host = BRACKETED_HOST.search(text, max(0, end - 47), end)
+    if host is None:
+        return False
+    try:
+        IPv6Address(host[0][1:-1])
+    except ValueError:
+        return False
+    return True
 
 
 def _whole_token(text, start, end):
