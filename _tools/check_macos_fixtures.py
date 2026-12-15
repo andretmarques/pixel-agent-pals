@@ -9,6 +9,7 @@ from pathlib import Path
 import macos_install_helpers as r
 
 require = r.require
+FINAL_LISTING = "listing-final.json"
 
 
 def fingerprint(meta, value):
@@ -91,51 +92,96 @@ def prepare_defaults(run, pin):
             run.empty_codex()
 
 
+def publish_entry(pin, tree, parents, source, destination, kind, expected):
+    def check_parents():
+        for path, (fd, original) in parents.items():
+            require(fingerprint(os.fstat(fd), None) == pin(path, stat.S_ISDIR) == original)
+
+    def check_entry(path, fd):
+        value = tree(path) if kind == stat.S_ISDIR else pin(path, kind)
+        meta = os.stat(path.name, dir_fd=fd, follow_symlinks=False)
+        root = value["."] if kind == stat.S_ISDIR else value
+        require(value == expected and fingerprint(meta, root[4]) == root)
+
+    src_fd, dst_fd = parents[source.parent][0], parents[destination.parent][0]
+    check_parents()
+    check_entry(source, src_fd)
+    require(destination.name not in os.listdir(dst_fd))
+    rename_exclusive(src_fd, dst_fd, source.name)
+    check_parents()
+    check_entry(destination, dst_fd)
+
+
 def publish_codex(run, pin):
     source = run.home / ".codex"
-    expected = run.empty["."]
-    require(pin(run.root, stat.S_ISDIR) == run.scratch)
     files = {path.relative_to(source): body for path, body in r.codex_inputs(run.home).items()}
-    with ExitStack() as stack:
-        fd = pinned_dir(stack, pin, source, expected)
+    with ExitStack() as cleanup, ExitStack() as stack:
+        home_fd = pinned_dir(stack, pin, run.home, run.home_pin)
+        scratch_fd = pinned_dir(stack, pin, run.root, run.scratch, parent=home_fd)
+        fd = pinned_dir(stack, pin, source, run.empty["."], parent=home_fd)
+        stage = Path(cleanup.enter_context(tempfile.TemporaryDirectory(dir=run.root)))
+        stage_pin = pin(stage, stat.S_ISDIR)
+        stage_fd = pinned_dir(stack, pin, stage, stage_pin, parent=scratch_fd)
         require(not os.listdir(fd))
-        stage = Path(stack.enter_context(tempfile.TemporaryDirectory(dir=run.root)))
         for path in files:
             (stage / path).parent.mkdir(parents=True, exist_ok=True)
         r.write_inputs({stage / path: body for path, body in files.items()})
-        (run.home / "harbor").mkdir()
+        index, sessions = stage / "session_index.jsonl", stage / "sessions"
+        entries = ((index, stat.S_ISREG, pin(index, stat.S_ISREG)),
+                   (sessions, stat.S_ISDIR, run.fixture_tree(sessions)))
+        os.mkdir("harbor", dir_fd=home_fd)
         require(not os.listdir(fd))
-        # Publish the index first, then the whole sessions tree in one rename.
-        for name in dict.fromkeys(path.parts[0] for path in files):
-            require(pin(source, stat.S_ISDIR) == expected and name not in os.listdir(fd))
-            os.rename(stage / name, name, dst_dir_fd=fd)
+        if run.mixed:
+            require(run.inputs(run.cases[:1]) == run.sources)
+        parents = {run.home: (home_fd, run.home_pin), run.root: (scratch_fd, run.scratch),
+                   source: (fd, run.empty["."]), stage: (stage_fd, stage_pin)}
+        for path, kind, original in entries:
+            publish_entry(pin, run.fixture_tree, parents, path, source / path.name, kind, original)
     return files
 
 
 def publish_claude(run, pin):
     source = run.claude_root
     projects = source / "projects"
-    with ExitStack() as stack:
-        fd = pinned_dir(stack, pin, source, run.claude_empty["."])
+    with ExitStack() as cleanup, ExitStack() as stack:
+        home_fd = pinned_dir(stack, pin, run.home, run.home_pin)
+        scratch_fd = pinned_dir(stack, pin, run.root, run.scratch, parent=home_fd)
+        fd = pinned_dir(stack, pin, source, run.claude_empty["."], parent=home_fd)
         project_fd = pinned_dir(stack, pin, projects, run.claude_empty["projects"], parent=fd)
         run.empty_claude()
         run.empty_codex()
-        stage = Path(stack.enter_context(tempfile.TemporaryDirectory(dir=run.root)))
+        stage = Path(cleanup.enter_context(tempfile.TemporaryDirectory(dir=run.root)))
+        stage_pin = pin(stage, stat.S_ISDIR)
+        stage_fd = pinned_dir(stack, pin, stage, stage_pin, parent=scratch_fd)
         staged = stage / ".claude"
-        (staged / "projects").mkdir(parents=True)
+        staged_projects = staged / "projects"
+        staged.mkdir()
+        staged_pin = pin(staged, stat.S_ISDIR)
+        staged_fd = pinned_dir(stack, pin, staged, staged_pin, parent=stage_fd)
+        staged_projects.mkdir()
+        staged_projects_pin = pin(staged_projects, stat.S_ISDIR)
+        staged_projects_fd = pinned_dir(stack, pin, staged_projects, staged_projects_pin, parent=staged_fd)
         files = r.seed_claude(stage)
-        listing = staged / "listing.json"
-        row, = json.loads(files[listing])
+        row, = json.loads(files.pop(staged / "listing.json"))
         row["cwd"] = str(run.home / "garden")
+        listing = staged / FINAL_LISTING
         files[listing] = json.dumps([row]).encode()
-        r.write_inputs({listing: files[listing]})
-        (run.home / "garden").mkdir()
+        with listing.open("xb") as file:
+            file.write(files[listing])
+        empty = run.claude_empty["listing.json"]
+        transcript = staged_projects / "invented"
+        transcript_pin, listing_pin = run.fixture_tree(transcript), pin(listing, stat.S_ISREG)
+        os.mkdir("garden", dir_fd=home_fd)
         run.empty_claude()
         require(not os.listdir(project_fd))
         run.empty_codex()
-        os.rename(staged / "projects/invented", "invented", dst_dir_fd=project_fd)
-        require(pin(source, stat.S_ISDIR) == run.claude_empty["."]
-                and pin(projects, stat.S_ISDIR) == run.claude_empty["projects"]
-                and pin(source / "listing.json", stat.S_ISREG) == run.claude_empty["listing.json"])
-        os.rename(listing, "listing.json", dst_dir_fd=fd)
+        parents = {run.home: (home_fd, run.home_pin), run.root: (scratch_fd, run.scratch),
+                   source: (fd, run.claude_empty["."]), projects: (project_fd, run.claude_empty["projects"]),
+                   stage: (stage_fd, stage_pin), staged: (staged_fd, staged_pin),
+                   staged_projects: (staged_projects_fd, staged_projects_pin)}
+        publish_entry(pin, run.fixture_tree, parents, transcript, projects / transcript.name, stat.S_ISDIR, transcript_pin)
+        require(pin(source / "listing.json", stat.S_ISREG) == empty)
+        publish_entry(pin, run.fixture_tree, parents, listing, source / FINAL_LISTING, stat.S_ISREG, listing_pin)
+        require(pin(source / "listing.json", stat.S_ISREG) == empty)
+        files[staged / "listing.json"] = empty[4]
     return {path.relative_to(staged): body for path, body in files.items()}

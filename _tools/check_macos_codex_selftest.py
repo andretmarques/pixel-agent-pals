@@ -11,11 +11,15 @@ import subprocess
 import sys
 import tarfile
 import unittest
-from contextlib import contextmanager, redirect_stdout
+from contextlib import ExitStack, contextmanager, nullcontext, redirect_stdout
 from io import StringIO
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
+
+
+PUBLICATION = {"invented": ".claude/projects", "listing-final.json": ".claude",
+               "session_index.jsonl": ".codex", "sessions": ".codex"}
 
 
 class CodexChecks(unittest.TestCase):
@@ -47,31 +51,43 @@ class CodexChecks(unittest.TestCase):
             pins.setdefault(path.relative_to(runner.root), value)
 
     def check_exclusive(self):
-        fixtures = self.runtime.fixtures
-        for error in (0, errno.EEXIST, errno.ENOTSUP):
-            with self.subTest(rename_errno=error), patch.object(ctypes, "CDLL") as library, \
-                 patch.object(ctypes, "get_errno", return_value=error) as get_errno:
-                rename = library.return_value.renameatx_np
-                rename.return_value = -1 if error else 0
-                if error:
-                    with self.assertRaises(OSError) as exc:
-                        fixtures.rename_exclusive(31, 47, ".codex")
-                    self.assertEqual(exc.exception.errno, error)
-                    get_errno.assert_called_once_with()
-                else:
-                    fixtures.rename_exclusive(31, 47, ".codex")
-                    get_errno.assert_not_called()
-                library.assert_called_once_with(None, use_errno=True)
-                self.assertEqual(rename.argtypes,
-                                 (ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint))
-                self.assertIs(rename.restype, ctypes.c_int)
-                rename.assert_called_once_with(31, b".codex", 47, b".codex", 4)
+        with ExitStack() as stack:
+            parents = [self.root / name for name in ("src", "dst")]
+            for parent in parents:
+                parent.mkdir()
+            src, dst = [os.open(parent, os.O_RDONLY | os.O_DIRECTORY) for parent in parents]
+            stack.callback(os.close, src)
+            stack.callback(os.close, dst)
+            for name, error in ((".codex", 0), (".codex", errno.ENOTSUP),
+                                *((leaf, errno.EEXIST) for leaf in PUBLICATION)):
+                for parent in parents:
+                    (parent / name).write_bytes(parent.name.encode())
+                before = [self.runtime.tree(parent) for parent in parents]
+                with self.subTest(name=name, error=error), patch.object(ctypes, "CDLL") as library, \
+                     patch.object(ctypes, "get_errno", return_value=error) as get_errno:
+                    rename = library.return_value.renameatx_np
+                    rename.return_value = -1 if error else 0
+                    wrapper = self.runtime.fixtures.rename_exclusive
+                    if error:
+                        with self.assertRaises(FileExistsError if error == errno.EEXIST else OSError) as exc:
+                            wrapper(src, dst, name)
+                        self.assertEqual(exc.exception.errno, error)
+                    else:
+                        wrapper(src, dst, name)
+                    self.assertEqual(get_errno.call_count, int(bool(error)))
+                    library.assert_called_once_with(None, use_errno=True)
+                    self.assertEqual(rename.argtypes, (ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint))
+                    self.assertIs(rename.restype, ctypes.c_int)
+                    rename.assert_called_once_with(src, os.fsencode(name), dst, os.fsencode(name), 4)
+                    self.assertEqual([self.runtime.tree(parent) for parent in parents], before)
+
+    def check_parents(self, src_fd, dst_fd, source, destination):
+        fingerprint = self.runtime.fixtures.fingerprint
+        self.assertEqual([fingerprint(os.fstat(fd), None) for fd in (src_fd, dst_fd)], [source, destination])
 
     def move_into_home(self, runner, src_fd, dst_fd, name):
-        fixtures = self.runtime.fixtures
         self.assertIn(name, (".codex", ".claude"))
-        self.assertEqual(fixtures.fingerprint(os.fstat(src_fd), None), runner.scratch)
-        self.assertEqual(fixtures.fingerprint(os.fstat(dst_fd), None), runner.home_pin)
+        self.check_parents(src_fd, dst_fd, runner.scratch, runner.home_pin)
         self.assertFalse(os.path.lexists(runner.home / name))
         os.rename(name, name, src_dir_fd=src_fd, dst_dir_fd=dst_fd)
 
@@ -92,8 +108,7 @@ class CodexChecks(unittest.TestCase):
 
         def move(src_fd, dst_fd, name):
             self.assertEqual(name, roots[len(attempted)])
-            self.assertEqual(fixtures.fingerprint(os.fstat(src_fd), None), runner.scratch)
-            self.assertEqual(fixtures.fingerprint(os.fstat(dst_fd), None), runner.home_pin)
+            self.check_parents(src_fd, dst_fd, runner.scratch, runner.home_pin)
             attempted.append(name)
             if len(attempted) == 1:
                 staged.update((leaf, runtime.tree(runner.root / leaf)) for leaf in roots)
@@ -132,10 +147,7 @@ class CodexChecks(unittest.TestCase):
              patch.object(fixtures, "pinned_dir", side_effect=verify_dir), \
              patch.object(runner, "empty_claude", side_effect=verify_claude):
             yield
-            for fd in descriptors:
-                with self.assertRaises(OSError) as exc:
-                    os.fstat(fd)
-                self.assertEqual(exc.exception.errno, errno.EBADF)
+            self.check_closed(descriptors)
             if scenario == "unsupported" or scenario.endswith((" occupied", " inode")):
                 self.assertEqual(rename.call_count, len(completed), "unexpected fallback rename")
         if scenario in ("clean", "banner", "claude occupied", "claude inode", "projects inode") or scenario.startswith("late ") \
@@ -147,12 +159,9 @@ class CodexChecks(unittest.TestCase):
             self.assertEqual(attempted, [])
         if scenario in ("clean", "unsupported") or scenario.endswith((" occupied", " inode")):
             for name in roots:
-                if name in completed:
-                    self.assertFalse((runner.root / name).exists())
-                    self.assertEqual(runtime.tree(runner.home / name), staged[name])
-                else:
-                    self.assertFalse(os.path.lexists(runner.home / name))
-                    self.assertEqual(runtime.tree(runner.root / name), staged[name])
+                present, vacant = (runner.home, runner.root) if name in completed else (runner.root, runner.home)
+                self.assertFalse(os.path.lexists(vacant / name))
+                self.assertEqual(runtime.tree(present / name), staged[name])
 
     def changed_inode(self, value):
         return value[0], value[1] + 1, *value[2:]
@@ -378,22 +387,13 @@ class CodexChecks(unittest.TestCase):
                             with self.assertRaises(OSError) as exc:
                                 runner.install()
                             self.assertEqual(exc.exception.errno, errno.ENOTSUP if scenario == "unsupported" else errno.EEXIST)
-                        elif first_failure is not None:
-                            with self.assertRaises(RuntimeError):
-                                runner.install()
                         else:
-                            with self.assertRaises((RuntimeError, OSError)):
+                            with self.assertRaises(RuntimeError if first_failure else (RuntimeError, OSError)):
                                 runner.install()
                     finally:
-                        if scenario in ("clean", "banner"):
-                            invoke.assert_called_once()
-                        else:
-                            invoke.assert_not_called()
-                    if scenario in ("claude link", "codex link", "garden", "harbor", "projects link", "unsupported") \
-                            or scenario.endswith((" occupied", " inode")):
-                        probe.assert_not_called()
-                    else:
-                        probe.assert_called_once()
+                        self.assertEqual(invoke.call_count, int(scenario in ("clean", "banner")))
+                    refused_early = ("claude link", "codex link", "garden", "harbor", "projects link", "unsupported")
+                    self.assertEqual(probe.call_count, int(scenario not in refused_early and not scenario.endswith((" occupied", " inode"))))
                     self.assertEqual(changed, [first_failure] if first_failure is not None else [])
                 if scenario == "projects link":
                     self.assertTrue(staged_projects.is_symlink())
@@ -460,18 +460,90 @@ class CodexChecks(unittest.TestCase):
         runner.installer_pins = tuple(runtime.pin(path, stat.S_ISREG) for path in (runner.archive, runner.script))
         return root
 
+    @contextmanager
+    def publication(self, runner, before_move, scenario=None):
+        runtime, rename, replace = self.runtime, os.rename, os.replace
+        write_inputs = runtime.r.write_inputs
+        staged, completed, attempted, occupied = {}, {}, [], {}
+        claude = runner.claude_empty if runner.mixed else {}
+        original = {".codex": runner.empty["."], ".claude": claude.get("."), ".claude/projects": claude.get("projects")}
+        def write(inputs):
+            for path in inputs:
+                for parent in path.parents:
+                    if runner.root in parent.parents:
+                        staged.setdefault(runtime.pin(parent, stat.S_ISDIR), parent)
+            write_inputs(inputs)
+            if isinstance(scenario, tuple) and scenario[0] == "occupied":
+                name = scenario[1]
+                target = runner.home / PUBLICATION[name] / name
+                if any(path.name == "listing.json" for path in inputs) == (PUBLICATION[name] != ".codex"):
+                    target.write_bytes(b"sentinel")
+                    occupied[target] = runtime.pin(target, stat.S_ISREG)
+        def move(src_fd, dst_fd, name):
+            destination = runner.home / PUBLICATION[name]
+            actual = runtime.fixtures.fingerprint(os.fstat(src_fd), None)
+            self.assertIn(actual, staged, name)
+            parent = staged[actual]
+            expected = Path() if destination.name == ".codex" else Path(PUBLICATION[name])
+            self.assertEqual(Path(*parent.relative_to(runner.root).parts[1:]), expected)
+            self.assertEqual(runtime.fixtures.fingerprint(os.fstat(dst_fd), None), original[PUBLICATION[name]])
+            self.assertFalse(os.path.lexists(destination / name))
+            path = parent / name
+            kind = stat.S_ISDIR if name in ("invented", "sessions") else stat.S_ISREG
+            saved = runtime.tree(path) if kind == stat.S_ISDIR else runtime.pin(path, kind)
+            attempted.append((name, src_fd, dst_fd))
+            before_move(path, name)
+            if scenario == ("EEXIST", name):
+                raise FileExistsError(errno.EEXIST, name)
+            rename(name, name, src_dir_fd=src_fd, dst_dir_fd=dst_fd)
+            completed[destination / name] = (kind, saved)
+        def scratch_replace(src, dst, **kwargs):
+            self.assertTrue(all(runner.root in Path(path).parents for path in (src, dst)), "ordinary replace")
+            return replace(src, dst, **kwargs)
+        with patch.object(runtime.fixtures, "rename_exclusive", side_effect=move), \
+             patch.object(os, "rename", side_effect=AssertionError("ordinary fixture publication rename")), \
+             patch.object(os, "replace", side_effect=scratch_replace), patch.object(runtime.r, "write_inputs", side_effect=write):
+            yield attempted
+        if isinstance(scenario, tuple):
+            mode, name = scenario
+            leaves = list(PUBLICATION) if runner.mixed else list(PUBLICATION)[2:]
+            count = leaves.index(name) if mode == "EEXIST" else 2 if runner.mixed and PUBLICATION[name] == ".codex" else 0
+            self.assertEqual([leaf for leaf, *_ in attempted], leaves[:count + (mode == "EEXIST")])
+            self.assertEqual([path.name for path in completed], leaves[:count])
+            target = runner.home / PUBLICATION[name] / name
+            if mode == "occupied":
+                self.assertEqual(runtime.pin(target, stat.S_ISREG), occupied[target])
+            else:
+                self.assertFalse(os.path.lexists(target))
+        for path, (kind, saved) in completed.items():
+            displaced = next((ancestor for ancestor in path.parents if ancestor.is_symlink()), None)
+            if displaced:
+                path = runner.home / "displaced" / path.relative_to(displaced)
+            if scenario == "changed first input" and path.name == "listing-final.json":
+                saved = (*saved[:4], b"[]")
+            current = runtime.tree(path) if kind == stat.S_ISDIR else runtime.pin(path, kind)
+            self.assertEqual(current, saved)
+        self.check_closed({fd for _, *fds in attempted for fd in fds})
+
+    def check_closed(self, descriptors):
+        for fd in descriptors:
+            with self.assertRaises(OSError) as exc:
+                os.fstat(fd)
+            self.assertEqual(exc.exception.errno, errno.EBADF)
+
     def test_publication(self):
         runtime = self.runtime
         desk = {"id": "tide", "name": "Tide", "family": "codex-sol"}
         good = {"now": 200, "rooms": [{"agents": [desk]}], "home": []}
         panel = {"id": "tide", "family": "codex-sol", "message": "The tide is rising."}
         earlier_reply = "The tide is low."
-        route = "agent/tide.json"
+        route, leaves = "agent/tide.json", list(PUBLICATION)[2:]
         for scenario in ("pass", "stale", "duplicate", "home", "pending", "error", "state leak",
                          "history leak", "old state leak", "old history leak", "old reply", "wrong key",
-                         "frozen", "changed job", "occupied harbor", "replaced root", "late source link"):
+                         "frozen", "changed job", "occupied harbor", "replaced root", "late source link",
+                         *((kind, leaf) for kind in ("EEXIST", "occupied") for leaf in leaves)):
             with self.subTest(scenario=scenario), patch.dict(os.environ, {"USER": "host"}, clear=True):
-                home = self.root / scenario
+                home = self.root / ("-".join(scenario) if isinstance(scenario, tuple) else scenario)
                 home.mkdir()
                 with patch.object(self, "root", home):
                     runner, answers = self.codex_installed()
@@ -485,6 +557,7 @@ class CodexChecks(unittest.TestCase):
                 if scenario == "late source link":
                     foreign.mkdir()
                     (foreign / "sentinel").write_bytes(b"keep")
+                    untouched = runtime.tree(foreign)
                 runner.original = runner.identity()
                 frames = iter([dict(good, now=None, rooms=[]), dict(good, now=199, rooms=[]),
                                {"stale": dict(good, now=199), "duplicate": dict(good, rooms=[{"agents": [desk, desk]}]),
@@ -494,33 +567,21 @@ class CodexChecks(unittest.TestCase):
                                 "old state leak": dict(good, reply=earlier_reply)}
                                .get(scenario, good), dict(good, now=201),
                                dict(good, now=201 if scenario == "frozen" else 202)])
-                denied, published, details = [], [], []
+                denied, details = [], []
                 empty_detail = False
-                rename, mkdir = os.rename, Path.mkdir
+                rename, mkdir = os.rename, os.mkdir
                 pid = list(answers)[1]
-                ready = ("/usr/bin/python3", "-IB", "-c", runtime.READINESS, str(runner.app), "7357")
-                answers[ready] = 0, b"", b""
-                link = f"The studio: http://localhost:7357/{runner.key}/\n".encode()
-
                 def make_directory(path, *args, **kwargs):
-                    if scenario == "late source link" and path == home / "harbor":
+                    if scenario == "late source link" and path == "harbor" and kwargs.get("dir_fd") is not None:
                         rename(source, home / "old")
                         source.symlink_to(foreign, target_is_directory=True)
                     return mkdir(path, *args, **kwargs)
-
-                def publish(path, name, *, dst_dir_fd):
+                def publish(path, name):
                     self.assertTrue(empty_detail)
-                    self.assertEqual(os.fstat(dst_dir_fd).st_ino, source.stat().st_ino)
-                    self.assertEqual(path.name, name)
-                    destination = source / name
-                    self.assertFalse(destination.exists())
                     if name == "sessions":
-                        self.assertEqual(published, [source / "session_index.jsonl"])
+                        self.assertEqual(os.listdir(source), leaves[:1])
                         rollout, = path.rglob("*.jsonl")
                         self.assertIn(panel["message"], rollout.read_text())
-                    rename(path, name, dst_dir_fd=dst_dir_fd)
-                    published.append(destination)
-
                 def fetch(port, key, path, deadline, status=200):
                     nonlocal empty_detail
                     self.assertEqual(port, 7357)
@@ -531,10 +592,8 @@ class CodexChecks(unittest.TestCase):
                     elif path == "state.json":
                         frame = next(frames)
                         if frame["rooms"]:
-                            self.assertEqual(len(published), 2)
-                            self.assertEqual(published[0], source / "session_index.jsonl")
-                            self.assertEqual(published[1], source / "sessions")
-                            rollout, = published[1].rglob("*.jsonl")
+                            self.assertEqual(sorted(os.listdir(source)), leaves)
+                            rollout, = (source / "sessions").rglob("*.jsonl")
                             self.assertTrue(rollout.name.endswith("-tide.jsonl"))
                             if scenario in ("history leak", "old history leak"):
                                 reply = earlier_reply if scenario == "old history leak" else panel["message"]
@@ -543,27 +602,18 @@ class CodexChecks(unittest.TestCase):
                                 answers[pid] = 0, answers[pid][1].replace(b"08:09:10", b"08:09:11"), b""
                         return "application/json", json.dumps(frame).encode()
                     elif path == route:
-                        if not published:
-                            self.assertEqual(status, 404)
-                            empty_detail = True
-                        else:
-                            self.assertEqual(status, 200)
-                            detail = dict(panel, message=earlier_reply) if scenario == "old reply" else panel
-                            details.append(detail)
-                            return "application/json", json.dumps(detail).encode()
+                        self.assertEqual(status, 200 if empty_detail else 404)
+                        if empty_detail:
+                            details.append(dict(panel, message=earlier_reply) if scenario == "old reply" else panel)
+                            return "application/json", json.dumps(details[-1]).encode()
+                        empty_detail = True
                     elif path in ("", "scan"):
                         return "text/html", b"<html>"
                     else:
                         return ("text/css" if path.endswith(".css") else "text/javascript", b"asset")
                     return "text/plain", b"Not found"
-
-                with patch.object(runtime.r, "fetch", side_effect=fetch), \
-                     patch.object(runtime.r, "archive_member", return_value=b"asset"), \
-                     patch.object(Path, "mkdir", autospec=True, side_effect=make_directory), \
-                     patch.object(os, "rename", side_effect=publish), \
-                     patch.object(runtime.r, "pause", side_effect=[None, None, TimeoutError]), \
-                     patch.object(runtime, "invoke", return_value=subprocess.CompletedProcess((), 0, link, b"")) as cli, \
-                     patch("pathlib.Path.home", return_value=home), redirect_stdout(StringIO()) as stages:
+                with self.observations(runner, answers, fetch, [None, None, TimeoutError]) as (cli, stages), \
+                     patch.object(os, "mkdir", side_effect=make_directory), self.publication(runner, publish, scenario) as attempted:
                     if scenario == "pass":
                         runner.reopen(runner.observe())
                         self.assertEqual(denied, ["", "scan", "state.json", route])
@@ -571,7 +621,9 @@ class CodexChecks(unittest.TestCase):
                         cli.assert_called_once_with(str(runner.cli), env=runtime.child_env(home),
                                                     cwd=runner.root, timeout=15)
                     else:
-                        expected = {"old reply": ValueError, "frozen": TimeoutError}.get(scenario, RuntimeError)
+                        expected = FileExistsError if scenario[0] == "EEXIST" else {
+                            "old reply": ValueError, "frozen": TimeoutError
+                        }.get(scenario, RuntimeError)
                         with self.assertRaises(expected):
                             runner.reopen(runner.observe())
                         stage = {"old reply": "reply", "wrong key": "denials", "frozen": "reopen",
@@ -580,11 +632,22 @@ class CodexChecks(unittest.TestCase):
                         if scenario == "late source link":
                             self.assertTrue(source.is_symlink())
                             self.assertEqual(list((home / "old").iterdir()), [])
-                            self.assertEqual(sorted(path.name for path in foreign.iterdir()), ["sentinel"])
-                            self.assertEqual((foreign / "sentinel").read_bytes(), b"keep")
-                        if scenario in ("replaced root", "occupied harbor", "late source link"):
-                            self.assertEqual(published, [])
+                            self.assertEqual(runtime.tree(foreign), untouched)
+                        if isinstance(scenario, tuple) or scenario in ("replaced root", "occupied harbor", "late source link"):
                             cli.assert_not_called()
+                        if scenario in ("replaced root", "occupied harbor", "late source link"):
+                            self.assertEqual(attempted, [])
+
+    @contextmanager
+    def observations(self, runner, answers, fetch, pause):
+        runtime = self.runtime
+        answers[("/usr/bin/python3", "-IB", "-c", runtime.READINESS, str(runner.app), "7357")] = 0, b"", b""
+        link = f"The studio: http://localhost:7357/{runner.key}/\n".encode()
+        with patch.object(runtime.r, "fetch", side_effect=fetch), patch.object(runtime.r, "archive_member", return_value=b"asset"), \
+             patch.object(runtime.r, "pause", side_effect=pause), patch("pathlib.Path.home", return_value=runner.home), \
+             patch.object(runtime, "invoke", return_value=subprocess.CompletedProcess((), 0, link, b"")) as cli, \
+             redirect_stdout(StringIO()) as stages:
+            yield cli, stages
 
     def start_mixed(self, home):
         with patch.object(self, "root", home):
@@ -598,15 +661,30 @@ class CodexChecks(unittest.TestCase):
         runner.original = runner.identity()
         return runner, answers
 
+    def listing_bytes(self, claude, *, reject=False):
+        marker = b"/usr/bin/python3 -ISB -c '"
+        self.assertIn(marker, self.runtime.STUB)
+        reader = self.runtime.STUB.split(marker, 1)[1].split(b"'", 1)[0]
+        output, real_open = io.BytesIO(), os.open
+        flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+        open_listing = OSError(errno.ELOOP, "listing-final.json") if reject else lambda name, mode: real_open(claude / name, mode)
+        with patch.object(os, "open", side_effect=open_listing) as opened, patch.object(sys, "stdout", SimpleNamespace(buffer=output)):
+            with self.assertRaises(SystemExit) if reject else nullcontext() as exc:
+                exec(reader, {})
+        self.assertEqual([call.args for call in opened.call_args_list],
+                         [("listing-final.json", flags)] + ([("listing.json", flags)] if not reject and not (claude / "listing-final.json").exists() else []))
+        self.assertEqual(exc.exception.code if reject else 0, int(reject))
+        return output.getvalue()
+
     def test_mixed_publication(self):
         scenarios = ("pass", "premature", "duplicate", "departure", "stale", "pending", "error", "state leak",
                      "history leak", "crossed extra", "reverse extra", "swapped message", "earlier message", "denial",
                      "changed start", "changed first input", "frozen", "repeated reopen extra",
                      "garden claude", "garden projects", "garden codex", "rename projects", "rename claude",
-                     *range(1, 8))
+                     "occupied garden", "occupied harbor", *((kind, leaf) for kind in ("EEXIST", "occupied") for leaf in PUBLICATION), *range(1, 8))
         for scenario in scenarios:
             with self.subTest(scenario=scenario), patch.dict(os.environ, {"USER": "host"}, clear=True):
-                home = self.root / str(scenario)
+                home = self.root / ("-".join(scenario) if isinstance(scenario, tuple) else str(scenario))
                 home.mkdir()
                 self.mixed_publication(home, scenario)
 
@@ -623,16 +701,11 @@ class CodexChecks(unittest.TestCase):
         frames = [(199, []), (200, desks[:1]), (200, desks[:1]), (201, desks), (201, desks), (202, desks)]
         frames[1] = {"premature": (200, desks), "duplicate": (200, desks[:1] * 2), "stale": (199, desks[:1])}.get(
             scenario, frames[1])
-        if scenario == "departure":
-            frames[2] = 200, []
-        if scenario == "frozen":
-            frames[-1] = 201, desks
+        frames[2] = (200, []) if scenario == "departure" else frames[2]
+        frames[-1] = (201, desks) if scenario == "frozen" else frames[-1]
         if scenario == "repeated reopen extra":
-            frames.insert(5, (201, desks))
+            frames.insert(5, frames[4])
         frames = iter(frames)
-        ready = ("/usr/bin/python3", "-IB", "-c", runtime.READINESS, str(runner.app), "7357")
-        answers[ready] = 0, b"", b""
-        link = f"The studio: http://localhost:7357/{runner.key}/\n".encode()
         target = {"claude": claude, "projects": claude / "projects", "codex": codex}.get(str(scenario).split()[-1])
         foreign, displaced = home / "foreign", home / "displaced"
         foreign.mkdir()
@@ -642,31 +715,32 @@ class CodexChecks(unittest.TestCase):
         (foreign / "projects/keep").write_bytes(b"foreign transcript")
         unchanged = runtime.tree(foreign)
         empty404, details, denied, events = [], [], [], []
-        mkdir, rename = Path.mkdir, os.rename
+        mkdir, rename = os.mkdir, os.rename
         before_swap = None
-
+        if scenario in ("occupied garden", "occupied harbor"):
+            (home / scenario.split()[-1]).write_bytes(b"sentinel")
         def swap():
             nonlocal before_swap
             before_swap = runtime.tree(target)
             rename(target, displaced)
             target.symlink_to(foreign, target_is_directory=True)
-
         def make_directory(path, *args, **kwargs):
-            if path == garden and str(scenario).startswith("garden "):
-                swap()
-            if path == harbor and scenario == "changed first input":
-                (claude / "listing.json").write_bytes(b"[]")
+            if kwargs.get("dir_fd") is not None:
+                if path == "garden" and str(scenario).startswith("garden "):
+                    swap()
+                if path == "harbor" and scenario == "changed first input":
+                    (claude / "listing-final.json").write_bytes(b"[]")
             return mkdir(path, *args, **kwargs)
-
-        def publish(path, name, *, dst_dir_fd):
-            destination = {"listing.json": claude, "invented": claude / "projects"}.get(name, codex)
-            original = destination.stat().st_ino
-            if scenario == {"listing.json": "rename claude", "invented": "rename projects"}.get(name, ""):
+        def publish(path, name):
+            self.assertEqual(empty404, ["claude-desk", "tide"])
+            self.assertEqual(runtime.pin(claude / "listing.json", stat.S_ISREG), runner.claude_empty["listing.json"])
+            if name in ("invented", "listing-final.json"):
+                self.assertFalse((claude / "listing-final.json").exists())
+                self.assertEqual(self.listing_bytes(claude), b"[]")
+            if scenario == {"listing-final.json": "rename claude", "invented": "rename projects"}.get(name, ""):
                 swap()
-            self.assertEqual(os.fstat(dst_dir_fd).st_ino, original)
-            rename(path, name, dst_dir_fd=dst_dir_fd)
-            events.append(name)
-
+            if scenario != ("EEXIST", name):
+                events.append(name)
         def fetch(port, key, path, deadline, status=200):
             self.assertEqual(port, 7357)
             if key != runner.key:
@@ -680,12 +754,8 @@ class CodexChecks(unittest.TestCase):
                     marker.write(b"called\n")
                 row = dict(now=now, rooms=[{"agents": visible}] if visible else [], home=[])
                 if visible:
-                    if scenario == "pending":
-                        row["claudePending"] = True
-                    if scenario == "error":
-                        row["error"] = "refresh stopped"
-                    if scenario == "state leak":
-                        row["extra"] = earlier
+                    row.update({"pending": {"claudePending": True}, "error": {"error": "refresh stopped"},
+                                "state leak": {"extra": earlier}}.get(scenario, {}))
                     if scenario == "history leak":
                         (runner.data / "history.jsonl").write_text("The tide is rising.")
                     if scenario == "changed start" and now == 202:
@@ -695,6 +765,7 @@ class CodexChecks(unittest.TestCase):
             if path.startswith("agent/"):
                 sid = path.removeprefix("agent/").removesuffix(".json")
                 if status == 404:
+                    self.assertEqual(self.listing_bytes(claude), b"[]")
                     empty404.append(sid)
                     return "text/plain", b"Not found"
                 detail = dict(panels[sid])
@@ -715,41 +786,42 @@ class CodexChecks(unittest.TestCase):
             if path in ("", "scan"):
                 return "text/html", b"<html>"
             return ("text/css" if path.endswith(".css") else "text/javascript", b"asset")
-
-        with patch.object(runtime.r, "fetch", side_effect=fetch), patch.object(runtime.r, "archive_member", return_value=b"asset"), \
-             patch.object(Path, "mkdir", autospec=True, side_effect=make_directory), patch.object(os, "rename", side_effect=publish), \
-             patch.object(runtime.r, "pause", side_effect=[None, TimeoutError] if scenario == "frozen" else None), \
-             patch.object(runtime, "invoke", return_value=subprocess.CompletedProcess((), 0, link, b"")) as cli, \
-             patch("pathlib.Path.home", return_value=home), redirect_stdout(StringIO()) as stages:
+        pause = [None, TimeoutError] if scenario == "frozen" else None
+        with self.observations(runner, answers, fetch, pause) as (cli, stages), \
+             patch.object(os, "mkdir", side_effect=make_directory), self.publication(runner, publish, scenario) as attempted:
             if scenario == "pass":
                 runner.reopen(runner.observe())
                 self.assertEqual(empty404, ["claude-desk", "tide"])
                 self.assertEqual(details, ["claude-desk"] + ["claude-desk", "tide"] * 3)
                 self.assertEqual(denied, ["", "scan", "state.json", "agent/claude-desk.json", "agent/tide.json"])
-                self.assertEqual(events[:5], ["invented", "listing.json", "claude-desk", "session_index.jsonl", "sessions"])
+                self.assertEqual(events[:5], ["invented", "listing-final.json", "claude-desk", "session_index.jsonl", "sessions"])
                 cli.assert_called_once_with(str(runner.cli), env=runtime.child_env(home), cwd=runner.root, timeout=15)
-                listing, = json.loads((claude / "listing.json").read_bytes())
+                final = (claude / "listing-final.json").read_bytes()
+                self.assertEqual([self.listing_bytes(claude) for _ in range(2)], [final, final])
+                self.assertEqual(self.listing_bytes(claude, reject=True), b"")
+                listing, = json.loads(final)
                 self.assertEqual(listing["cwd"], str(garden))
             else:
-                expected, stage = RuntimeError, "desk"
-                if scenario in ("swapped message", "earlier message"):
-                    expected = ValueError
-                if scenario in ("earlier message", "reverse extra", 2, 3):
-                    stage = "reply"
-                if scenario == "denial":
-                    stage = "denials"
-                if scenario == "frozen":
-                    expected = TimeoutError
-                if scenario in ("changed start", "frozen", "repeated reopen extra", 4, 5, 6, 7):
-                    stage = "reopen"
+                expected = FileExistsError if isinstance(scenario, tuple) and scenario[0] == "EEXIST" else {
+                    "swapped message": ValueError, "earlier message": ValueError, "frozen": TimeoutError
+                }.get(scenario, RuntimeError)
+                stages_by_case = {**dict.fromkeys(("earlier message", "reverse extra", 2, 3), "reply"), "denial": "denials",
+                                  **dict.fromkeys(("changed start", "frozen", "repeated reopen extra", 4, 5, 6, 7), "reopen")}
+                stage = stages_by_case.get(scenario, "desk")
                 with self.assertRaises(expected):
                     runner.reopen(runner.observe())
                 self.assertIn(f"fail {stage}", stages.getvalue().splitlines())
                 if isinstance(scenario, int):
                     self.assertEqual(len(details), scenario)
                 if scenario in (1, "crossed extra"):
-                    self.assertFalse(harbor.exists())
-                    self.assertEqual(runtime.tree(codex), runner.empty)
+                    self.assertEqual((harbor.exists(), runtime.tree(codex)), (False, runner.empty))
+                if isinstance(scenario, tuple):
+                    cli.assert_not_called()
+                if scenario in ("occupied garden", "occupied harbor", "changed first input"):
+                    if str(scenario).startswith("occupied"):
+                        self.assertEqual((home / scenario.split()[-1]).read_bytes(), b"sentinel")
+                    self.assertEqual([name for name, *_ in attempted], list(PUBLICATION)[:0 if scenario == "occupied garden" else 2])
+                    cli.assert_not_called()
                 if target is not None:
                     self.assertTrue(target.is_symlink())
                     self.assertEqual(runtime.tree(foreign), unchanged)
@@ -757,9 +829,15 @@ class CodexChecks(unittest.TestCase):
                         self.assertEqual(events, [])
                         self.assertEqual(runtime.tree(displaced), before_swap)
                     else:
-                        expected_names = ["invented"] if scenario == "rename projects" else ["invented", "listing.json"]
+                        expected_names = ["invented"] if scenario == "rename projects" else ["invented", "listing-final.json"]
                         self.assertEqual(events, expected_names)
                     cli.assert_not_called()
+
+    def check_source_rejection(self, runner, cli):
+        for args in ((), ("uninstall",)):
+            with self.assertRaises(RuntimeError):
+                runner.call(*args)
+        cli.assert_not_called()
 
     def test_sources(self):
         runtime = self.runtime
@@ -776,14 +854,12 @@ class CodexChecks(unittest.TestCase):
                 self.assertEqual(runner.inputs(), runner.sources)
                 index = root / "session_index.jsonl"
                 real_info = runtime.info
-
                 def info(path):
                     meta = real_info(path)
                     if path == index and change == "uid":
                         return SimpleNamespace(**{key: getattr(meta, key) for key in
                                               ("st_mode", "st_dev", "st_ino", "st_nlink")}, st_uid=os.getuid() + 1)
                     return meta
-
                 if change == "bytes":
                     index.write_bytes(b"edited")
                 if change in ("inode", "link"):
@@ -798,26 +874,23 @@ class CodexChecks(unittest.TestCase):
                 if change in ("archive", "installer"):
                     (runner.archive if change == "archive" else runner.script).write_bytes(b"edited")
                 with patch.object(runtime, "info", side_effect=info), patch.object(runtime, "invoke") as cli:
-                    for args in ((), ("uninstall",)):
-                        with self.assertRaises(RuntimeError):
-                            runner.call(*args)
-                    cli.assert_not_called()
+                    self.check_source_rejection(runner, cli)
                     runner.data.rename(runner.root / "retired")
                     runner.cli.unlink()
                     runner.plist.unlink()
                     with self.assertRaises(RuntimeError):
                         runner.cleanup()
-
-        for change in (None, ".claude/listing.json", ".codex/session_index.jsonl"):
+        for change in (None, ".claude/listing.json", ".claude/listing-final.json", ".codex/session_index.jsonl"):
             with self.subTest(mixed=change), patch.dict(os.environ, {"USER": "host"}, clear=True):
                 home = self.root / ("mixed-" + str(change).replace("/", "-"))
                 home.mkdir()
                 runner, answers = self.start_mixed(home)
-                runtime.fixtures.publish_claude(runner, runtime.pin)
-                runtime.fixtures.publish_codex(runner, runtime.pin)
+                with self.publication(runner, lambda *_: None):
+                    runtime.fixtures.publish_claude(runner, runtime.pin)
+                    runner.sources = runner.inputs(runner.cases[:1])
+                    runtime.fixtures.publish_codex(runner, runtime.pin)
                 runner.sources = runner.inputs()
                 path = home / change if change else None
-
                 def uninstall(*args, **kwargs):
                     runner.data.rename(runner.root / "retired")
                     runner.cli.unlink()
@@ -826,7 +899,6 @@ class CodexChecks(unittest.TestCase):
                     if path:
                         path.write_bytes(b"edited")
                     return subprocess.CompletedProcess(args, 0, b"", b"")
-
                 with patch.object(runtime, "invoke", side_effect=uninstall) as cli, \
                      patch.object(runtime, "domain_status", return_value=runner.domain), \
                      patch.object(runtime, "label_absent", return_value=True), \
@@ -834,21 +906,15 @@ class CodexChecks(unittest.TestCase):
                     if path:
                         body = path.read_bytes()
                         path.write_bytes(b"edited")
-                        for args in ((), ("uninstall",)):
-                            with self.assertRaises(RuntimeError):
-                                runner.call(*args)
-                        cli.assert_not_called()
+                        self.check_source_rejection(runner, cli)
                         path.write_bytes(body)
-                        with self.assertRaises(RuntimeError):
-                            runner.call("uninstall")
-                        cli.assert_called_once()
-                        with self.assertRaises(RuntimeError):
-                            runner.cleanup()
-                    else:
+                    with self.assertRaises(RuntimeError) if path else nullcontext():
                         runner.call("uninstall")
-                        cli.assert_called_once_with(str(runner.cli), "uninstall", env=runtime.child_env(home),
-                                                    cwd=runner.root, timeout=15)
+                    cli.assert_called_once_with(str(runner.cli), "uninstall", env=runtime.child_env(home),
+                                                cwd=runner.root, timeout=15)
+                    with self.assertRaises(RuntimeError) if path else nullcontext():
                         runner.cleanup()
+                    if not path:
                         self.assertEqual(runner.inputs(), runner.sources)
 
     def test_reopen(self):

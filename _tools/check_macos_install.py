@@ -288,9 +288,27 @@ if [ "$#" != 2 ] || [ "$1" != agents ] || [ "$2" != --json ]; then
     printf "refused\\n" >> "${0%/*}/../listing-bad"
     exit 64
 fi
-/bin/cat listing.json || exit 1
+if [ -n "$CLAUDE_CONFIG_DIR" ]; then
+    /bin/cat listing.json || exit 1
+else
+    /usr/bin/python3 -ISB -c '
+import os, stat, sys
+flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+try:
+    try:
+        fd = os.open("@FINAL_LISTING@", flags)
+    except FileNotFoundError:
+        fd = os.open("listing.json", flags)
+    with os.fdopen(fd, "rb") as listing:
+        if not stat.S_ISREG(os.fstat(listing.fileno()).st_mode):
+            sys.exit(1)
+        sys.stdout.buffer.write(listing.read())
+except OSError:
+    sys.exit(1)
+' || exit 1
+fi
 printf "called\\n" >> "${0%/*}/../listing-called"
-"""
+""".replace(b"@FINAL_LISTING@", fixtures.FINAL_LISTING.encode())
 
 
 def pin(path, kind):
@@ -451,6 +469,8 @@ def check_environments(fields, home, names):
 
 
 class Run:
+    fixture_tree = staticmethod(tree)
+
     def __init__(self, home, sha, *cases):
         self.cases = cases or (r.CASES["claude"],)
         self.home, self.sha = home, sha
@@ -720,7 +740,7 @@ class Run:
                 source = tree(self.claude_root)
                 stub = self.claude_stub()
                 if self.mixed:
-                    require(stub == self.stub_pins and all(source[name] == self.claude_empty[name] for name in (".", "projects")))
+                    require(stub == self.stub_pins and all(source.get(name) == value for name, value in self.claude_empty.items()))
                 inputs[case] = source, tree(self.claude_root.parent / "garden"), archive, stub
             else:
                 source, harbor = tree(self.home / ".codex"), tree(self.home / "harbor")
