@@ -124,6 +124,9 @@ CHECK_COMMAND_CASES = (
     (False, "bash <<'EOF'\necho 'broken\nEOF\n'make'", None),
     (False, "bash <<'EOF'\necho 'broken\nEOF\nmake; echo '", None),
     (False, "bash <<'EOF'\ncat <<DATA\nmake\nDATA\nEOF", None),
+    (True, "bash -c $'make\\n'", None),
+    (False, "echo " + "x" * 95 + "\ncat sh<<E\nmake\nE", None),
+    (True, "bash -s ${fixture:-" + "x" * 110 + "\ncat sh arg} <<E\nmake\nE", None),
 )
 
 

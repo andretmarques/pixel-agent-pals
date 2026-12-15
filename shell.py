@@ -32,11 +32,13 @@ def _runs_check(command):
         start = max(0, at - 100)
         if not SHELL.search(command, start, at):
             return False
-        # A clipped prefix can hide the opener of a quote or expansion.
-        if start or not simple:
+        if not simple:
             return True
         head = command[start:at]
         separator = max(map(head.rfind, "\n;&|"))
+        # A clipped window needs a newline after a plain prefix from the start of the command.
+        if start and not (separator >= 0 and head[separator] == "\n" and row <= plain_prefix_rows):
+            return True
         if separator >= 0:
             unquoted = QUOTES.sub(lambda token: " " * len(token[0]), head)
             if unquoted[separator] != head[separator] or "${" in unquoted[:separator]:
@@ -52,7 +54,11 @@ def _runs_check(command):
         return not re.fullmatch(r"(?:[\w./-]*/)?(?:cat|echo)", owner)
 
     lines = command.split("\n")
-    last = {line.strip(): i for i, line in enumerate(lines)}  # where each line is seen last: a text needs its closing line
+    last, plain_prefix_rows = {}, 0
+    for i, line in enumerate(lines):
+        last[line.strip()] = i  # a text needs a closing line after its opener
+        if simple and i == plain_prefix_rows and re.fullmatch(r"[\w./+ \t-]*", line):
+            plain_prefix_rows += 1
     starts = list(itertools.accumulate((len(line) + 1 for line in lines), initial=0))
     dropped, row, at, m, inside = set(), 0, 0, WRITTEN.search(command), False
     while m:  # over the whole command at once: a quote may span lines
@@ -89,7 +95,7 @@ def _runs_check(command):
         if not ansi and m[0][0] in "\\#$":
             return " " if m[0] == "\\\n" or m[0][0] == "#" else "_"
         if SHELL_C.search(command, max(0, m.start() - 60), m.start()):
-            return "_" if ansi and "\\" in inner else f"\n{inner}\n"
+            return "_" if ansi and re.search(r"""\\['"]""", inner) else f"\n{inner}\n"
         if m[0][0] == '"' and "$(" in inner:
             return "_" + inner[inner.index("$("):]
         return "_" if re.search(r"[\s;&|()`]", inner) else inner
