@@ -30,6 +30,8 @@ def test_greeting_sources():
         (short, "Go. Then reset…"),
         (greeting + " " + short, "Go. Then reset…"),
         (greeting + "\n" + short, "Go. Then reset…"),
+        (greeting + "\nHello there!\nFix login", "Fix login"),
+        (greeting + "\nPlease\nFix login", "Fix login"),
         ("> **Hi there.**\n\n[Image #1]\n> fix login. Then rest.", "Fix login."),
         ("Hi there.\nSee https://user:FAKE@host.example/hidden?token=FAKE now", "See host.example now"),
     )
@@ -51,6 +53,11 @@ def test_greeting_bounds():
         ("Hello there.py crashes", "there.py crashes"),
         (at_limit, "Fix login"),
         (past_limit, "Hi there."),
+        ("Hi there. Please!", "Hi there."),
+        ("Hi there. Can you?", "Hi there."),
+        ("Hi there.\nPlease", "Hi there."),
+        ("Hi there.\nHello there", "Hi there."),
+        ("Hi there. ........ Fix login", "Hi there."),
     )
     for i, (raw, want) in enumerate(cases):
         got = derived_names(raw, f"bound{i}")[::2]
@@ -67,8 +74,10 @@ def test_desk_sentence_panels():
     honorifics = "Ask Mr. Smith/Dr. Jones about it"
     cases = (
         ([greeting], "Fix the login", "Hi there.", None),
-        ([greeting, honorifics], "Fix the login", "Hi there.", "Ask Mr. Smith/Dr."),
-        ([honorifics, greeting], "Ask Mr. Smith/Dr. Jones…", "Ask Mr. Smith/Dr.", "Hi there."),
+        ([greeting, honorifics], "Fix the login", "Hi there.", honorifics),
+        ([honorifics, greeting], "Ask Mr. Smith/Dr. Jones…", honorifics, "Hi there."),
+        ([honorifics, honorifics], "Ask Mr. Smith/Dr. Jones…", honorifics, None),
+        (["Hi there. ........ Fix login", "Later"], "Hi there.", "Hi there.", "Later"),
     )
     with studio() as (root, home, run, get):
         for i, (requests, _, _, _) in enumerate(cases):
@@ -90,6 +99,8 @@ def test_desk_sentence_panels():
                 assert desks[sid] == detail["name"] == name, (sid, desks[sid], detail["name"])
 
     assert clean.request_text(greeting) == "Hi there."
+    assert clean.request_text(honorifics) == honorifics
+    assert clean.request_text("Ask Sam (Dr. Jones) about it. Then go.") == "Ask Sam (Dr. Jones) about it."
     assert clean.request_text("Hi there!!! fix login") == "Hi there!!!"
     assert clean.request_text("Hey there! Can you add tests") == "Hey there!"
     relay = dict(user(f"<relay><note>{greeting}</note></relay>"), isMeta=True)

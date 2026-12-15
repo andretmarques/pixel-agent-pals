@@ -238,6 +238,7 @@ HEADLINES = [
     ("Check the XMr. Smith", "Check the XMr."),
     ("Please call Prof. Smith", "Please call Prof."),
     ("Please call Dr.! Smith", "Please call Dr.!"),
+    ("Ask Sam (Dr. Jones) about it. Then go.", "Ask Sam (Dr. Jones) about it."),
     ("See **one.example/demo** now", "See one.example now"),
     ("See __https://one.example/demo__ now", "See __one.example__ now"),
     ("1. Fix the login page", "Fix the login page"),

@@ -104,7 +104,7 @@ _LOGIN_FALLBACK = (_LOGIN + r"(?:[^\s" + AT + r"]|[" + AT + r"](?!" + _SITE_OR_V
 BARE = re.compile(r"(?:" + "|".join((_BARE_PATH, _LOGIN_PATH, _LOGIN_END, _LOGIN_FALLBACK))
                   + r")(?P<address>[^" + ENDS + "]+)")
 SENTENCE = re.compile(r"(?<!\.[^\W\d_])[.!?]+(?=\s|$)|[。！？।॥۔؟]+")  # not the dot of "e.g." or "U.S."
-HONORIFIC = re.compile(r"(?:^|(?<=[\s/]))(?:Dr|Mr|Mrs)$")
+HONORIFIC = re.compile(r"(?:^|(?<=[\s/(]))(?:Dr|Mr|Mrs)$")
 PLAIN_CONTINUATION = re.compile(r"(?: [A-Za-z ]*\.?)?")
 PREFIX, SENTENCE_MIN = 4000, 8  # characters of a request read; shortest sentence
 OPENS = {")": "(", "]": "[", "}": "{", ">": "<"}  # a closing bracket and the one that opens it
@@ -264,8 +264,12 @@ def _work_after_greeting(said, first, lines):
     remaining = [(index, rest)] if any(c.isalnum() for c in rest) else []
     remaining.extend(lines)
     for index, line in remaining:
-        if not GREETINGS_ONLY.fullmatch(line) or (masked is not None and masked.get(index) != line):
-            return remaining[0][1]
+        # Let the filler matcher recognize a final unpunctuated greeting.
+        probe = line.rstrip("?？") + "."
+        filler = FILLER.match(probe)
+        if (not filler or filler.end() != len(probe)
+                or (masked is not None and masked.get(index) != line)):
+            return line
     return ""
 
 
@@ -277,17 +281,20 @@ def _headline(said, *, panel=False):
     if first is None:
         return ""
     work = "" if panel else _work_after_greeting(said, first, lines)
-    line = _shorten(work) if work else ""
-    if not any(c.isalnum() for c in line):
-        work, line = "", _shorten(first[1])
-    for stop in SENTENCE.finditer(line):
-        if stop.end() >= SENTENCE_MIN and (panel or not _honorific_period(line, stop)):
-            line = line[:stop.end()]
-            break
-    fitted = _fit(line)
-    if work and not FILLER.match(fitted):
-        return _fit(_after_opening(fitted))
-    return fitted
+    for candidate, after_greeting in ((work, True), (first[1], False)):
+        if not candidate:
+            continue
+        line = _shorten(candidate)
+        for stop in SENTENCE.finditer(line):
+            if stop.end() >= SENTENCE_MIN and not _honorific_period(line, stop):
+                line = line[:stop.end()]
+                break
+        fitted = _fit(line)
+        if after_greeting and not FILLER.match(fitted):
+            fitted = _fit(_after_opening(fitted))
+        if not after_greeting or _condense(fitted):
+            return fitted
+    return ""
 
 
 LONG = 16  # longest name cut to one word: 15 letters and "…" fit one line of a 155 px desk name
@@ -295,7 +302,6 @@ SHORT = 24  # longest condensed name: two lines of a 155 px desk name at 1.0625r
 # Skip "would you like (me) to" as polite filler. Require [,!.]+ immediately after greeting "there" and whitespace or end after that to keep "there is" and "there.py". Strip any dangling zero-width joiner before the ellipsis.
 GREETING = r"(?:hi|hey|hello)(?: claude| there(?=[,!.]+(?:\s|$)))?"
 GREETING_SENTENCE = re.compile(GREETING + r"[.!]+(?=\s|$)", re.I)
-GREETINGS_ONLY = re.compile(rf"(?:{GREETING_SENTENCE.pattern}\s*)+", re.I)
 FILLER = re.compile(rf"(?i)(?:(?:please|pls|kindly|{GREETING}|would you like (?:me )?to|(?:can|could|would|will) (?:you|we)|i(?:['’]d| would) like (?:you )?to"
                     r"|i (?:want|need) (?:you )?to|we need to|let['’]?s|help me|go ahead and)(?=[\s,!.:;]|$)[\s,!.:;]*)+")
 SMALL = set("a an the and or but nor for to of in on at by with from into about as so than that which who where when while if is are was be "
