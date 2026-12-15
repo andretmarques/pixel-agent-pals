@@ -12,6 +12,10 @@ def key_temp(path: Path) -> Path:
     return path.with_suffix(".new")
 
 
+def cache_hit(entry, size):
+    return bool(entry) and (entry[2] or entry[0] == size)
+
+
 class Pending(Exception):
     """The observation could not finish within its budget."""
 
