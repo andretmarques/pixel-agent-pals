@@ -50,15 +50,54 @@ def test_codex_direct_options():
                     mismatches.append((sid, mode, expected, row["trouble"]))
         assert not mismatches, mismatches
 
-        for sid, (argv, _, _) in cases.items():
+        for sid, (argv, _, expected) in cases.items():
             config = argv[2]
             panel, studio_panel = details[sid]
             assert panel["steps"][0] == "pytest -c " + config.rsplit("/", 1)[-1], panel["steps"]
-            assert studio_panel["steps"] == []
+            assert studio_panel["steps"] == ["Running checks"] * (1 if expected else 2), (sid, studio_panel["steps"])
             decoded = codex._command({"command": argv})
             assert decoded == argv, decoded
             paths = (config,) if config.startswith("/") else ()
             assert codex._call_paths("CommandExecution", {}, decoded) == paths
+
+
+def test_studio_step_order():
+    now = BASE + 10
+    actions = [item("FileChange", t, changes=[{"path": f"src/f{t}.py"}]) for t in range(10)]
+    with tempfile.TemporaryDirectory() as tmp, codex_home(tmp) as home:
+        for sid, records in (("ordered", running(*actions, item("McpToolCall", 11, tool="private__MARKER", arguments="MARKER"))),
+                             ("unknown-model", running(*actions, model="new-unlisted-model")),
+                             ("no-context", [item("FileChange", t, changes=[{"path": f"src/f{t}.py"}]) for t in range(10)])):
+            write_log(home, sid, records, now)
+        with inert_reader():
+            rows = codex.read(now, studio=True)
+        expected = [f"Editing f{i}.py" for i in range(9, 1, -1)]
+        assert all(codex.detail(sid, rows)["steps"] == expected for sid in ("ordered", "unknown-model", "no-context"))
+
+    with tempfile.TemporaryDirectory() as tmp, codex_home(tmp) as home:
+        with mock.patch.object(agents, "CAP", 1024):
+            write_log(home, "ordered", running(
+                item("FileChange", 1, changes=[{"path": "old.py"}]),
+                item("UserMessage", 2, content=[{"type": "text", "text": "x" * 1800}]),
+                *[item("FileChange", t + 2, changes=[{"path": f"f{t}.py"}]) for t in range(10)],
+                item("McpToolCall", 13, tool="private__MARKER", arguments="MARKER")), now)
+            with inert_reader():
+                rows = codex.read(now, studio=True)
+            assert codex.detail("ordered", rows)["steps"] == ["Editing f9.py", "Editing f8.py"]
+
+    with tempfile.TemporaryDirectory() as tmp, codex_home(tmp) as home:
+        write_log(home, "warm", running(item("CommandExecution", 2, command=["viewer", "pytest"]),
+                                         item("CommandExecution", 3, command=["pytest", "-q"])), now)
+        with mock.patch.object(agents, "repository", return_value=None), \
+                mock.patch.object(codex, "_parts", wraps=codex._parts) as scan, inert_reader():
+            full = codex.read(now)
+            studio = codex.read(now, studio=True)
+            full_steps = codex.detail("warm", full)["steps"]
+            studio_steps = codex.detail("warm", studio)["steps"]
+        assert full_steps[:2] == ["pytest -q", "viewer pytest"]
+        assert studio_steps == ["Running checks", "Running a command"]
+        assert scan.call_count == 1, "warm Studio reuses the full reader's scan"
+        assert codex.detail("ordered", codex.read(now, studio=True)) is None
 
 
 def test_codex_trouble():

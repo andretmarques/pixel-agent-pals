@@ -44,7 +44,7 @@ Both tools show desks, a Today timeline, the last message and helpers when their
 | --- | --- | --- |
 | Sessions | `claude agents --json` and local transcripts | Recent session logs and the local session index |
 | Front desk | Questions and permission prompts reported as waiting | Supported command approval requests |
-| Panel details | Recent steps, context usage and pull request links when available | Latest usable assistant update or completed reply, plus context usage when reported |
+| Panel details | Recent steps, context usage and pull request links when available | Recent steps, latest usable assistant update or completed reply, and context usage when reported |
 | Work and plan usage | Work timeline, Claude tokens and optional plan limits | Work timeline, reported Codex tokens and recent rate-limit reports |
 | Project coordinator and links | Local project threads. **Open in Claude** when Remote Control supplies a link | **Open in Codex** for eligible local threads |
 
@@ -69,7 +69,7 @@ Keep the studio on a second screen while you work. When a call appears, tap it t
 
 ### Read the latest reply and see who helped
 
-Tap a desk to read its last message when one is available. Look under **Helpers** in the same panel to see who worked with it. For Codex, Pals cleans and shows up to 600 characters of the latest usable assistant update or completed reply.
+Tap a desk to read its last message when one is available. Look under **Helpers** in the same panel to see who worked with it. Codex panels can also show up to eight recent command and file actions. Commands use fixed labels; file actions show one cleaned file name. Pals also cleans and shows up to 600 characters of the latest usable assistant update or completed reply.
 
 ![The Review recipe import panel shows Sonnet, its Haiku helper Pip and the reply The importer read all 12 recipe cards.](docs/claude-details.png)
 
@@ -248,7 +248,7 @@ Export the same `PIXEL_AGENT_PALS_HOME` in every fresh shell that reopens, updat
 
 ## Privacy
 
-Pals reads the tools' files on your computer and serves a local read-only page. Use Claude Code or Codex to reply to questions, approve commands or change files. Today can show Claude Code token totals and plan figures, and the limit percentages and reset times reported by Codex logs. Pals uses Codex logs updated in the last 24 hours. For reported Codex tokens, the keyed page receives only aggregate counts and safe project labels. Raw response counts and response IDs stay on your computer.
+Pals reads the tools' files on your computer and serves a local read-only page. Use Claude Code or Codex to reply to questions, approve commands or change files. Today can show Claude Code token totals and plan figures, and the limit percentages and reset times reported by Codex logs. Pals uses Codex logs updated in the last 24 hours. For reported Codex tokens, the keyed page receives only aggregate counts and safe project labels. Codex details can show up to eight recent actions: commands use fixed labels, while a file action can reveal its cleaned file name. The list appears only in the matching keyed detail. Raw response counts and response IDs stay on your computer.
 
 The link contains a random key. Anyone who can reach your studio and has the link can see project names, agent activity and the last message shown in a panel. The studio rejects requests with the wrong key. It uses plain HTTP, so someone on an untrusted network could read the traffic and the key. Use `pixel-agent-pals start --local` on those networks. Each running studio can still accept its old key. To reset the key, first press Ctrl+C in every terminal running `pixel-agent-pals serve`. Run `pixel-agent-pals uninstall`. If `app.new` remains in the data folder, inspect it and move anything you need out of it. The installer deletes `app.new` and everything inside it. Move any reported directory that uses a filename Pals needs, such as `key` or `settings.json`, out of the data folder. Then install again to get a new key. [Exactly what the studio reads and shares](SECURITY.md)
 
