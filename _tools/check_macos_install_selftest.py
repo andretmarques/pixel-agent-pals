@@ -268,10 +268,10 @@ class Checks(unittest.TestCase):
             answers[ps] = code, payload.replace(b"08:09:10", b"08:09:11"), stderr
             self.assertNotEqual(runner.identity(), original)
         good = b"It shows your Claude Code agents.\n"
-        runtime.discovery(good, [runtime.CASE.banner])
+        runtime.discovery(good, [runtime.r.CASES["claude"].banner])
         for bad in (b"It shows your Codex sessions.\n", good + good, b""):
             with self.assertRaises(RuntimeError):
-                runtime.discovery(bad, [runtime.CASE.banner])
+                runtime.discovery(bad, [runtime.r.CASES["claude"].banner])
 
     def test_listing_markers(self):
         runner = self.runtime.Run(self.root, "a" * 40)
@@ -308,7 +308,7 @@ class Checks(unittest.TestCase):
         frame, panel, allowed = good, detail, None
         with patch.object(runtime.r, "fetch", side_effect=fetch) as wire:
             self.assertEqual(runner.sample(deadline, 199.0, populated=True)["now"], 200.0)
-            runtime.r.read_detail(runner.port, runner.key, deadline, runtime.CASE)
+            runtime.r.read_detail(runner.port, runner.key, deadline, runtime.r.CASES["claude"])
             runner.denials(deadline)
             self.assertEqual([call.args[2] for call in wire.call_args_list[-4:]], ["", "scan", "state.json", route])
             for frame in (dict(good, claudePending=True), dict(good, now=198), dict(good, now=None),
@@ -318,7 +318,7 @@ class Checks(unittest.TestCase):
                     runner.sample(deadline, 199.0, populated=True)
             panel = dict(detail, message="Garden draft")
             with self.assertRaises(ValueError):
-                runtime.r.read_detail(runner.port, runner.key, deadline, runtime.CASE)
+                runtime.r.read_detail(runner.port, runner.key, deadline, runtime.r.CASES["claude"])
             allowed = route
             with self.assertRaises(RuntimeError):
                 runner.denials(deadline)
@@ -616,7 +616,7 @@ class Checks(unittest.TestCase):
                         else:
                             native_run.call.side_effect = lambda *_: action(*command, **kwargs)
                         with patch.object(runtime, "preflight", return_value=self.root), \
-                             patch.object(runtime, "event", return_value="a" * 40), \
+                             patch.object(runtime, "event", return_value="a" * 40), patch.dict(os.environ, {"INSTALL_MODE": "claude"}), \
                              patch.object(runtime, "Run", return_value=native_run), \
                              redirect_stdout(StringIO()) as output, redirect_stderr(StringIO()) as error:
                             self.assertEqual(runtime.native_main(), 1)
@@ -741,7 +741,7 @@ class Checks(unittest.TestCase):
                      patch.object(runner, "observe", return_value=200), patch.object(runner, "reopen"), \
                      patch.object(runner, "call", side_effect=RuntimeError(secret) if outcome == "uninstall" else None) as call, \
                      patch.object(runtime.r, "connect_result", return_value=0 if outcome == "socket" else errno.ECONNREFUSED), \
-                     patch.object(runtime.r, "pause", side_effect=TimeoutError), patch.dict(os.environ, {"USER": "host"}, clear=True), \
+                     patch.object(runtime.r, "pause", side_effect=TimeoutError), patch.dict(os.environ, {"USER": "host", "INSTALL_MODE": "claude"}, clear=True), \
                      redirect_stdout(stdout), redirect_stderr(stderr):
                     self.assertEqual(runtime.native(), 0 if outcome == "pass" else 1)
                 if early is not None:

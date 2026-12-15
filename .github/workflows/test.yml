@@ -48,7 +48,14 @@ jobs:
           ref: ${{ env.EXPECTED_SHA }}
           persist-credentials: false
       - run: /usr/bin/python3 -IB _tools/check_linux_install.py
-  macos-install-claude:
+  macos-install:
+    name: ${{ matrix.name }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: macos-install-claude, mode: claude }
+          - { name: macos-install-codex, mode: codex }
     runs-on: macos-latest
     timeout-minutes: 10
     steps:
@@ -58,6 +65,7 @@ jobs:
           persist-credentials: false
           fetch-depth: ${{ github.event_name == 'pull_request' && '0' || '2' }}
       - env:
+          INSTALL_MODE: ${{ matrix.mode }}
           EXPECTED_SHA: ${{ github.sha }}
           EXPECTED_HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
           HOST_ENVIRONMENT: ${{ runner.environment }}

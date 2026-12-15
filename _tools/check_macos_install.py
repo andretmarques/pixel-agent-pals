@@ -1,4 +1,4 @@
-"""Prove a Claude-only archive install on a disposable hosted Mac."""
+"""Prove a single-provider archive install on a disposable hosted Mac."""
 import errno
 import hashlib
 import importlib.util
@@ -87,7 +87,6 @@ def event():
 
 LABEL = "pixel-agent-pals"
 PYTHON = "/usr/bin/python3"
-CASE = r.CASES["claude"]
 TOOLS = {name: "/usr/bin/" + name for name in ("python3", "curl", "tar", "xcode-select", "uname", "sed")}
 TOOLS.update({name: "/bin/" + name for name in ("sh", "launchctl", "mkdir", "rm", "mv", "chmod", "ln", "cat")})
 CLAUDE_FALLBACKS = (Path("/opt/homebrew/bin/claude"), Path("/usr/local/bin/claude"))
@@ -447,7 +446,8 @@ def check_environments(fields, home, names):
 
 
 class Run:
-    def __init__(self, home, sha):
+    def __init__(self, home, sha, case=r.CASES["claude"]):
+        self.case = case
         self.home, self.sha = home, sha
         self.data, self.cli, _, _ = r.service_paths(home)
         self.plist = home / f"Library/LaunchAgents/{LABEL}.plist"
@@ -468,52 +468,76 @@ class Run:
     def environment(self, phase):
         require(pin(self.root, stat.S_ISDIR) == self.scratch)
         env = child_env(self.home)
-        stub = self.stub if phase == "install" else None
+        codex = self.case is r.CASES["codex"]
+        stub = self.stub if phase == "install" and not codex else None
+        if phase == "install":
+            env["PIXEL_AGENT_PALS_SOURCE"] = self.archive.as_uri()
         if stub is not None:
             env.update(PATH=f"{stub.parent}:{env['PATH']}", CLAUDE_CONFIG_DIR=str(self.root / ".claude"),
-                       CODEX_HOME=str(self.root / ".codex"), PIXEL_AGENT_PALS_SOURCE=self.archive.as_uri())
-        else:
-            env.update(CLAUDE_CONFIG_DIR=str(self.root / f"{phase}-claude"), CODEX_HOME=str(self.root / f"{phase}-codex"))
-            absent(self.home, Path(env["CLAUDE_CONFIG_DIR"]))
-        absent(self.home, Path(env["CODEX_HOME"]))
+                       CODEX_HOME=str(self.root / ".codex"))
+            absent(self.home, Path(env["CODEX_HOME"]))
+        elif phase != "install":
+            for provider in ("claude", "codex"):
+                absent(self.home, self.root / f"{phase}-{provider}")
+            if not codex:
+                env.update(CLAUDE_CONFIG_DIR=str(self.root / f"{phase}-claude"), CODEX_HOME=str(self.root / f"{phase}-codex"))
+        if codex:
+            for path in (self.home / ".claude", self.home / ".claude.json",
+                         self.stub.parent, self.root / ".claude", self.root / ".codex"):
+                absent(self.home, path)
         tools(env["PATH"])
         providers(self.home, env["PATH"], stub)
         return env
 
     def install(self):
+        codex = self.case is r.CASES["codex"]
         with r.stage("archive"):
             self.archive.write_bytes(git("archive", "--format=tar.gz", f"--prefix={r.PREFIX}", self.sha))
             self.digest = hashlib.sha256(self.archive.read_bytes()).hexdigest()
             archive_payload(self.archive)
             installer = r.archive_member(self.archive, "install.sh")
             self.script.write_bytes(installer)
+            if codex:
+                self.installer_pins = self.archive_inputs()
             print("archive sha256 " + self.digest, flush=True)
-        with r.stage("claude fixture"):
-            source = self.root / ".claude"
-            (source / "projects").mkdir(parents=True)
-            (source / "listing.json").write_bytes(b"[]")
-            self.empty = tree(source)
-            self.stub.parent.mkdir()
-            self.stub.write_bytes(STUB)
-            self.stub.chmod(0o700)
-            env = self.environment("install")
-            test = probe(str(self.stub), "unexpected", env=env, cwd=self.root)
-            refused = self.root / "listing-bad"
-            require(test.returncode == 64 and not test.stdout and refused.read_bytes() == b"refused\n")
-            refused.rename(self.root / "listing-refusal")
+        if not codex:
+            with r.stage("claude fixture"):
+                source = self.root / ".claude"
+                (source / "projects").mkdir(parents=True)
+                (source / "listing.json").write_bytes(b"[]")
+                self.empty = tree(source)
+                self.stub.parent.mkdir()
+                self.stub.write_bytes(STUB)
+                self.stub.chmod(0o700)
+                env = self.environment("install")
+                test = probe(str(self.stub), "unexpected", env=env, cwd=self.root)
+                refused = self.root / "listing-bad"
+                require(test.returncode == 64 and not test.stdout and refused.read_bytes() == b"refused\n")
+                refused.rename(self.root / "listing-refusal")
         with r.stage("install"):
             self.port = r.free_port()
             require(hashlib.sha256(self.archive.read_bytes()).hexdigest() == self.digest and self.script.read_bytes() == installer)
-            env = self.environment("install")
-            require(tree(self.root / ".claude") == self.empty and self.listings() == 0)
+            if not codex:
+                env = self.environment("install")
+                require(tree(self.root / ".claude") == self.empty and self.listings() == 0)
             self.before_install()
+            if codex:
+                env = self.environment("install")
+                clean_env(os.environ, self.home)
+                providers(self.home, os.environ["PATH"])
+                absent(self.home, self.home / "harbor")
+                require(self.archive_inputs() == self.installer_pins)
+                source = self.home / ".codex"
+                source.mkdir(mode=0o700)
+                self.empty = {".": pin(source, stat.S_ISDIR)}
+                require(stat.S_IMODE(self.empty["."][3]) == 0o700 and tree(source) == self.empty)
             result = invoke("/bin/sh", str(self.script), "--local", "--port", str(self.port),
                             env=env, cwd=self.root, timeout=90)
             if result.returncode and any(line.startswith(b"The studio didn't start.") for line in result.stderr.splitlines()):
                 with r.stage("bootstrap"):
                     require(False)
             require(result.returncode == 0)
-            discovery(result.stdout, [CASE.banner])
+            discovery(result.stdout, [self.case.banner])
             pin(self.data / "settings.json", stat.S_ISREG)
             key = pin(self.data / "key", stat.S_ISREG)
             require(stat.S_IMODE(key[3]) == 0o600 and re.fullmatch(rb"[A-Za-z0-9_-]{22}", key[4]))
@@ -563,7 +587,9 @@ class Run:
                 require(meta.st_nlink == 1)
 
         env = self.environment("install")
-        explicit = {name: env[name] for name in ("PATH", "CLAUDE_CONFIG_DIR", "CODEX_HOME")}
+        explicit = SYSTEM if self.case is r.CASES["codex"] else {
+            name: env[name] for name in ("PATH", "CLAUDE_CONFIG_DIR", "CODEX_HOME")
+        }
         log = str(self.data / "log.txt")
         definition = plistlib.loads(fixed[self.plist][4])
         require(definition == dict(
@@ -619,33 +645,75 @@ class Run:
         require(re.fullmatch(rb"(called\n)*", body))
         return len(body.splitlines())
 
+    def archive_inputs(self):
+        return tuple(pin(path, stat.S_ISREG) for path in (self.archive, self.script))
+
     def inputs(self):
         require(pin(self.root, stat.S_ISDIR) == self.scratch)
-        for path in (self.home / ".claude", self.home / ".claude.json", self.home / ".codex",
-                     self.root / ".codex"):
+        for path in (self.home / ".claude", self.home / ".claude.json", self.root / ".codex"):
             absent(self.home, path)
+        if self.case is r.CASES["codex"]:
+            absent(self.home, self.root / ".claude")
+            absent(self.home, self.stub.parent)
+            source, harbor = tree(self.home / ".codex"), tree(self.home / "harbor")
+            archive = self.archive_inputs()
+            require(source["."] == self.empty["."] and harbor.keys() == {"."} and archive == self.installer_pins)
+            return source, harbor, archive
+        absent(self.home, self.home / ".codex")
         self.listings()
         return (tree(self.root / ".claude"), tree(self.root / "garden"), tree(self.stub.parent),
-                *(pin(path, stat.S_ISREG) for path in (self.root / "listing-refusal", self.archive, self.script)))
+                pin(self.root / "listing-refusal", stat.S_ISREG), *self.archive_inputs())
 
     def sample(self, deadline, previous, *, populated=False):
-        frame = r.state(self.port, self.key, deadline, CASE)
+        frame = r.state(self.port, self.key, deadline, self.case)
         now = frame["now"]
         require(previous is None or (now is not None and now >= previous))
-        require(not frame["home"] and CASE.reply not in json.dumps(frame))
+        replies = (self.case.reply,)
+        if self.case is r.CASES["codex"]:
+            replies += (r.CODEX_EARLIER_REPLY,)
+        state = json.dumps(frame)
+        require(not frame["home"] and frame.get("claudePending", False) is False
+                and all(reply not in state for reply in replies))
         if populated:
-            require(now is not None and r.desk_matches(frame, CASE))
+            require(now is not None and r.desk_matches(frame, self.case))
         history = self.data / "history.jsonl"
         if info(history) is not None:
-            require(CASE.reply.encode() not in pin(history, stat.S_ISREG)[4])
+            body = pin(history, stat.S_ISREG)[4]
+            require(all(reply.encode() not in body for reply in replies))
         return frame
 
     def denials(self, deadline):
         wrong = ("B" if self.key[0] == "A" else "A") + self.key[1:]
-        for path in ("", "scan", "state.json", f"agent/{CASE.sid}.json"):
+        for path in ("", "scan", "state.json", f"agent/{self.case.sid}.json"):
             r.fetch(self.port, wrong, path, deadline, status=404)
 
+    def publish_codex(self):
+        source = self.home / ".codex"
+        expected = self.empty["."]
+        fd = os.open(source, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            meta = os.fstat(fd)
+            require((meta.st_dev, meta.st_ino, meta.st_uid, meta.st_mode, None) == expected
+                    and not os.listdir(fd))
+            require(pin(self.root, stat.S_ISDIR) == self.scratch)
+            files = {path.relative_to(source): body for path, body in r.codex_inputs(self.home).items()}
+            with tempfile.TemporaryDirectory(dir=self.root) as scratch:
+                stage = Path(scratch)
+                for path in files:
+                    (stage / path).parent.mkdir(parents=True, exist_ok=True)
+                r.write_inputs({stage / path: body for path, body in files.items()})
+                (self.home / "harbor").mkdir()
+                require(not os.listdir(fd))
+                # Publish the index first, then the whole sessions tree in one rename.
+                for name in dict.fromkeys(path.parts[0] for path in files):
+                    require(pin(source, stat.S_ISDIR) == expected and name not in os.listdir(fd))
+                    os.rename(stage / name, name, dst_dir_fd=fd)
+            return files
+        finally:
+            os.close(fd)
+
     def observe(self):
+        codex = self.case is r.CASES["codex"]
         with r.stage("assets"):
             deadline = time.monotonic() + 12
             for path in ("", "scan"):
@@ -664,15 +732,23 @@ class Run:
                     break
                 r.pause(deadline)
             empty = frame["now"]
-            self.calls = self.listings()
-            require(self.calls > 0 and tree(self.root / ".claude") == self.empty)
-            absent(self.home, self.root / ".codex")
-            r.fetch(self.port, self.key, f"agent/{CASE.sid}.json", deadline, status=404)
+            if not codex:
+                self.calls = self.listings()
+                require(self.calls > 0 and tree(self.root / ".claude") == self.empty)
+                absent(self.home, self.root / ".codex")
+            r.fetch(self.port, self.key, f"agent/{self.case.sid}.json", deadline, status=404)
         with r.stage("desk"):
-            seeds = r.seed_claude(self.root)
+            if codex:
+                require(self.identity() == self.original and self.archive_inputs() == self.installer_pins)
+                absent(self.home, self.home / "harbor")
+                files = self.publish_codex()
+                expected = {str(parent): None for path in files for parent in path.parents}
+                expected.update({str(path): body for path, body in files.items()})
+            else:
+                seeds = r.seed_claude(self.root)
+                files = {str(path.relative_to(self.root / ".claude")): body for path, body in seeds.items()}
+                expected = {".": None, "projects": None, "projects/invented": None, **files}
             self.sources = self.inputs()
-            files = {str(path.relative_to(self.root / ".claude")): body for path, body in seeds.items()}
-            expected = {".": None, "projects": None, "projects/invented": None, **files}
             require({name: value[4] for name, value in self.sources[0].items()} == expected)
             require(self.sources[1].keys() == {"."})
             deadline = time.monotonic() + 25
@@ -681,12 +757,13 @@ class Run:
                 frame = self.sample(deadline, now)
                 now = frame["now"]
                 if frame["rooms"]:
-                    require(now > empty and r.desk_matches(frame, CASE))
+                    require(now > empty and r.desk_matches(frame, self.case))
                     break
                 r.pause(deadline)
         with r.stage("reply"):
-            r.read_detail(self.port, self.key, deadline, CASE)
-            require(self.listings() > self.calls and self.inputs() == self.sources)
+            r.read_detail(self.port, self.key, deadline, self.case)
+            require(codex or self.listings() > self.calls)
+            require(self.inputs() == self.sources)
         with r.stage("denials"):
             self.denials(time.monotonic() + 10)
         return now
@@ -701,14 +778,19 @@ class Run:
             ready = probe(PYTHON, "-IB", "-c", READINESS, str(self.app), str(self.port), env=env, cwd=self.root)
             require(ready.returncode == 0 and not ready.stdout and not ready.stderr)
             require(self.identity() == self.original)
+        if self.case is r.CASES["codex"]:
+            require(self.inputs() == self.sources)
         result = invoke(str(self.cli), *args, env=env, cwd=self.root, timeout=15)
         require(result.returncode == 0)
         self.environment(phase)
+        if self.case is r.CASES["codex"]:
+            require(self.inputs() == self.sources)
         return result.stdout
 
     def reopen(self, previous):
         with r.stage("reopen"):
-            listing_count = self.listings()
+            codex = self.case is r.CASES["codex"]
+            listing_count = None if codex else self.listings()
             output = self.call()
             discovery(output, [])
             require(r.saved_link(output) == (self.port, self.key) and self.identity() == self.original)
@@ -717,13 +799,14 @@ class Run:
             while True:
                 frame = self.sample(deadline, previous, populated=True)
                 previous = frame["now"]
-                r.read_detail(self.port, self.key, deadline, CASE)
+                r.read_detail(self.port, self.key, deadline, self.case)
                 if first is None:
                     first = previous
                 elif previous > first:
                     break
                 r.pause(deadline)
-            require(self.listings() > listing_count and self.inputs() == self.sources)
+            require(self.identity() == self.original if codex else self.listings() > listing_count)
+            require(self.inputs() == self.sources)
 
     def cleanup(self):
         for path in (self.plist, self.cli, self.data):
@@ -763,8 +846,14 @@ def native():
             home = preflight()
         with r.stage("event"):
             sha = event()
+        with r.stage("mode"):
+            mode = os.environ.get("INSTALL_MODE")
+            require(mode in ("claude", "codex"))
+            print(f"mode {mode}", flush=True)
         with r.stage("setup"):
-            run = Run(home, sha)
+            if mode == "codex":
+                absent(home, home / "harbor")
+            run = Run(home, sha, r.CASES[mode])
         run.install()
         run.reopen(run.observe())
         cleaning = True
@@ -811,4 +900,11 @@ if __name__ == "__main__":
     tests = importlib.util.module_from_spec(tests_spec)
     sys.modules[tests_spec.name] = tests
     tests_spec.loader.exec_module(tests)
+    codex_spec = importlib.util.spec_from_file_location(
+        "macos_codex_selftest", Path(__file__).with_name("check_macos_codex_selftest.py")
+    )
+    codex_tests = importlib.util.module_from_spec(codex_spec)
+    sys.modules[codex_spec.name] = codex_tests
+    codex_spec.loader.exec_module(codex_tests)
+    codex_tests.run(sys.modules[__name__], tests.Checks)
     tests.run(sys.modules[__name__])
