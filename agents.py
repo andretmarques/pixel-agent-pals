@@ -15,7 +15,7 @@ from shell import _runs_check
 from turns import PLAN_TOOLS, activity, claude_request, context, describe_tool, finished, panel_fields, progress, question
 from places import HISTORY, UNPLACED, Registered, _known, _labels, _loaded, _rooms, bounded, label, observe, origin, project, provisional, repository, room, usage_labels
 from history import KEEP_SECONDS, _counted, people, recap, record
-from leads import LEAD, _leads, coordinator, lead_names, replaced, with_leads
+from leads import LEAD, _leads, coordinator, lead_names, prune_leads, replaced, with_leads
 import codex, helpers
 
 HOME = Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude")
@@ -176,6 +176,9 @@ class _Followed:
 
 _checkpoints = threading.Lock()
 _followed = collections.OrderedDict()  # log -> _Followed, oldest listed first
+_names = {}  # path -> (size when read, name, final)
+_naming = threading.Lock()  # held while a first request is read and kept, so `follow` cannot drop the old one in between
+_places = {}  # log -> (change time, room or None): an ended thread keeps its room until its log changes
 FOLLOWED_LIMIT = 128
 TITLES = {"custom-title": "customTitle", "ai-title": "aiTitle"}  # kind of record -> its key; the custom title is shown first
 FOLLOW = re.compile(b"|".join(re.escape(n) for n in (b"backgroundTaskId", b"<task-id>", b'"Bash"', *(f'"{n}"'.encode() for n in (*TITLES.values(), *STOPS)))))
@@ -374,17 +377,12 @@ def subagents(session, now):
     return sorted(found, key=lambda s: s["name"])
 
 
-_names = {}  # path -> (size when read, name, final)
-_naming = threading.Lock()  # held while a first request is read and kept, so `follow` cannot drop the old one in between
-
-
 def _title_values(value):
     return value if isinstance(value, tuple) else (value, value)
 
 
 def first_request(path, *, full=False):
-    """The first request of a session, the name for one Claude Code did not give. Only the first 1,000,000 bytes are read. A found
-    request stays until `follow` reads the log from its start; without one, the log is looked at again when it grows, unless 1,000,000 bytes were read."""
+    """Find the first request in 1,000,000 bytes. Retry growing misses until that many bytes have been read. Forget on restart or unlisting."""
     with _naming:
         try:
             size = path.stat().st_size
@@ -411,9 +409,6 @@ def _first_request(lines):
         if desk:
             return desk if desk == full else (desk, full)
     return None
-
-
-_places = {}  # log -> (change time, room or None): an ended thread keeps its room until its log changes
 
 
 def thread_room(path):
@@ -918,6 +913,11 @@ def build_snapshot():
     for sid in [k for k, v in _rooms.items() if v[1] < now - KEEP_SECONDS]:  # not on one missed listing: the agent may be back
         del _rooms[sid]
     if here:
+        keep = {log for _, log in listed if log is not None}
+        with _naming:
+            for log in _names.keys() - keep:
+                del _names[log]
+        prune_leads(keep)
         with _checkpoints:
             paths = list(_followed)
         for log in paths:

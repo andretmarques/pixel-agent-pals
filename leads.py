@@ -1,5 +1,5 @@
 """Claude project coordinators stand in the strip with a name tag. Their threads keep their rooms and use desks."""
-import html, os, re, stat
+import html, os, re, stat, threading
 
 from common import _items, cache_hit, parse, plural
 from clean import INVISIBLE, _shorten
@@ -12,6 +12,7 @@ RELAY = re.compile(r'<relay\b(?=[^>]*\bfrom="coordinator")[^>]*\bsession="(sessi
 PROJECT = re.compile(r'Project: "(.{1,400}?)" \(id: `(chan_[A-Za-z0-9]{1,64})`\)')
 _leads = {}  # path -> (size when read, coordinator id, final, project observation)
 lead_names = {}  # Claude project id -> its name
+_lead_lock = threading.Lock()
 
 
 def _project_of(rec):
@@ -69,13 +70,23 @@ def _observation(path):
         if decided and project:
             break
     found = sender and (project[1] if project else sender)
-    if found and project:
-        lead_names[project[1]] = project[0]
     # A thread's project can be named after its note, so a log still growing is read again until it is, or until it is too long.
     final = (decided and (not sender or project is not None)) or size >= 1_000_000
     project = project if sender else None
-    _leads[path] = (size, found, final, project)
+    with _lead_lock:
+        if project is not None:
+            lead_names[project[1]] = project[0]
+        _leads[path] = (size, found, final, project)
     return found, project, info
+
+
+def prune_leads(keep):
+    with _lead_lock:
+        for path in _leads.keys() - keep:
+            del _leads[path]
+        projects = {project[1] for _, _, _, project in _leads.values() if project is not None}
+        for project in lead_names.keys() - projects:
+            del lead_names[project]
 
 
 def replaced(logs):

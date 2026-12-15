@@ -1,5 +1,6 @@
 """Checks for Claude project coordinators. Run with the others: python3 tests/test_agents.py"""
-import json, os, tempfile, time
+import json, os, subprocess, tempfile, time
+from contextlib import ExitStack, contextmanager
 from pathlib import Path
 from unittest import mock
 
@@ -487,3 +488,224 @@ def test_lead_room_order():
             assert agents.room("named", str(root / "own"), [], lead, lead_room=agents.Pending) == "own"
             assert agents.room("tools", scratch, [["tools"]], lead, lead_room=agents.Pending) == "tools"
             assert agents.room("named", scratch, [], lead, lead_room=agents.Pending) == "own"
+
+
+def _derived_row(root, sid, cwd):
+    (root / "sessions" / f"{sid}.json").write_text(json.dumps({"sessionId": sid, "nameSource": "derived"}))
+    return {"sessionId": sid, "cwd": str(cwd), "status": "busy", "pid": 1}
+
+
+def _desks(state):
+    return {agent["id"]: agent for room in state["rooms"] for agent in room["agents"]}
+
+
+def test_prune_listed_names():
+    from test_refresh_availability import studio
+
+    with studio() as (root, _, run, _):
+        run.return_value.stdout = json.dumps([_derived_row(root, "live", make_repo(root, "app"))])
+        transcript(root, "-disk", "live", [spawned("session_A"), named("Orchid", "chan_A")])
+        agents.snapshot()
+        path = agents.transcript("live")
+        name, observation = agents._names[path], leads._leads[path]
+        for i in range(2048):
+            obsolete, key = path.with_name(f"old{i}.jsonl"), f"chan_X{i}"
+            agents._names[obsolete] = (1, "Old", True)
+            leads._leads[obsolete] = (1, key, True, ("Old", key, "Old"))
+            leads.lead_names[key] = "Old"
+        assert len(agents._names) == len(leads._leads) == len(leads.lead_names) == 2049
+
+        agents.snapshot()
+        assert agents._names == {path: name}, ("first requests", len(agents._names))
+        assert leads._leads == {path: observation}, ("observations", len(leads._leads))
+        assert leads.lead_names == {"chan_A": "Orchid"}, ("labels", len(leads.lead_names))
+        assert agents._names[path] is name and leads._leads[path] is observation
+        assert agents._leads is leads._leads and agents.lead_names is leads.lead_names
+
+
+def test_listing_controls_pruning():
+    from test_refresh_availability import log, studio
+
+    with studio() as (root, home, run, _):
+        cwd = make_repo(root, "app")
+        run.return_value.stdout = json.dumps([_derived_row(root, "live", cwd)])
+        transcript(root, "-disk", "live", [spawned("session_A"), named("Orchid", "chan_A")])
+        agents.snapshot()
+        stale = root / "stale.jsonl"
+        agents._names[stale] = (1, "Old", True)
+        leads._leads[stale] = (1, "chan_Old", True, ("Old", "chan_Old", "Old"))
+        leads.lead_names["chan_Old"] = "Old"
+        caches = agents._names, leads._leads, leads.lead_names
+        saved = tuple(cache.copy() for cache in caches)
+        log(home, "desk", cwd)
+
+        for error in (agents.Pending, agents._ProjectsBlocked):
+            with mock.patch.object(agents, "listing", side_effect=error):
+                state = agents.snapshot()
+            assert state["claudePending"] is True
+            assert set(_desks(state)) == {"live", "chan_A", "desk"}
+            assert caches == saved
+
+        failed = subprocess.CalledProcessError(1, "claude")
+        run.side_effect = failed
+        try:
+            agents.snapshot()
+        except subprocess.CalledProcessError as error:
+            assert error is failed
+        else:
+            raise AssertionError("the listing command failure must propagate")
+        finally:
+            run.side_effect = None
+        assert caches == saved
+
+        with mock.patch.object(agents, "listing", return_value=None):
+            state = agents.snapshot()
+        assert set(_desks(state)) == {"desk"} and "claudePending" not in state
+        assert caches == saved
+
+        run.return_value.stdout = "[]"
+        assert set(_desks(agents.snapshot())) == {"desk"}
+        assert not any(caches), tuple(map(len, caches))
+
+
+def test_warm_project_survives():
+    from test_refresh_availability import studio
+
+    with studio() as (root, _, run, _):
+        cwd = make_repo(root, "app")
+        rows = [_derived_row(root, sid, cwd) for sid in ("departed", "live")]
+        now = time.time()
+        for sid, label, stamp in (("live", "Atlas", now - 2), ("departed", "Orchid", now - 1)):
+            transcript(root, "-disk", sid, [spawned("session_A"), named(label, "chan_A")])
+            os.utime(agents.transcript(sid), (stamp, stamp))
+        run.return_value.stdout = json.dumps(rows)
+        assert _desks(agents.snapshot())["chan_A"]["model"] == "Orchid"
+        live = agents.transcript("live")
+        observation = leads._leads[live]
+        agents.transcript("departed").unlink()
+        run.return_value.stdout = json.dumps(rows[1:])
+
+        with mock.patch.object(leads, "open", side_effect=AssertionError, create=True):
+            for _ in range(2):
+                state, lookup = agents.build_snapshot()
+                agents.publish(lookup)
+                assert set(agents._names) == set(leads._leads) == {live}
+                assert leads._leads[live] is observation
+                assert lookup[0].leads == leads.lead_names == {"chan_A": "Orchid"}
+                desks = _desks(state)
+                assert desks["chan_A"]["model"] == "Orchid" and desks["chan_A"]["team"] == ["live"]
+
+
+def test_ended_room_before_pruning():
+    from test_refresh_availability import studio
+
+    with studio() as (root, _, run, _), mock.patch("os.path.ismount", lambda p: p == "/Volumes/Disk"):
+        app = make_repo(root, "pals")
+        transcript(root, "-disk", "ended", [
+            spawned("session_A"), named("Orchid", "chan_A"), call("Edit", "e1", file_path=str(app / "board.py"))])
+        ended = agents.transcript("ended")
+        run.return_value.stdout = json.dumps([_derived_row(root, "ended", "/Volumes/Disk")])
+        assert agents.snapshot()["rooms"][0]["project"] == "pals"
+        assert ended in agents._names and ended in leads._leads
+        assert agents._places[ended][1] == "pals"
+
+        transcript(root, "-disk", "live", [spawned("session_A"), named("Orchid", "chan_A")])
+        run.return_value.stdout = json.dumps([_derived_row(root, "live", "/Volumes/Disk")])
+        state = agents.snapshot()
+        assert [room["project"] for room in state["rooms"]] == ["pals"]
+        desks = _desks(state)
+        assert set(desks) == {"live", "chan_A"}
+        assert desks["chan_A"]["team"] == ["live"] and desks["chan_A"]["model"] == "Orchid"
+        assert ended not in agents._names and ended not in leads._leads
+        assert agents._places[ended][1] == "pals"
+
+
+def test_name_cache_relisting():
+    from test_refresh_availability import studio
+
+    with studio() as (root, _, run, _):
+        cwd = make_repo(root, "app")
+        row = _derived_row(root, "live", cwd)
+        run.return_value.stdout = json.dumps([row])
+        records = [spawned("session_A"), named("Orchid", "chan_A")]
+        transcript(root, "-disk", "live", records)
+        desk = _desks(agents.snapshot())["live"]
+        assert (desk["name"], desk["lead"]) == ("Fix the export button.", "chan_A")
+        live = agents.transcript("live")
+        original, mtime = live.read_bytes(), live.stat().st_mtime
+        live.unlink()
+        assert not _desks(agents.snapshot())
+        assert agents.detail("live") is None
+        assert not agents._names and not leads._leads and not leads.lead_names
+
+        live.write_bytes(original)
+        desks = _desks(agents.snapshot())
+        assert desks["live"]["name"] == "Fix the export button." and desks["chan_A"]["model"] == "Orchid"
+        assert live in agents._names and live in leads._leads
+        live.unlink()
+        assert not _desks(agents.snapshot())
+        assert not agents._names and not leads._leads and not leads.lead_names
+
+        relay = spawned("session_B")
+        note = relay["message"]["content"][0]
+        note["text"] = note["text"].replace("Fix the export button.", "Repair the print menu.")
+        transcript(root, "-disk", "live", [relay, named("Lotus", "chan_B")])
+        os.utime(live, (mtime + 2, mtime + 2))
+        desks = _desks(agents.snapshot())
+        assert (desks["live"]["name"], desks["live"]["lead"]) == ("Repair the print menu.", "chan_B")
+        assert desks["chan_B"]["model"] == "Lotus"
+
+        run.return_value.stdout = json.dumps([_derived_row(root, "empty", cwd)])
+        transcript(root, "-disk", "empty", [])
+        empty = agents.transcript("empty")
+        desks = _desks(agents.snapshot())
+        assert set(desks) == {"empty"} and desks["empty"]["lead"] is None
+        assert set(agents._names) == set(leads._leads) == {empty}
+        assert leads._leads[empty] == (0, None, False, None)
+        with empty.open("a") as stream:
+            for record in records:
+                stream.write(compact(record) + "\n")
+        desks = _desks(agents.snapshot())
+        assert (desks["empty"]["name"], desks["empty"]["lead"]) == ("Fix the export button.", "chan_A")
+        assert desks["chan_A"]["model"] == "Orchid"
+
+
+def test_prune_listed_replacement():
+    from test_refresh_availability import studio
+
+    with studio() as (root, _, run, _):
+        cwd = make_repo(root, "app")
+        rows, paths = [], set()
+        for sid, project, stamp in (("old", "chan_A", 10), ("new", "chan_B", 20)):
+            rows.append(_derived_row(root, sid, cwd))
+            transcript(root, "-disk", sid, [spawned("session_A"), named("Orchid", project)])
+            path = agents.transcript(sid)
+            os.utime(path, (stamp, stamp))
+            paths.add(path)
+        run.return_value.stdout = json.dumps(rows)
+        lock = getattr(leads, "_lead_lock", None)
+        assert lock is not None, "writes and sweep need the same lock"
+        entries = []
+
+        @contextmanager
+        def observed_lock():
+            with lock:
+                yield
+                entries.append((set(leads._leads), leads.lead_names.copy()))
+
+        stack = ExitStack()
+        observed = mock.MagicMock()
+        observed.__enter__.side_effect = lambda: stack.enter_context(observed_lock())
+        observed.__exit__.side_effect = stack.__exit__
+        with mock.patch.object(leads, "_lead_lock", observed):
+            for minimum in (3, 1):
+                entries.clear()
+                desks = _desks(agents.snapshot())
+                assert set(desks) == {"new", "chan_B"} and desks["chan_B"]["team"] == ["new"]
+                assert set(leads._leads) == paths
+                assert leads.lead_names == {"chan_A": "Orchid", "chan_B": "Orchid"}
+                assert len(entries) >= minimum, entries
+                assert entries[-1] == (paths, {"chan_A": "Orchid", "chan_B": "Orchid"})
+                if minimum == 3:
+                    assert entries[0] == ({agents.transcript("old")}, {"chan_A": "Orchid"})
+                    assert entries[1] == entries[-1]
