@@ -507,8 +507,8 @@ def check_plates(page, case: dict) -> None:
 def check_coordinator_slot(browser, url, base) -> None:
     from studio_bubbles import bubble_fixture
 
-    fixture = dict(width=834, height=1178, percent=100, rooms=1, desks=5,
-                   activity="short", mode="ordinary")
+    case = dict(width=834, height=1178, percent=100)
+    fixture = {**case, "rooms": 1, "desks": 5, "activity": "short", "mode": "ordinary"}
     state = bubble_fixture(fixture, base)
     rows = state["rooms"][0]["agents"]
     for i in range(2, 5):
@@ -516,7 +516,7 @@ def check_coordinator_slot(browser, url, base) -> None:
                        name=f"Fixture coordinator {i}")
     expected_plates = ["0-0", "0-1"]
     expected_tags = ["0-2", "0-3", "0-4"]
-    with scene(browser, url, fixture, state) as (page, _, _errors):
+    with scene(browser, url, case, state) as (page, _, _errors):
         result = page.evaluate("""() => {
             const stage = document.querySelector('.studio');
             const rect = node => {
@@ -939,7 +939,7 @@ def run_engine(browser, url: str, bubbles_only: bool = False) -> None:
     if not bubbles_only:
         with measure("coordinator-slot"):
             check_coordinator_slot(browser, url, base)
-        print(f"  coordinator-slot {engine} passed", flush=True)
+            print(f"  coordinator-slot {engine} passed", flush=True)
         print(f"{engine} cases={len(measured)} plate_cases={len(cases)} faults={len(faults)}", flush=True)
     if faults:
         raise LayoutFault(faults[0])
