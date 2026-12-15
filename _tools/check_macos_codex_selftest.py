@@ -1,9 +1,10 @@
-"""Mocked checks for the native Codex-only install."""
+"""Mocked checks for native installs that include Codex."""
 import errno
 import io
 import json
 import os
 import plistlib
+import shutil
 import stat
 import subprocess
 import sys
@@ -19,15 +20,16 @@ from unittest.mock import patch
 class CodexChecks(unittest.TestCase):
     def test_mode(self):
         runtime = self.runtime
-        for mode in (None, "", "mixed", " codex", "codex ", "CLAUDE", "claude", "codex"):
+        for mode in (None, "", "mixed", " codex", "codex ", "CLAUDE", "claude", "codex", "both"):
             env = {} if mode is None else {"INSTALL_MODE": mode}
             with self.subTest(mode=mode), patch.dict(os.environ, env, clear=True), \
                  patch.object(runtime, "preflight", return_value=self.root), \
                  patch.object(runtime, "event", return_value="a" * 40), \
                  patch.object(runtime, "Run") as setup, redirect_stdout(StringIO()) as output:
-                if mode in ("claude", "codex"):
+                if mode in ("claude", "codex", "both"):
                     self.assertEqual(runtime.native(), 0)
-                    setup.assert_called_once_with(self.root, "a" * 40, runtime.r.CASES[mode])
+                    cases = ("claude", "codex") if mode == "both" else (mode,)
+                    setup.assert_called_once_with(self.root, "a" * 40, *(runtime.r.CASES[name] for name in cases))
                     self.assertIn(f"mode {mode}", output.getvalue().splitlines())
                 else:
                     self.assertEqual(runtime.native(), 1)
@@ -127,24 +129,146 @@ class CodexChecks(unittest.TestCase):
                     invoke.assert_not_called()
             self.assertEqual(sentinel.read_bytes(), b"keep")
 
-    def codex_installed(self):
+        self.mixed_defaults(archive.getvalue())
+
+    def mixed_defaults(self, archive):
+        runtime = self.runtime
+        scenarios = ("clean", "claude link", "codex link", "garden", "harbor", "projects link",
+                     "late garden", "late harbor", "late command", "late PATH", "CLAUDE_CONFIG_DIR",
+                     "CODEX_HOME", "late settings", "late install", "late label", "late scratch",
+                     "late stub", "late script", "late claude", "late codex", "late projects", "late listing", "banner")
+        for scenario in scenarios:
+            with self.subTest(mixed=scenario), redirect_stdout(StringIO()):
+                home = self.root / ("mixed-" + scenario.replace(" ", "-"))
+                home.mkdir()
+                runner = runtime.Run(home, "a" * 40, runtime.r.CASES["claude"], runtime.r.CASES["codex"])
+                claude, codex = home / ".claude", home / ".codex"
+                projects = claude / "projects"
+                foreign = home / "foreign"
+                foreign.mkdir()
+                (foreign / "keep").write_bytes(b"keep")
+                unchanged = runtime.tree(foreign)
+                bin_dir = home / "bin"
+                bin_dir.mkdir()
+                late = {
+                    "late garden": home / "garden", "late harbor": home / "harbor",
+                    "late command": bin_dir / "claude", "late settings": home / ".claude.json",
+                    "late install": runner.plist, "late scratch": runner.root, "late stub": runner.stub,
+                    "late script": runner.script, "late claude": claude, "late codex": codex,
+                    "late projects": projects, "late listing": claude / "listing.json",
+                }
+
+                def refusal(*args, **kwargs):
+                    self.assertEqual(args, (str(runner.stub), "unexpected"))
+                    (runner.root / "listing-bad").write_bytes(b"refused\n")
+                    if scenario in ("late PATH", "CLAUDE_CONFIG_DIR", "CODEX_HOME"):
+                        os.environ[scenario.removeprefix("late ")] = str(foreign)
+                    if scenario in late:
+                        path = late[scenario]
+                        if path.is_dir():
+                            path.rename(home / "displaced")
+                            shutil.copytree(home / "displaced", path)
+                        else:
+                            body = path.read_bytes() if path.exists() else b"occupied"
+                            if path.exists():
+                                path.rename(home / "displaced")
+                            path.parent.mkdir(parents=True, exist_ok=True)
+                            path.write_bytes(body)
+                            if path == runner.stub:
+                                path.chmod(0o700)
+                    return subprocess.CompletedProcess(args, 64, b"", b"")
+
+                def install(*args, env, cwd, timeout):
+                    self.assertEqual(args, ("/bin/sh", str(runner.script), "--local", "--port", "7357"))
+                    self.assertEqual(set(env), {"HOME", "USER", "LOGNAME", "PATH", "PIXEL_AGENT_PALS_SOURCE"})
+                    self.assertEqual(env["PATH"], f"{runner.stub.parent}:/usr/bin:/bin")
+                    self.assertEqual((cwd, timeout), (runner.root, 90))
+                    if scenario in ("clean", "banner"):
+                        for path in (claude, codex, projects):
+                            self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o700)
+                        self.assertEqual(sorted(p.name for p in claude.iterdir()), ["listing.json", "projects"])
+                        self.assertEqual((claude / "listing.json").read_bytes(), b"[]")
+                        self.assertFalse(list(projects.iterdir()) or list(codex.iterdir()))
+                    runner.data.mkdir(parents=True)
+                    (runner.data / "settings.json").write_bytes(b'{"port": 7357, "wifi": false}')
+                    (runner.data / "key").write_bytes(b"A" * 22)
+                    (runner.data / "key").chmod(0o600)
+                    banner = "Codex sessions" if scenario == "banner" else "Claude Code agents and Codex sessions"
+                    return subprocess.CompletedProcess(args, 0,
+                        f"It shows your {banner}.\nThe studio: http://localhost:7357/{'A' * 22}/\n".encode(), b"")
+
+                for name, path in (("claude", claude), ("codex", codex)):
+                    if scenario == f"{name} link":
+                        path.symlink_to(foreign, target_is_directory=True)
+                if scenario in ("garden", "harbor"):
+                    (home / scenario).mkdir()
+                open_dir = os.open
+
+                def open_path(path, flags, *args, **kwargs):
+                    if path == "projects" and scenario == "projects link":
+                        projects.rename(home / "displaced")
+                        projects.symlink_to(foreign, target_is_directory=True)
+                    return open_dir(path, flags, *args, **kwargs)
+
+                label = [True, scenario != "late label"]
+                with patch.dict(os.environ, {"USER": "host", "PATH": str(bin_dir)}, clear=True), \
+                     patch.object(runtime, "git", return_value=archive), patch.object(runtime.r, "free_port", return_value=7357), \
+                     patch.object(runtime, "domain_status", return_value=runner.domain), \
+                     patch.object(runtime, "label_absent", side_effect=label), patch.object(os, "open", side_effect=open_path), \
+                     patch.object(runtime, "probe", side_effect=refusal) as probe, patch.object(runner, "identity"), \
+                     patch.object(runtime, "invoke", side_effect=install) as invoke, patch("pathlib.Path.home", return_value=home):
+                    try:
+                        if scenario == "clean":
+                            runner.install()
+                        else:
+                            with self.assertRaises((RuntimeError, OSError)):
+                                runner.install()
+                    finally:
+                        if scenario in ("clean", "banner"):
+                            invoke.assert_called_once()
+                        else:
+                            invoke.assert_not_called()
+                    if scenario in ("claude link", "codex link", "garden", "harbor", "projects link"):
+                        probe.assert_not_called()
+                    else:
+                        probe.assert_called_once()
+                if scenario == "projects link":
+                    self.assertTrue(projects.is_symlink())
+                    self.assertFalse((claude / "listing.json").exists())
+                self.assertEqual(runtime.tree(foreign), unchanged)
+
+    def codex_installed(self, *, mixed=False):
         runtime = self.runtime
         runner, answers = self.installed()
-        runner.case = runtime.r.CASES["codex"]
-        runner.stub.unlink()
-        runner.stub.parent.rmdir()
+        cases = ("claude", "codex") if mixed else ("codex",)
+        runner.cases = tuple(runtime.r.CASES[name] for name in cases)
+        path = f"{runner.stub.parent}:/usr/bin:/bin" if mixed else "/usr/bin:/bin"
+        if not mixed:
+            runner.stub.unlink()
+            runner.stub.parent.rmdir()
         job = next(iter(answers))
         loaded = answers[job][1].decode()
         start = loaded.index("\t\tPATH => ")
         end = loaded.index("\t}\n", start)
-        answers[job] = 0, (loaded[:start] + "\t\tPATH => /usr/bin:/bin\n" + loaded[end:]).encode(), b""
+        answers[job] = 0, (loaded[:start] + f"\t\tPATH => {path}\n" + loaded[end:]).encode(), b""
         plist = plistlib.loads(runner.plist.read_bytes())
-        plist["EnvironmentVariables"] = {"PATH": "/usr/bin:/bin"}
+        plist["EnvironmentVariables"] = {"PATH": path}
         runner.plist.write_bytes(plistlib.dumps(plist))
         return runner, answers
 
     def test_job(self):
-        runner, answers = self.codex_installed()
+        for mixed in (False, True):
+            with self.subTest(mixed=mixed):
+                home = self.root / str(mixed)
+                home.mkdir()
+                with patch.object(self, "root", home):
+                    runner, answers = self.codex_installed(mixed=mixed)
+                explicit = plistlib.loads(runner.plist.read_bytes())["EnvironmentVariables"]
+                path = f"{runner.stub.parent}:/usr/bin:/bin" if mixed else "/usr/bin:/bin"
+                self.assertEqual(explicit, {"PATH": path})
+                self.check_job(runner, answers)
+
+    def check_job(self, runner, answers):
         job = next(iter(answers))
         loaded = answers[job][1]
         plist = plistlib.loads(runner.plist.read_bytes())
@@ -298,6 +422,179 @@ class CodexChecks(unittest.TestCase):
                             self.assertEqual(published, [])
                             cli.assert_not_called()
 
+    def start_mixed(self, home):
+        with patch.object(self, "root", home):
+            runner, answers = self.codex_installed(mixed=True)
+        self.start_codex(runner)
+        runner.prepare_claude()
+        (runner.root / "listing-refusal").write_bytes(b"refused\n")
+        runner.stub_pins = runner.claude_stub()
+        runner.original = runner.identity()
+        return runner, answers
+
+    def test_mixed_publication(self):
+        scenarios = ("pass", "premature", "duplicate", "departure", "stale", "pending", "error", "state leak",
+                     "history leak", "crossed extra", "reverse extra", "swapped message", "earlier message", "denial",
+                     "changed start", "changed first input", "frozen", "repeated reopen extra",
+                     "garden claude", "garden projects", "garden codex", "rename projects", "rename claude",
+                     *range(1, 8))
+        for scenario in scenarios:
+            with self.subTest(scenario=scenario), patch.dict(os.environ, {"USER": "host"}, clear=True):
+                home = self.root / str(scenario)
+                home.mkdir()
+                self.mixed_publication(home, scenario)
+
+    def mixed_publication(self, home, scenario):
+        runtime = self.runtime
+        runner, answers = self.start_mixed(home)
+        claude, codex = home / ".claude", home / ".codex"
+        garden, harbor = home / "garden", home / "harbor"
+        desks = [{"id": "claude-desk", "name": "Garden", "family": "opus"},
+                 {"id": "tide", "name": "Tide", "family": "codex-sol"}]
+        panels = {desk["id"]: dict(id=desk["id"], family=desk["family"], message=reply)
+                  for desk, reply in zip(desks, ("Garden reply", "The tide is rising."))}
+        earlier = "The tide is low."
+        frames = [(199, []), (200, desks[:1]), (200, desks[:1]), (201, desks), (201, desks), (202, desks)]
+        frames[1] = {"premature": (200, desks), "duplicate": (200, desks[:1] * 2), "stale": (199, desks[:1])}.get(
+            scenario, frames[1])
+        if scenario == "departure":
+            frames[2] = 200, []
+        if scenario == "frozen":
+            frames[-1] = 201, desks
+        if scenario == "repeated reopen extra":
+            frames.insert(5, (201, desks))
+        frames = iter(frames)
+        ready = ("/usr/bin/python3", "-IB", "-c", runtime.READINESS, str(runner.app), "7357")
+        answers[ready] = 0, b"", b""
+        link = f"The studio: http://localhost:7357/{runner.key}/\n".encode()
+        target = {"claude": claude, "projects": claude / "projects", "codex": codex}.get(str(scenario).split()[-1])
+        foreign, displaced = home / "foreign", home / "displaced"
+        foreign.mkdir()
+        (foreign / "keep").write_bytes(b"keep")
+        (foreign / "listing.json").write_bytes(b"foreign listing")
+        (foreign / "projects").mkdir()
+        (foreign / "projects/keep").write_bytes(b"foreign transcript")
+        unchanged = runtime.tree(foreign)
+        empty404, details, denied, events = [], [], [], []
+        mkdir, rename = Path.mkdir, os.rename
+        before_swap = None
+
+        def swap():
+            nonlocal before_swap
+            before_swap = runtime.tree(target)
+            rename(target, displaced)
+            target.symlink_to(foreign, target_is_directory=True)
+
+        def make_directory(path, *args, **kwargs):
+            if path == garden and str(scenario).startswith("garden "):
+                swap()
+            if path == harbor and scenario == "changed first input":
+                (claude / "listing.json").write_bytes(b"[]")
+            return mkdir(path, *args, **kwargs)
+
+        def publish(path, name, *, dst_dir_fd):
+            destination = {"listing.json": claude, "invented": claude / "projects"}.get(name, codex)
+            original = destination.stat().st_ino
+            if scenario == {"listing.json": "rename claude", "invented": "rename projects"}.get(name, ""):
+                swap()
+            self.assertEqual(os.fstat(dst_dir_fd).st_ino, original)
+            rename(path, name, dst_dir_fd=dst_dir_fd)
+            events.append(name)
+
+        def fetch(port, key, path, deadline, status=200):
+            self.assertEqual(port, 7357)
+            if key != runner.key:
+                self.assertEqual((key, status), ("B" + "A" * 21, 404))
+                denied.append(path)
+                runtime.require(scenario != "denial" or path != "agent/tide.json")
+                return "text/plain", b"Not found"
+            if path == "state.json":
+                now, visible = next(frames)
+                with (runner.root / "listing-called").open("ab") as marker:
+                    marker.write(b"called\n")
+                row = dict(now=now, rooms=[{"agents": visible}] if visible else [], home=[])
+                if visible:
+                    if scenario == "pending":
+                        row["claudePending"] = True
+                    if scenario == "error":
+                        row["error"] = "refresh stopped"
+                    if scenario == "state leak":
+                        row["extra"] = earlier
+                    if scenario == "history leak":
+                        (runner.data / "history.jsonl").write_text("The tide is rising.")
+                    if scenario == "changed start" and now == 202:
+                        ps = list(answers)[1]
+                        answers[ps] = 0, answers[ps][1].replace(b"08:09:10", b"08:09:11"), b""
+                return "application/json", json.dumps(row).encode()
+            if path.startswith("agent/"):
+                sid = path.removeprefix("agent/").removesuffix(".json")
+                if status == 404:
+                    empty404.append(sid)
+                    return "text/plain", b"Not found"
+                detail = dict(panels[sid])
+                details.append(sid)
+                events.append(sid)
+                read = len(details)
+                if scenario == read or (scenario == "repeated reopen extra" and read == 6):
+                    detail["extra"] = earlier if read % 2 else {"nested": f"Earlier: {earlier} End"}
+                if scenario == "crossed extra" and read == 1:
+                    detail["extra"] = panels["tide"]["message"]
+                if scenario == "reverse extra" and sid == "tide":
+                    detail["extra"] = panels["claude-desk"]["message"]
+                if scenario == "swapped message":
+                    detail["message"] = panels["tide"]["message"]
+                if scenario == "earlier message" and sid == "tide":
+                    detail["message"] = earlier
+                return "application/json", json.dumps(detail).encode()
+            if path in ("", "scan"):
+                return "text/html", b"<html>"
+            return ("text/css" if path.endswith(".css") else "text/javascript", b"asset")
+
+        with patch.object(runtime.r, "fetch", side_effect=fetch), patch.object(runtime.r, "archive_member", return_value=b"asset"), \
+             patch.object(Path, "mkdir", autospec=True, side_effect=make_directory), patch.object(os, "rename", side_effect=publish), \
+             patch.object(runtime.r, "pause", side_effect=[None, TimeoutError] if scenario == "frozen" else None), \
+             patch.object(runtime, "invoke", return_value=subprocess.CompletedProcess((), 0, link, b"")) as cli, \
+             patch("pathlib.Path.home", return_value=home), redirect_stdout(StringIO()) as stages:
+            if scenario == "pass":
+                runner.reopen(runner.observe())
+                self.assertEqual(empty404, ["claude-desk", "tide"])
+                self.assertEqual(details, ["claude-desk"] + ["claude-desk", "tide"] * 3)
+                self.assertEqual(denied, ["", "scan", "state.json", "agent/claude-desk.json", "agent/tide.json"])
+                self.assertEqual(events[:5], ["invented", "listing.json", "claude-desk", "session_index.jsonl", "sessions"])
+                cli.assert_called_once_with(str(runner.cli), env=runtime.child_env(home), cwd=runner.root, timeout=15)
+                listing, = json.loads((claude / "listing.json").read_bytes())
+                self.assertEqual(listing["cwd"], str(garden))
+            else:
+                expected, stage = RuntimeError, "desk"
+                if scenario in ("swapped message", "earlier message"):
+                    expected = ValueError
+                if scenario in ("earlier message", "reverse extra", 2, 3):
+                    stage = "reply"
+                if scenario == "denial":
+                    stage = "denials"
+                if scenario == "frozen":
+                    expected = TimeoutError
+                if scenario in ("changed start", "frozen", "repeated reopen extra", 4, 5, 6, 7):
+                    stage = "reopen"
+                with self.assertRaises(expected):
+                    runner.reopen(runner.observe())
+                self.assertIn(f"fail {stage}", stages.getvalue().splitlines())
+                if isinstance(scenario, int):
+                    self.assertEqual(len(details), scenario)
+                if scenario in (1, "crossed extra"):
+                    self.assertFalse(harbor.exists())
+                    self.assertEqual(runtime.tree(codex), runner.empty)
+                if target is not None:
+                    self.assertTrue(target.is_symlink())
+                    self.assertEqual(runtime.tree(foreign), unchanged)
+                    if str(scenario).startswith("garden "):
+                        self.assertEqual(events, [])
+                        self.assertEqual(runtime.tree(displaced), before_swap)
+                    else:
+                        expected_names = ["invented"] if scenario == "rename projects" else ["invented", "listing.json"]
+                        self.assertEqual(events, expected_names)
+                    cli.assert_not_called()
+
     def test_sources(self):
         runtime = self.runtime
         for change in ("bytes", "inode", "uid", "link", "extra", "harbor", "archive", "installer"):
@@ -344,6 +641,49 @@ class CodexChecks(unittest.TestCase):
                     runner.plist.unlink()
                     with self.assertRaises(RuntimeError):
                         runner.cleanup()
+
+        for change in (None, ".claude/listing.json", ".codex/session_index.jsonl"):
+            with self.subTest(mixed=change), patch.dict(os.environ, {"USER": "host"}, clear=True):
+                home = self.root / ("mixed-" + str(change).replace("/", "-"))
+                home.mkdir()
+                runner, answers = self.start_mixed(home)
+                runtime.fixtures.publish_claude(runner, runtime.pin)
+                runtime.fixtures.publish_codex(runner, runtime.pin)
+                runner.sources = runner.inputs()
+                path = home / change if change else None
+
+                def uninstall(*args, **kwargs):
+                    runner.data.rename(runner.root / "retired")
+                    runner.cli.unlink()
+                    runner.plist.unlink()
+                    answers[list(answers)[1]] = 1, b"", b""
+                    if path:
+                        path.write_bytes(b"edited")
+                    return subprocess.CompletedProcess(args, 0, b"", b"")
+
+                with patch.object(runtime, "invoke", side_effect=uninstall) as cli, \
+                     patch.object(runtime, "domain_status", return_value=runner.domain), \
+                     patch.object(runtime, "label_absent", return_value=True), \
+                     patch.object(runtime.r, "connect_result", return_value=errno.ECONNREFUSED):
+                    if path:
+                        body = path.read_bytes()
+                        path.write_bytes(b"edited")
+                        for args in ((), ("uninstall",)):
+                            with self.assertRaises(RuntimeError):
+                                runner.call(*args)
+                        cli.assert_not_called()
+                        path.write_bytes(body)
+                        with self.assertRaises(RuntimeError):
+                            runner.call("uninstall")
+                        cli.assert_called_once()
+                        with self.assertRaises(RuntimeError):
+                            runner.cleanup()
+                    else:
+                        runner.call("uninstall")
+                        cli.assert_called_once_with(str(runner.cli), "uninstall", env=runtime.child_env(home),
+                                                    cwd=runner.root, timeout=15)
+                        runner.cleanup()
+                        self.assertEqual(runner.inputs(), runner.sources)
 
     def test_reopen(self):
         runtime = self.runtime
