@@ -194,11 +194,11 @@ def creator_sample() -> str:
     rows = {}
     try:
         result = run("/usr/bin/ps", "-e", "-o", "pid=,ppid=,s=,comm=", timeout=1)
-        for line in result.stdout.rstrip(b"\n").split(b"\n"):
+        for line in result.stdout.removesuffix(b"\n").split(b"\n"):
             if re.search(rb"[\x00-\x1f\x7f]", line):
                 return "unavailable"
             pid, parent, state, command = line.split(None, 3)
-            if not (pid.isdigit() and parent.isdigit() and re.fullmatch(rb"[A-Za-z]", state)):
+            if not (pid.isdigit() and parent.isdigit() and re.fullmatch(rb"[DIRSTtWXZ]", state)):
                 return "unavailable"
             pid, parent = int(pid), int(parent)
             if not pid or pid == parent or pid in rows:

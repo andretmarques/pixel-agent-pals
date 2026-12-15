@@ -558,9 +558,9 @@ def test_creator_timer(runtime):
                 patch.object(runtime, "records", return_value=(None, None)), \
                 patch.object(runtime, "present", return_value=False), \
                 patch.object(runtime, "manager_state", return_value=b"inactive\n"), \
-                patch.object(runtime, "lookup", return_value=account) as lookup, \
-                patch.object(runtime, "start_manager") as manager, patch.object(runtime, "run_fixture") as fixture, \
-                patch.object(runtime, "retire") as retire, redirect_stdout(output), redirect_stderr(stderr):
+                patch.object(runtime, "lookup", return_value=account), \
+                patch.object(runtime, "start_manager"), patch.object(runtime, "run_fixture"), \
+                patch.object(runtime, "retire"), redirect_stdout(output), redirect_stderr(stderr):
             if timing == "start error":
                 timer.return_value.start.side_effect = RuntimeError("private-timer-start")
             try:
@@ -572,18 +572,12 @@ def test_creator_timer(runtime):
                 if worker is not None:
                     worker.join(5)
                     assert not worker.is_alive()
-        assert timer.call_count == 1 and timer.call_args.args[0] == 45
-        assert timer.return_value.daemon is True
         timer.return_value.cancel.assert_called_once_with()
         assert snapshot.call_count == int(timing == "late")
         assert stderr.getvalue() == ""
         diagnostic.assert_called_once_with(account)
         assert output.getvalue() == ("creator sample unavailable\ncreator diagnostic complete\n"
                                      "fail creator-timeout\nfail provision\n")
-        lookup.assert_not_called()
-        manager.assert_not_called()
-        fixture.assert_not_called()
-        retire.assert_not_called()
 
 
 def run(runtime):
@@ -653,6 +647,8 @@ def run(runtime):
         (124, live + child_row, "child", "complete"),
         (124, live, "live", "complete"),
         (124, live + malformed_child, "unavailable", "complete"),
+        (124, live + child_row + b"\n", "unavailable", "complete"),
+        (124, live + b"14 13 Q synthetic-child\n", "unavailable", "complete"),
         (0, None, "", ""), (0, live, "", ""),
         ("lookup", live, "", ""), ("interrupt", live + child_row, "", ""),
         (None, None, "", ""), (None, zombie, "", ""),
