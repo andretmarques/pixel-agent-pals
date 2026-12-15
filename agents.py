@@ -426,10 +426,10 @@ def thread_room(path):
     return where
 
 
-def recent_leads(now):
+def recent_leads(now, recent=None):
     """Coordinators of threads whose logs changed in the last LEAD_SECONDS, running or ended: id -> {"room": the room of its newest
-    thread that worked in a project}, for placing a thread that names no project."""
-    found, recent = {}, set()
+    thread that worked in a project}, for placing a thread that names no project. Pass an empty set to collect scanned paths."""
+    found, recent = {}, set() if recent is None else recent
     try:
         logs = sorted((modified(p), p) for p in PROJECTS.glob("*/*.jsonl"))
     except OSError:
@@ -802,8 +802,8 @@ def build_snapshot():
     if not here and interrupted is None:
         status = "absent"
     sessions = session_info() if here else {}
-    rooms, home = {}, []
-    leads = recent_leads(now) if here else {}  # an empty listing still calls it: it prunes _places
+    rooms, home, recent = {}, [], set()
+    leads = recent_leads(now, recent) if here else {}  # an empty listing still calls it: it prunes _places
     listed = [(agent, _listed_log(rows, agent["sessionId"])) for agent in rows or ()]
     gone = replaced([log for _, log in listed])
     accepted.seats = list(getattr(previous, "seats", ())) if interrupted else []
@@ -917,7 +917,7 @@ def build_snapshot():
         with _naming:
             for log in _names.keys() - keep:
                 del _names[log]
-        prune_leads(keep)
+        prune_leads(keep | recent)
         with _checkpoints:
             paths = list(_followed)
         for log in paths:

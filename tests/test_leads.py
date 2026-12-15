@@ -499,6 +499,71 @@ def _desks(state):
     return {agent["id"]: agent for room in state["rooms"] for agent in room["agents"]}
 
 
+@contextmanager
+def _recent_poll_root(rows):
+    with tempfile.TemporaryDirectory() as tmp, ExitStack() as stack:
+        for cache in (agents._names, leads._leads, leads.lead_names, agents._rooms, agents._places):
+            stack.enter_context(mock.patch.dict(cache, clear=True))
+        stack.enter_context(mock.patch.multiple(agents, listing=lambda: rows, codex_installed=lambda: False,
+                                               plan=lambda now: None, tokens=lambda now: None))
+        yield use_root(tmp)
+
+
+def _recent_sibling_frames(replacement):
+    rows, frames = [], []
+    with _recent_poll_root(rows) as root:
+        cwd = make_repo(root, "app")
+        now = int(time.time())
+        logs = [("ended", "Orchid", "chan_A"), ("live", "Atlas", "chan_A")]
+        if replacement:
+            logs.append(("newer", "Atlas", "chan_B"))
+        for i, (sid, label, project) in enumerate(logs):
+            rows.append(_derived_row(root, sid, cwd))
+            transcript(root, "-disk", sid, [spawned("session_A"), named(label, project)])
+            stamp = now - 100 + i
+            os.utime(agents.transcript(sid), (stamp, stamp))
+        for poll in range(4):
+            if poll == 1:
+                del rows[0]
+            state, lookup = agents.build_snapshot()
+            agents.publish(lookup)
+            frames.append((leads.lead_names["chan_A"], lookup[0].leads, _desks(state), state["home"]))
+    return frames
+
+
+def test_recent_sibling_label():
+    frames = _recent_sibling_frames(replacement=False)
+    labels = [(name, sampled["chan_A"], desks["chan_A"]["model"]) for name, sampled, desks, _ in frames]
+    assert labels == [("Atlas",) * 3] * 4, labels
+    assert all(desks["chan_A"]["team"] == ["live"] for _, _, desks, _ in frames[1:])
+
+
+def test_recent_sibling_replacement():
+    frames = _recent_sibling_frames(replacement=True)
+    visible = ["live" in desks for _, _, desks, _ in frames]
+    assert visible == [False] * 4, visible
+    for _, _, desks, home in frames:
+        assert set(desks) == {"newer", "chan_B"}, set(desks)
+        assert not {"ended", "live"} & {agent["id"] for agent in home}, home
+
+
+def test_recent_lead_reads():
+    with _recent_poll_root([]) as root:
+        for i in range(70):
+            records = [spawned("session_A"), named("Atlas", "chan_A")] if i else [user("Check the printer.")]
+            transcript(root, "-disk", f"ended{i}", records)
+        paths = {agents.transcript(f"ended{i}") for i in range(70)}
+        counts = []
+        with mock.patch.object(leads, "open", wraps=open, create=True) as opened:
+            for poll in range(3):
+                agents.snapshot()
+                counts.append(opened.call_count)
+                if poll == 0:
+                    assert {call.args[0] for call in opened.call_args_list} == paths
+                opened.reset_mock()
+        assert counts == [70, 0, 0], counts
+
+
 def test_prune_listed_names():
     from test_refresh_availability import studio
 
@@ -531,6 +596,8 @@ def test_listing_controls_pruning():
         run.return_value.stdout = json.dumps([_derived_row(root, "live", cwd)])
         transcript(root, "-disk", "live", [spawned("session_A"), named("Orchid", "chan_A")])
         agents.snapshot()
+        live = agents.transcript("live")
+        observation = leads._leads[live]
         stale = root / "stale.jsonl"
         agents._names[stale] = (1, "Old", True)
         leads._leads[stale] = (1, "chan_Old", True, ("Old", "chan_Old", "Old"))
@@ -564,6 +631,12 @@ def test_listing_controls_pruning():
         assert caches == saved
 
         run.return_value.stdout = "[]"
+        assert set(_desks(agents.snapshot())) == {"desk"}
+        assert not agents._names and leads._leads == {live: observation}
+        assert leads._leads[live] is observation and leads.lead_names == {"chan_A": "Orchid"}
+
+        old = int(time.time()) - agents.LEAD_SECONDS - 1
+        os.utime(live, (old, old))
         assert set(_desks(agents.snapshot())) == {"desk"}
         assert not any(caches), tuple(map(len, caches))
 
@@ -607,6 +680,7 @@ def test_ended_room_before_pruning():
         run.return_value.stdout = json.dumps([_derived_row(root, "ended", "/Volumes/Disk")])
         assert agents.snapshot()["rooms"][0]["project"] == "pals"
         assert ended in agents._names and ended in leads._leads
+        observation = leads._leads[ended]
         assert agents._places[ended][1] == "pals"
 
         transcript(root, "-disk", "live", [spawned("session_A"), named("Orchid", "chan_A")])
@@ -616,7 +690,7 @@ def test_ended_room_before_pruning():
         desks = _desks(state)
         assert set(desks) == {"live", "chan_A"}
         assert desks["chan_A"]["team"] == ["live"] and desks["chan_A"]["model"] == "Orchid"
-        assert ended not in agents._names and ended not in leads._leads
+        assert ended not in agents._names and leads._leads.get(ended) is observation
         assert agents._places[ended][1] == "pals"
 
 
