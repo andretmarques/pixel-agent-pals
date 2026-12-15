@@ -381,16 +381,17 @@ def _title_values(value):
     return value if isinstance(value, tuple) else (value, value)
 
 
-def first_request(path, *, full=False):
+def first_request(path, *, full=False, remember=True):
     """Find the first request in 1,000,000 bytes. Retry growing misses until that many bytes have been read. Forget on restart or unlisting."""
     with _naming:
         try:
-            size = path.stat().st_size
-            kept = _names.get(path)
+            size, kept = path.stat().st_size, _names.get(path)
             if not cache_hit(kept, size):
                 with open(path, "rb") as f:
                     name = _first_request(f.read(1_000_000).split(b"\n"))
-                kept = _names[path] = (size, name, name is not None or size >= 1_000_000)
+                kept = (size, name, name is not None or size >= 1_000_000)
+                if remember:
+                    _names[path] = kept
         except OSError:
             return (None, None) if full else None
         desk, title = _title_values(kept[1])
@@ -468,15 +469,15 @@ def _wait_for(row, commands, earliest):
                    activity="Waiting on " + " and ".join(filter(None, parts)), done=False)
 
 
-def _selected_title(name, derived, log, seen):
+def _selected_title(name, derived, log, seen, *, remember):
     if not derived:
         return name, title_text(name) if isinstance(name, str) else None
     if seen["title"]:
         return seen["title"], seen.get("full_title")
-    return first_request(log, full=True) if log else (None, None)
+    return first_request(log, full=True, remember=remember) if log else (None, None)
 
 
-def describe(agent, now, sessions, log, seen, published_helpers=None):
+def describe(agent, now, sessions, log, seen, published_helpers=None, *, remember=True):
     sid = agent["sessionId"]
     info = sessions.get(sid, {})
     state = STATES.get(agent.get("status") or agent.get("state") or "", "Idle")
@@ -489,7 +490,7 @@ def describe(agent, now, sessions, log, seen, published_helpers=None):
     helpers = subagents(sid, now) if published_helpers is None else published_helpers
     bridge = info.get("bridgeSessionId")
     points = progress(seen["plan"])
-    name, title = _selected_title(agent.get("name"), info.get("nameSource") == "derived", log, seen)
+    name, title = _selected_title(agent.get("name"), info.get("nameSource") == "derived", log, seen, remember=remember)
     row = {"id": sid, "name": name or "Unnamed agent", "family": family(seen["model"]),
             "model": model_name(seen["model"]), "effort": seen["effort"], "state": state,
             "activity": doing, "done": state == "Idle" and finished(seen["turns"]), "context": context(seen["turns"]),
@@ -497,7 +498,7 @@ def describe(agent, now, sessions, log, seen, published_helpers=None):
             "progress": list(points) if points else None,
             "since": since,
             "link": f"https://claude.ai/code/{bridge}" if isinstance(bridge, str) and bridge.startswith("session_") else None,
-            "action": "claude", "subagents": helpers, "lead": coordinator(log), "team": None}
+            "action": "claude", "subagents": helpers, "lead": coordinator(log, remember=remember), "team": None}
     if "panel" in seen:
         seen["panel"].update(panel_text(title, seen.get("request"), row["name"]))
     _wait_for(row, *_background(agent, now, seen))
@@ -975,8 +976,7 @@ def snapshot():
 
 def detail(session_id):
     """The panel for one listed agent. The id is only matched, never turned into a path."""
-    now = time.time()
-    lookup = _lookup
+    now, lookup = time.time(), _lookup
     if lookup is None:
         try:
             listed = listing()
@@ -996,5 +996,5 @@ def detail(session_id):
     seen = _cached(log, panel=True)  # once: each read of a long log moves on in it
     steps, message = panel_fields(seen["turns"])
     fields = {"steps": steps, "message": message}
-    agent = describe(agent, now, session_info(), log, {**seen, "panel": fields}, published_helpers)
+    agent = describe(agent, now, session_info(), log, {**seen, "panel": fields}, published_helpers, remember=False)
     return {**agent, **fields}

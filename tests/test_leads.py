@@ -1,10 +1,11 @@
 """Checks for Claude project coordinators. Run with the others: python3 tests/test_agents.py"""
-import json, os, subprocess, tempfile, time
+import io, json, os, subprocess, tempfile, threading, time
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, contextmanager
 from pathlib import Path
 from unittest import mock
 
-import agents, leads
+import agents, leads, server
 from test_agents import LOGINS, SECRETS, call, compact, lines_of, make_repo, named, spawned, text, transcript, use_root, user
 
 
@@ -507,6 +508,99 @@ def _recent_poll_root(rows):
         stack.enter_context(mock.patch.multiple(agents, listing=lambda: rows, codex_installed=lambda: False,
                                                plan=lambda now: None, tokens=lambda now: None))
         yield use_root(tmp)
+
+
+def _detail_across_refresh(project):
+    rows = []
+    with mock.patch.object(agents, "_lookup", None), _recent_poll_root(rows) as root, \
+            mock.patch.object(server, "shared", {"state": {}, "previous": None}), \
+            mock.patch.object(agents, "tokens", return_value=None):
+        rows.append(_derived_row(root, "live", make_repo(root, "app")))
+        transcript(root, "original", "live", [spawned("session_A"), named("Atlas", "chan_A")])
+        live = agents.transcript("live")
+        old = int(time.time()) - agents.LEAD_SECONDS - 10
+        os.utime(live, (old, old))
+        server.KEY_FILE.write_text("invented-key")
+        with mock.patch.object(server, "Server", side_effect=lambda addr, handler: handler):
+            handler = server.make_server("127.0.0.1", 0)
+
+        def get(path):
+            request = mock.Mock(path=f"/invented-key/{path}", wfile=io.BytesIO())
+            handler.do_GET(request)
+            request.send_response.assert_called_once_with(200)
+            return json.loads(request.wfile.getvalue())
+
+        def refresh():
+            previous = agents._lookup
+            with mock.patch.object(agents, "transcript", return_value=live):
+                server.refresh()
+            state = get("state.json")
+            assert "error" not in state and agents._lookup is not previous, state
+            return _desks(state)
+
+        def check_atlas(desks):
+            name = desks["chan_A"]["model"]
+            assert name == "Atlas", name
+            assert agents._lookup[0].leads == {"chan_A": "Atlas"}
+
+        def caches():
+            return agents._names.copy(), leads._leads.copy(), leads.lead_names.copy()
+
+        check_atlas(refresh())
+        warm = caches()
+        assert set(warm[0]) == set(warm[1]) == {live} and warm[2] == {"chan_A": "Atlas"}
+        transcript(root, "alternate", "live", [spawned("session_B"), named("Lotus", project), text("Alternate reply")])
+        alternate = live.parent.parent / "alternate" / "live.jsonl"
+        os.utime(alternate, (old + 1, old + 1))
+        parsed, release = threading.Event(), threading.Event()
+        project_of = leads._project_of
+
+        def pause(rec):
+            found = project_of(rec)
+            if found and found[0] == "Lotus":
+                parsed.set()
+                assert release.wait(5)
+            return found
+
+        def panel():
+            detail = get("agent/live.json")
+            assert (detail["lead"], detail["message"], detail["name"]) == (
+                project, "Alternate reply", "Fix the export button."), detail
+
+        with mock.patch.object(leads, "_project_of", pause), ThreadPoolExecutor(max_workers=1) as pool:
+            future = pool.submit(panel)
+            try:
+                assert parsed.wait(5)
+                check_atlas(refresh())
+                assert caches() == warm
+            finally:
+                release.set()
+            future.result(timeout=5)
+
+        after = caches()
+        check_atlas(_desks(get("state.json")))
+        if project == "chan_A":
+            check_atlas(refresh())  # A late label write first reaches the desk on this poll.
+            assert caches() == warm
+        assert after[1] == warm[1], ("alternate observation", alternate in after[1])
+        assert after[0] == warm[0], ("alternate first request", alternate in after[0])
+        assert after[2] == warm[2], after[2]
+        panel()
+        assert caches() == warm, ("alternate first request", alternate in agents._names)
+        if project != "chan_A":
+            check_atlas(refresh())
+            assert caches() == warm
+        rows.clear()
+        assert not refresh()
+        assert caches() == ({}, {}, {})
+
+
+def test_detail_does_not_rename_project():
+    _detail_across_refresh("chan_A")
+
+
+def test_detail_does_not_cache_alternate():
+    _detail_across_refresh("chan_B")
 
 
 def _recent_sibling_frames(replacement):

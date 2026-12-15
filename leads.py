@@ -26,15 +26,15 @@ def _project_of(rec):
     return None
 
 
-def coordinator(path):
+def coordinator(path, *, remember=True):
     """Return None unless the thread opens with a recognized Claude Code coordinator relay. A note typed by a person is ignored.
     With a recognized relay, return the valid project ID from the system prompt even if the cleaned project name is empty.
     If the prompt has no valid project ID, return the sending session ID. Threads in the same project share a coordinator ID
     even when different sessions sent their relays."""
-    return _observation(path)[0]
+    return _observation(path, remember=remember)[0]
 
 
-def _observation(path):
+def _observation(path, *, remember=True):
     try:
         info = path.stat()
         size = info.st_size
@@ -73,10 +73,11 @@ def _observation(path):
     # A thread's project can be named after its note, so a log still growing is read again until it is, or until it is too long.
     final = (decided and (not sender or project is not None)) or size >= 1_000_000
     project = project if sender else None
-    with _lead_lock:
-        if project is not None:
-            lead_names[project[1]] = project[0]
-        _leads[path] = (size, found, final, project)
+    if remember:
+        with _lead_lock:
+            if project is not None:
+                lead_names[project[1]] = project[0]
+            _leads[path] = (size, found, final, project)
     return found, project, info
 
 
