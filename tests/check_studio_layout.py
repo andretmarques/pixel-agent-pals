@@ -1,5 +1,6 @@
 """Measure the shipped Studio with invented data and optional Playwright browsers."""
 import argparse
+from base64 import b64encode
 from contextlib import closing, contextmanager
 from http.client import HTTPConnection
 from itertools import product
@@ -165,6 +166,21 @@ STABLE = """async () => {
 }"""
 
 
+REFRESH = """async () => {
+    let timer;
+    try {
+        await Promise.race([
+            window.studioLayout.refresh(),
+            new Promise((_, reject) => {
+                timer = setTimeout(() => reject(new Error('Studio refresh timed out')), 10000);
+            })
+        ]);
+    } finally {
+        clearTimeout(timer);
+    }
+}"""
+
+
 def ready(page, state, errors):
     from playwright.sync_api import TimeoutError as PlaywrightTimeout
 
@@ -194,6 +210,12 @@ def ready(page, state, errors):
 @contextmanager
 def scene(browser, url, case, state):
     fixture_rows(state)
+    current = [state]
+    accessor = ACCESSOR
+    if "mode" in case:
+        from studio_bubbles import BUBBLE_ACCESSOR, instrument_seat_draw
+
+        accessor += BUBBLE_ACCESSOR
     context = browser.new_context(viewport={k: case[k] for k in ("width", "height")},
                                   reduced_motion="no-preference", service_workers="block")
     errors = []
@@ -209,14 +231,17 @@ def scene(browser, url, case, state):
                 if urlsplit(asset).netloc != urlsplit(url).netloc or urlsplit(asset).scheme != "http":
                     route.abort()
                 elif asset == url + "state.json":
-                    route.fulfill(json=state)
+                    route.fulfill(json=current[0])
                 elif asset == url + "studio.js":
                     response = route.fetch(timeout=TIMEOUT, max_redirects=0)
                     if not response.ok:
                         raise RuntimeError(f"Studio script HTTP {response.status}")
                     root_size = f"document.documentElement.style.fontSize = '{case['percent']}%';\n"
                     clock = f"Date.now = () => {CLOCK * 1000};\n"
-                    route.fulfill(response=response, body=root_size + clock + PREAMBLE + response.text() + ACCESSOR)
+                    source = response.text()
+                    if "mode" in case:
+                        source = instrument_seat_draw(source)
+                    route.fulfill(response=response, body=root_size + clock + PREAMBLE + source + accessor)
                 else:
                     route.continue_()
             except Exception as error:
@@ -229,7 +254,7 @@ def scene(browser, url, case, state):
             raise RuntimeError(f"Studio page HTTP {response.status if response else 'no response'}")
         ready(page, state, errors)
         try:
-            yield page
+            yield page, current, errors
         finally:
             if errors:
                 raise RuntimeError(errors[0])
@@ -479,43 +504,397 @@ def check_plates(page, case: dict) -> None:
             not inside["outside"] and across["outside"], "outside", f"strip control {result['strips']}")
 
 
-def run_engine(browser, url: str) -> None:
+def check_seats(page, state, sample, previous_lobby=()):
+    from studio_bubbles import SEATED_FRAMES, expected_seats, waiting_rows
+
+    result = page.evaluate(SEATED_FRAMES)
+    lobby = {a["id"] for a in waiting_rows(state)[:result["calls"]]}
+    expected = expected_seats(state, lobby.union(previous_lobby))
+    draws = result["draws"]
+    seats = [seat for draw in draws for seat in draw]
+
+    def inventory(readings):
+        rooms = {room: [] for room in expected}
+        for seat in readings:
+            rooms.setdefault(seat["room"], []).append(seat["id"])
+        return {room: sorted(ids) for room, ids in rooms.items()}
+
+    frames = [inventory(seat for seat in seats if seat["frame"] == frame) for frame in (0, 1)]
+    differences = {frame: {"expected": expected, "measured": measured}
+                   for frame, measured in enumerate(frames) if measured != expected}
+    require(any(expected.values()) and not differences, "coverage",
+            f"{sample} seated frames={json.dumps(differences)}")
+    measured = [inventory(draw) for draw in draws]
+    require(measured == [expected, expected], "coverage", f"{sample} seated draws={json.dumps(measured)}")
+    return sorted(seats, key=lambda seat: (seat["id"], seat["frame"]))
+
+
+def check_bubbles(page, case: dict) -> None:
+    from studio_bubbles import BUBBLES, SHOWN, activity_expectations
+
+    state, sample = case["state"], case["sample"]
+    expected = activity_expectations(state)
+    seats = check_seats(page, state, sample, case.get("previous_lobby", ()))
+    result = page.evaluate(BUBBLES, seats)
+    nodes = result["nodes"]
+    coverage([node["id"] for node in nodes], expected, "activity bubbles")
+    counts = {kind: sum(n["kind"] == kind for n in nodes)
+              for kind in ("shown", "walking", "left-out", "invisible")}
+    print(f"  {sample} scale={result['scale']} wall={result['wall']} {counts}", flush=True)
+    require(not counts["invisible"], "shown", f"{sample} {counts}")
+    if sample != "transition":
+        require(counts["shown"], "shown", f"{sample} {counts}")
+    if case["mode"] == "ordinary" and case["activity"] == "short":
+        target = SHOWN[case["width"], case["height"]][case["rooms"] - 4]
+        require(counts["shown"] >= target, "minimum", f"shown={counts['shown']} minimum={target}")
+    for node in nodes:
+        aid = node["id"]
+        text, room = expected[aid]
+        require(node["room"] == room, "identity", f"{aid} measured in {node['room']} expected {room}")
+        require(node["text"] == text, "text", f"{aid} expected {text!r}, measured {node['text']!r}")
+        if node["kind"] == "walking":
+            require(sample == "transition", "walking", f"{aid} still walking at {sample}")
+        else:
+            tree = page.locator(f'.rooms p[data-for="{aid}"]:not(.ask)').aria_snapshot(timeout=TIMEOUT)
+            require(text in tree, "text", f"{aid} accessible text missing from {tree!r}")
+
+    measured_faults(result["faults"])
+
+
+def check_queue(page, waiting, layout):
+    expected = [(a["id"], a["name"], a["activity"]) for a in waiting[:layout["calls"]]]
+    calls = page.locator(".queue .call").evaluate_all("""nodes => nodes.map(n => [n.dataset.for, n.querySelector('b')?.textContent,
+        n.querySelector('.clip')?.textContent, n.dataset.open, n.getBoundingClientRect().width, n.tagName])""")
+    require([tuple(c[:3]) for c in calls] == expected, "queue-order", repr(calls))
+    require(all(c[0] == c[3] and c[4] > 44 and c[5] == "BUTTON" for c in calls), "queue-action", repr(calls))
+    if calls and layout["innerWidth"] > 700:
+        require(max(c[4] for c in calls) - min(c[4] for c in calls) <= 1, "queue-width", repr(calls))
+
+
+def check_ink(page, rows, measure, rule):
+    from studio_bubbles import INK, INK_REFERENCE, INK_STYLE
+
+    visible = [r for r in rows if not r["fallback"]]
+    if not visible:
+        return
+
+    def pixels(observations):
+        shot = page.screenshot(scale="css", timeout=TIMEOUT)
+        records = page.evaluate(INK_STYLE, observations)
+        reference_page = page.context.new_page()
+        try:
+            reference_page.set_viewport_size(page.viewport_size)
+            reference_page.evaluate(INK_REFERENCE, records)
+            reference = reference_page.screenshot(scale="css", timeout=TIMEOUT)
+        finally:
+            reference_page.close()
+        return page.evaluate(INK, {"png": b64encode(shot).decode(), "reference": b64encode(reference).decode(),
+                                   "observations": records})
+
+    observed = pixels(visible)
+    coverage([r["lead"] for r in observed], [r["lead"] for r in visible], "painted question readings")
+    scroll = page.evaluate("() => [window.scrollX, window.scrollY]")
+    for reading in observed:
+        aid = reading["lead"]
+        if reading.get("offscreen"):
+            try:
+                page.locator(f'.rooms p.ask[data-for="{aid}"]').scroll_into_view_if_needed(timeout=TIMEOUT)
+                page.evaluate(STABLE)
+                retry = [r for r in measure()["observations"] if r["lead"] == aid and not r["fallback"]]
+                coverage([r["lead"] for r in retry], [aid], "scrolled question ranges")
+                readings = pixels(retry)
+                coverage([r["lead"] for r in readings], [aid], "scrolled ink readings")
+                reading = readings[0]
+            finally:
+                page.evaluate("([x, y]) => window.scrollTo(x, y)", scroll)
+                page.evaluate(STABLE)
+        require(reading.get("painted"), rule, f"{aid} painted-question-and-dot {json.dumps(reading)}")
+        require(reading["contrast"] >= 4.5, rule, f"{aid} glyph-contrast {json.dumps(reading)}")
+
+
+def visit_rows(case, state, stop):
+    from studio_bubbles import expected_visits
+
+    return [(case["id"], stop, row["lead"], row["thread"]) for row in expected_visits(state)]
+
+
+def check_visits(page, case: dict) -> tuple:
+    from studio_bubbles import INVENTORY, SIZES, TALL, VISITS, WALL40, WIDE, expected_visits, waiting_rows
+
+    state, stop, tag = case["state"], case["stop"], case["id"]
+    expected, waiting = expected_visits(state), waiting_rows(state)
+    rule = f"visit{stop}"
+
+    seats = check_seats(page, state, tag)
+
+    def measure():
+        return page.evaluate(VISITS, {"expected": expected, "waiting": [a["id"] for a in waiting], "seats": seats})
+
+    inventory = page.evaluate(INVENTORY)
+    result = measure()
+    rows, layout = result["observations"], result["layout"]
+    coverage(result["ids"], [r["lead"] for r in expected], "coordinator question IDs")
+    measured_faults([{**fault, "rule": rule} for fault in result["faults"]])
+    actual = [(tag, stop, r["lead"], r["thread"]) for r in rows]
+    coverage(actual, visit_rows(case, state, stop), "settled visits")
+    check_queue(page, waiting, layout)
+    for row in expected:
+        aid = row["lead"]
+        tree = page.locator(f'.rooms p.ask[data-for="{aid}"]').aria_snapshot(timeout=TIMEOUT)
+        require(tree.count(f"{row['name']} needs you") == 1, rule,
+                f"{aid} accessible-question {json.dumps({'lead': aid, 'thread': row['thread'], 'tree': tree})}")
+
+    by_lead = {r["lead"]: r for r in rows}
+    if tag == WALL40:
+        require(layout["scale"] == 2 and layout["wall"] == 40 and
+                sorted(layout["walls"]) == sorted([room["project"], 40] for room in state["rooms"]),
+                "wall40", repr(layout))
+        if stop == 1:
+            room_marks = [r for r in rows if r["roomVisit"]]
+            require(room_marks and not any(r["fallback"] for r in room_marks), rule, "wall40 room ink missing")
+        else:
+            require(all(by_lead[aid]["roomVisit"] and by_lead[aid]["fallback"]
+                        for aid in ("0-3", "1-3")), rule, "wall40 expected room fallback for 0-3 and 1-3")
+    if case["mode"] == "visits" and tag.startswith("bubble-") and (case["width"], case["height"]) in SIZES[:2]:
+        lobby = rows[0] if stop == 1 else rows[-1]
+        require(lobby["destination"] == "lobby" and not lobby["fallback"], rule, f"lobby {json.dumps(lobby)}")
+    if (stop == 2 and tag in (WIDE, TALL, WALL40, "cutoff-1210x650", "cutoff-recovered")):
+        row = by_lead["0-3"]
+        fallback = tag in (WALL40, "cutoff-1210x650")
+        require(row["thread"] == "0-1" and row["destination"] == "moonbase-app" and row["fallback"] == fallback,
+                rule, f"moonbase witness {json.dumps(row)}")
+        if tag == "cutoff-1210x650":
+            compact = row["compact"]
+            require(compact["needed"] > compact["available"] and
+                    compact["paper"]["left"] >= row["region"]["left"] and
+                    compact["paper"]["right"] <= row["region"]["right"],
+                    rule, f"0-3 compact-height {json.dumps(compact)}")
+    if tag == "cross-room":
+        for aid, thread, source, destination in (("1-3", "0-1", "pocket-synth", "moonbase-app"),
+                                                 ("0-3", "1-1", "moonbase-app", "pocket-synth")):
+            row = by_lead[aid]
+            require(row["thread"] == thread and row["destination"] == destination and
+                    (row["sourceSign"] or {}).get("name") == source and
+                    (row["destSign"] or {}).get("name") == destination,
+                    "cross-destination", json.dumps(row))
+
+    check_ink(page, rows, measure, rule)
+    require(inventory == page.evaluate(INVENTORY), "other-labels", f"stop={stop} measurement changed non-question labels")
+    head_sign = {r["lead"]: r["headSign"] for r in rows if r["headSign"] and min(r["headSign"]) > 0}
+    print(f"  stop={stop} head-sign={json.dumps(head_sign)}", flush=True)
+    return rows, inventory
+
+
+def visit_phase(page, case, state, stop, observations, reference=None):
+    rows, inventory = check_visits(page, {**case, "state": state, "stop": stop})
+    if reference is not None:
+        require(inventory == reference, "cross-other-labels", "labels, activities or lobby calls changed")
+    passed = [(case["id"], stop, r["lead"], r["thread"], r["fallback"]) for r in rows]
+    observations.extend(passed)
+    print(f"  passed stop={stop} case={case['id']} visits={json.dumps([r[:4] for r in passed])}", flush=True)
+    return inventory
+
+
+def refresh_fixture(page, current, errors, state):
+    fixture_rows(state)
+    current[0] = state
+    page.evaluate(REFRESH)
+    ready(page, state, errors)
+
+
+def bubble_case(browser, url, case, base, observations, measure):
+    from studio_bubbles import (CAPTURE_VISIT, LEAD_POSITIONS, MOTION, SETTLE, SIZES, WIDE,
+                                bubble_fixture, cross_room, expected_visits, waiting_rows)
+
+    state, tag = bubble_fixture(case, base), case["id"]
+    with scene(browser, url, case, state) as (page, current, errors):
+        check_bubbles(page, {**case, "state": state, "sample": "initial"})
+        if case["mode"] != "visits":
+            return
+        visit_phase(page, case, state, 1, observations)
+        before = page.evaluate(LEAD_POSITIONS, expected_visits(state))
+        calls = page.evaluate("() => window.studioLayout.plan.calls")
+        previous_lobby = [a["id"] for a in waiting_rows(state)[:calls]]
+        state = bubble_fixture(case, base, stop=1)
+        refresh_fixture(page, current, errors, state)
+        page.evaluate("() => window.studioLayout.advance(0)")
+        check_bubbles(page, {**case, "state": state, "sample": "transition", "previous_lobby": previous_lobby})
+        witness = case["rooms"] == 5 and (case["width"], case["height"]) in SIZES[:2]
+        motion = page.evaluate(MOTION, {"before": before, "witness": witness, "timeout": TIMEOUT})
+        if motion["remaining"]:
+            raise TimeoutError(f"actors did not settle in 600 steps: {motion['remaining']}")
+        require(not motion["unproven"] and not motion["visibilityFaults"] and
+                (not witness or motion["witness"]["passed"]), "walking", f"stop=2 {json.dumps(motion)}")
+        if witness:
+            print(f"  walking 4-3 {json.dumps(motion['witness'])}", flush=True)
+        if tag == WIDE:
+            third = next(lead for lead in motion["leads"] if lead["id"] == "2-3")
+            calls = page.evaluate("() => window.studioLayout.plan.calls")
+            lobby = [a["id"] for a in waiting_rows(state)[:calls]]
+            require(previous_lobby[2:3] == ["2-0"] and lobby[2:3] == ["2-1"] and
+                    third["from"]["askId"] == "2-0" and third["from"]["position"][0] == "lobby" and
+                    third["from"]["position"] == third["to"]["position"],
+                    "visit2", f"same-slot {json.dumps(third)}")
+            print(f"  same-slot {json.dumps(third)}", flush=True)
+        page.evaluate(STABLE)
+        check_bubbles(page, {**case, "state": state, "sample": "settled"})
+        reference = visit_phase(page, case, state, 2, observations)
+        if tag != WIDE:
+            return
+
+        page.evaluate(CAPTURE_VISIT)
+        scroll = page.evaluate("() => [window.scrollX, window.scrollY]")
+        try:
+            for resize_tag, height in (("cutoff-1210x650", 650), ("cutoff-recovered", 702)):
+                with measure(resize_tag):
+                    page.evaluate("""() => {
+                        const studio = window.studioLayout, before = studio.plan;
+                        studio.resized = () => studio.plan !== before;
+                    }""")
+                    page.set_viewport_size({"width": 1210, "height": height})
+                    page.wait_for_function(
+                        "height => innerWidth === 1210 && innerHeight === height && window.studioLayout.resized()",
+                        arg=height, polling=50, timeout=TIMEOUT)
+                    for expression in (STABLE, SETTLE, STABLE):
+                        broken = page.evaluate(expression)
+                        identity = broken or page.evaluate("() => window.studioLayout.sameVisit()")
+                        require(identity == {"same": True, "kind": "ask", "id": "0-1"}, "visit-identity",
+                                f"0-3 expected ask 0-1 {json.dumps(identity)}")
+                    visit_phase(page, {**case, "id": resize_tag, "height": height}, state, 2, observations)
+        finally:
+            page.evaluate("([x, y]) => window.scrollTo(x, y)", scroll)
+            page.evaluate(STABLE)
+
+    with measure("cross-room"):
+        cross = cross_room(bubble_fixture(case, base, stop=1))
+        with scene(browser, url, case, cross) as (page, _, _errors):
+            page.evaluate(SETTLE)
+            page.evaluate(STABLE)
+            visit_phase(page, {**case, "id": "cross-room"}, cross, 2, observations, reference)
+
+
+def sanitized(message, key):
+    message = re.sub(r"https?://[^\s'\"<>]+", "[URL]", str(message))
+    return " ".join(message.replace(key, "[key]").splitlines())
+
+
+def case_ids(engine, cases, count, label):
+    ids = {case["id"] for case in cases}
+    if len(cases) != count or len(ids) != count:
+        raise ValueError(f"{engine}: malformed {label} case table count={len(cases)}, unique={len(ids)}")
+    if any(not re.fullmatch(r"[a-z0-9-]+", aid) for aid in ids):
+        raise ValueError(f"{engine}: malformed case ID")
+    return ids
+
+
+def bubble_case_ids(engine, cases):
+    from studio_bubbles import SHAPES, SIZES
+
+    ids = case_ids(engine, cases, 48, "bubble")
+    fields = ("width", "height", "rooms", "desks", "activity", "mode", "percent")
+    configurations = [tuple(case[field] for field in fields) for case in cases]
+    expected = {(width, height, rooms, desks, activity, mode, 100)
+                for (width, height), (rooms, desks), activity, mode in
+                product(SIZES, SHAPES, ("short", "long"), ("ordinary", "questions", "visits"))}
+    measured = set(configurations)
+    if measured != expected:
+        raise ValueError(f"{engine}: malformed bubble case configurations unique={len(measured)}, "
+                         f"missing={sorted(expected - measured)}, unexpected={sorted(measured - expected)}")
+    for case, (width, height, rooms, desks, activity, mode, _) in zip(cases, configurations):
+        expected_id = f"bubble-{width}x{height}-{rooms}x{desks}-{activity}-{mode}"
+        if case["id"] != expected_id:
+            raise ValueError(f"{engine}: malformed bubble case ID {case['id']}, expected {expected_id}")
+    return ids
+
+
+def check_visit_matrix(bubbles, base, observations):
+    from studio_bubbles import EXTRA_COUNTS, TALL, WALL40, WIDE, bubble_fixture, cross_room
+
+    actual = [r[:4] for r in observations]
+    original = [row for row in actual if row[0].startswith("bubble-")]
+    expected = [row for case in bubbles if case["mode"] == "visits" and case["id"] != WALL40
+                for stop in (1, 2) for row in visit_rows(case, bubble_fixture(case, base, stop - 1), stop)]
+    coverage(original, expected, "original settled visits")
+    wide = next(c for c in bubbles if c["id"] == WIDE)
+    for tag, count in EXTRA_COUNTS.items():
+        case = dict(wide, id=tag)
+        wanted = []
+        for stop in (1, 2) if tag == WALL40 else (2,):
+            state = bubble_fixture(case, base, stop - 1)
+            if tag == "cross-room":
+                state = cross_room(state)
+            wanted.extend(visit_rows(case, state, stop))
+        rows = [r for r in actual if r[0] == tag]
+        coverage(rows, wanted, f"{tag} settled visits")
+        require(len(rows) == count, "coverage", f"{tag} expected={count} measured={len(rows)}")
+    coverage([r[0] for r in actual], [r[0] for r in expected] +
+             [tag for tag, count in EXTRA_COUNTS.items() for _ in range(count)], "visit phase tags")
+    witness = [r for r in observations if r[0] in (WIDE, TALL, *EXTRA_COUNTS)]
+    fallback = sum(r[4] for r in witness)
+    require((len(witness) - fallback, fallback) == (41, 4), "coverage",
+            f"witness visible={len(witness) - fallback} fallback={fallback}")
+    return len(original), {tag: sum(row[0] == tag for row in actual) for tag in EXTRA_COUNTS}, fallback
+
+
+def run_engine(browser, url: str, bubbles_only: bool = False) -> None:
     engine = browser.browser_type.name
     print(f"engine {engine} version={browser.version}", flush=True)
     address = urlsplit(url)
+    key = address.path.strip("/")
     with closing(HTTPConnection(address.hostname, address.port, timeout=10)) as connection:
         connection.request("GET", address.path + "state.json")
         with connection.getresponse() as response:
             if response.status != 200:
                 raise RuntimeError(f"fixture seed HTTP {response.status}")
             base = json.load(response)
-    cases = list(plate_cases())
-    ids = {case["id"] for case in cases}
-    if len(cases) != 16 or len(ids) != len(cases):
-        raise ValueError(f"{engine}: malformed plate case table count={len(cases)}, unique={len(ids)}")
-    if any(not re.fullmatch(r"[a-z0-9-]+", case["id"]) for case in cases):
-        raise ValueError(f"{engine}: malformed case ID")
+    if bubbles_only:
+        from studio_bubbles import WALL40, WIDE, bubble_cases
 
-    faults, measured = [], []
-    for case in cases:
-        tag = f"{engine} {case['id']}"
-        print(f"case {tag} viewport={case['width']}x{case['height']}", flush=True)
+        cases = list(bubble_cases())
+        ids = bubble_case_ids(engine, cases)
+        visits = [case for case in cases if case["mode"] == "visits"]
+        if len(visits) != 16 or sum(2 * case["rooms"] for case in visits) != 144:
+            raise ValueError(f"{engine}: malformed visit case table")
+        wide = next(case for case in visits if case["id"] == WIDE)
+        cases.append(dict(wide, id=WALL40, height=502))
+    else:
+        cases = list(plate_cases())
+        ids = case_ids(engine, cases, 16, "plate")
+
+    faults, measured, observations = [], [], []
+
+    @contextmanager
+    def measure(case_id):
+        tag = f"{engine} {case_id}"
         try:
-            state, expected = plate_fixture(case, base)
-            with scene(browser, url, case, state) as page:
-                check_plates(page, {**case, "expected": expected})
+            yield
         except LayoutFault as error:
             rule, detail = str(error).split(" ", 1)
-            fault = f"{rule} {tag} {detail}"
+            fault = sanitized(f"{rule} {tag} {detail}", key)
             faults.append(fault)
             print(f"measured fault: {fault}", flush=True)
         except Exception as error:
             raise RuntimeError(f"{tag}: {error}") from error
-        measured.append(case["id"])
 
-    if len(measured) != len(ids) or set(measured) != ids:
-        faults.append(f"coverage {engine} matrix expected={sorted(ids)} measured={measured}")
-    print(f"{engine} cases={len(measured)} plate_cases={len(cases)} faults={len(faults)}", flush=True)
+    for case in cases:
+        tag = case["id"]
+        print(f"case {engine} {tag} viewport={case['width']}x{case['height']}", flush=True)
+        with measure(tag):
+            if bubbles_only:
+                bubble_case(browser, url, case, base, observations, measure)
+            else:
+                state, expected = plate_fixture(case, base)
+                with scene(browser, url, case, state) as (page, _, _errors):
+                    check_plates(page, {**case, "expected": expected})
+        measured.append(tag)
+    with measure("matrix"):
+        coverage(measured, [case["id"] for case in cases], "matrix cases")
+        if bubbles_only:
+            original, extras, fallback = check_visit_matrix(cases, base, observations)
+            print(f"{engine} bubble_cases={len(ids)} visit_cases={len(visits)} checked_settled_visits={original}"
+                  f" extras={extras} witness_visible=41 witness_fallback={fallback} faults={len(faults)}", flush=True)
+    if not bubbles_only:
+        print(f"{engine} cases={len(measured)} plate_cases={len(cases)} faults={len(faults)}", flush=True)
     if faults:
         raise LayoutFault(faults[0])
 
@@ -523,7 +902,9 @@ def run_engine(browser, url: str) -> None:
 def main() -> int:
     parser = Arguments(description=__doc__)
     parser.add_argument("engine", nargs="?", choices=ENGINES)
-    parser.add_argument("--plates-only", action="store_true", help="Run the plate matrix (default)")
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument("--plates-only", action="store_true", help="Run the plate matrix (default)")
+    modes.add_argument("--bubbles-only", action="store_true", help="Run the activity and visit matrices")
     key = secrets.token_urlsafe(16)
     faults = []
     try:
@@ -537,17 +918,16 @@ def main() -> int:
                 except Exception as error:
                     raise RuntimeError(f"{engine} launch: {error}") from error
                 try:
-                    run_engine(browser, url)
+                    run_engine(browser, url, args.bubbles_only)
                 except LayoutFault as error:
                     faults.append(str(error))
                 finally:
                     browser.close()
     except Exception as error:
-        message = re.sub(r"https?://[^\s'\"<>]+", "[URL]", str(error)).replace(key, "[key]")
-        print(f"error: {message}", file=sys.stderr, flush=True)
+        print(f"error: {sanitized(error, key)}", file=sys.stderr, flush=True)
         return 2
     if faults:
-        print(f"fail: {faults[0]}", flush=True)
+        print(f"fail: {sanitized(faults[0], key)}", flush=True)
         return 1
     print("ok: Studio layout", flush=True)
     return 0
