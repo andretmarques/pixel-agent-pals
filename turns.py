@@ -142,7 +142,6 @@ def panel_fields(turns):
 
 
 RELAY = re.compile(r"""<relay(?:\s+[a-zA-Z_:][\w.:-]*\s*=\s*(?:"[^"<>]*"|'[^'<>]*'))*\s*>""")
-RELAY_MARK = re.compile(r"<\s*(?:/\s*)?(?:relay|note)\b>?")
 
 
 def claude_request(rec, *, naming=True):
@@ -159,11 +158,13 @@ def claude_request(rec, *, naming=True):
     if role != "user" or rec.get("isSynthetic") or any(i.get("type") in ("tool_use", "tool_result") for i in items):
         return desk, None
     if rec.get("isMeta"):
+        if rec["isMeta"] is not True:
+            return desk, None
         relay = leading.rstrip()
         opening = RELAY.match(relay)
         if not opening or not relay.endswith("</relay>"):
             return desk, None
-        marks = RELAY_MARK.finditer(relay, opening.end(), len(relay) - len("</relay>"))
+        marks = clean.RELAY_MARK.finditer(relay, opening.end(), len(relay) - len("</relay>"))
         start, end = next(marks, None), next(marks, None)
         if not start or start[0] != "<note>" or not end or end[0] != "</note>" or next(marks, None):
             return desk, None

@@ -291,112 +291,79 @@ def _panel_entity(match):
     return chr(code) if 0 <= code < 32 or code in (0x85, 0x9b) else match[0]
 
 
-def _panel_paths(text):
-    """Drop path suffixes before fitting, leaving addresses intact for _shorten."""
-    if "/" not in text or ("?" not in text and "#" not in text):
-        return text
+RELAY_MARK = re.compile(r"<\s*(?:/\s*)?(?:relay|note)\b>?", re.I)
+PANEL_WORD = re.compile(r"\S+")
+PANEL_TAG = re.compile(r"</?[a-zA-Z][\w-]*>")
+PANEL_REFERENCE = re.compile(r"[/\\" + AT + r"]|\]\s*\(|(?<![\w.-])[\w.-]+\.[\w-]+[?#][\w%]")
+PANEL_QUOTE = re.compile(r"""["`“”‘]|(?<!\w)['’]|(?<![sS])['’](?!\w)""")
+PANEL_SPLIT = re.compile(r"(?<!\S)(?:[\w+.-]+\s*:\s+//|[\w-]+(?:\.[\w-]+)+\s+/)")
+PANEL_PUNCTUATION = re.compile(r"[.,;:!?…]*(?=\s|$)")
+PANEL_PATH = re.compile(r"(?:~?/*[\w.%+-]+)(?:/+[\w.%+-]+)*/?")
+PANEL_WEB = re.compile(
+    r"(?P<scheme>https?://|//)?(?P<login>[\w.-]+:[\w.%+-]+@)?"
+    r"(?P<host>(?:[\w-]+\.)+[\w-]+)(?::[0-9]+)?"
+    r"(?:/(?:[\w.%~+-]+/)*[\w.%~+-]*(?:[?#][\w.%~+&=-]+)?)?",
+    re.I,
+)
 
-    embedded = re.compile(r"""["`]|(?<!\w)'|'(?!\w)""")
 
-    def strip_suffix(token, quoted=False):
-        if not quoted and embedded.search(token):
-            return None
-        body = token.lstrip("(<{*_")
-        outer = token[:len(token) - len(body)]
-        suffix = re.search(r"[?#]", body)
-        if not suffix or "/" not in body:
-            return token
-        cut = suffix.start()
-        path = body[:cut]
-        if quoted and ("\\" in path or embedded.search(path)):
-            return None
-        if quoted and any(c.isspace() for c in body):
-            if ("/" not in path or path.startswith("//") or PANEL_ADDRESS.search(path)
-                    or BARE.match("".join(path.split()))):
-                return None
-        site = LOCATIONS.match(body)
-        if site and site["address"] and site.start("address") < cut:
-            return token if not quoted or site.end() == len(body) else None
-        if "://" in path or body.startswith(("[", "![")):
-            return None
-        # A bare password may contain /, ? and #. A path can also carry an
-        # email in its query, so a site beyond the cut is ambiguous there.
-        login = BARE.match(body)
-        if login:
-            if quoted and path.startswith("/") and not path.startswith("//"):
-                return None
-            if login.start("address") < cut or "/" not in re.split("[:：﹕]", path, 1)[0]:
-                return token if not quoted or login.end() == len(body) else None
-            return None
-        if re.search("[:：﹕]", path) and any(c in body[cut:] for c in AT) and re.search(_LOGIN, body[:cut + 1]):
-            return None
-        if path.startswith("///"):
-            path = "/" + path.lstrip("/")
-        elif path.startswith("//") and len(path) > 2 and (authority := BARE.match(body, 2)):
-            return token if not quoted or authority.end() == len(body) else None
-        tail = body[cut:]
-        if quoted:
-            return outer + path
-        marks = "*_" if outer.startswith(("*", "_")) else ""
-        end = tail.rstrip(")]}>.,;:!?" + marks)
-        punctuation = []
-        depth = len(outer)
-        for char in tail[len(end):]:
-            if char in OPENS:
-                if not depth or outer[depth - 1] != OPENS[char]:
-                    continue
-                depth -= 1
-            punctuation.append(char)
-        return outer + path + "".join(punctuation)
+def _panel_reference(word, *, target=False):
+    """Admit a whole plain path or an address the existing cleaner recognizes."""
+    if len(word) > PREFIX:
+        return False, False
+    if not target:
+        word = word.rstrip(".,;!…")
+        word = word.removesuffix("?")
+    web = PANEL_WEB.fullmatch(word)
+    if web and (web["scheme"] or web["login"] or "/" in word or word.lower().startswith("www.")):
+        if web["scheme"] == "//" and web["login"]:
+            return False, False
+        start = 2 if web["scheme"] == "//" else 0
+        site = LOCATIONS.fullmatch(word, start) or BARE.fullmatch(word, start)
+        address_start = web.end("scheme") if web["scheme"] else web.start("host")
+        if site and site["address"] and site.start("address") == address_start:
+            return True, True
+        if web["scheme"] or web["login"]:
+            return False, False
+    return not word.startswith("//") and bool(PANEL_PATH.fullmatch(word)), False
 
-    parts = []
-    outer = re.compile(r"[(<{*_]*")
-    closers = str.maketrans("(<{", ")>}")
-    boundary = re.compile(r"[])}>.,;:!?*_]*(?=\s|$)")
-    incomplete = re.compile(r"\\?!?\[[^\]]{0,200}\]\(")
-    span = re.compile(r"\s+|\S+")
-    pos = 0
-    while pos < len(text):
-        start = outer.match(text, pos).end()
-        link = LINKS.match(text, start)
+
+def _panel_references(text):
+    if not PANEL_REFERENCE.search(PANEL_TAG.sub("", text)):
+        return True
+    if PANEL_QUOTE.search(text) or PANEL_SPLIT.search(text) or re.search(r"[\v\f\x85]", text):
+        return False
+    pos, addresses = 0, 0
+    while word := PANEL_WORD.search(text, pos):
+        link = LINKS.match(text, word.start(), word.start() + PREFIX)
         if link:
-            label = link[1]
+            end = PANEL_PUNCTUATION.match(text, link.end())
+            if (not end or "[" in link[1] or "(" in link[1]
+                    or any(c != " " and c.isspace() for c in link[1])
+                    or link.start() < PREFIX < link.end()):
+                return False
             target = text[link.end(1) + 2:link.end() - 1]
-            closing = text[pos:start][::-1].translate(closers)
-            end = link.end() + len(closing)
-            if ("[" in label or "(" in target or "\n" in label or "\\" in link[0]
-                    or not text.startswith(closing, link.end()) or not boundary.match(text, end)):
-                return ""
-            words = [strip_suffix(word) for word in re.split(r"(\s+)", label)]
-            target = strip_suffix(target)
-            if None in words or target is None:
-                return ""
-            parts.extend((text[pos:link.start(1)], "".join(words), "](", target, ")", closing))
-            pos = end
-            continue
-        if start < len(text) and text[start] in "\"'`":
-            quote = text[start]
-            end = start + 1
-            while end < len(text) and text[end] != quote:
-                end += 2 if text[end] == "\\" else 1
-            body = text[start + 1:end]
-            if end >= len(text) or not boundary.match(text, end + 1) or (body and body.splitlines() != [body]):
-                return ""
-            path = strip_suffix(body, quoted=True)
-            if path is None:
-                return ""
-            parts.extend((text[pos:start + 1], path, quote))
-            pos = end + 1
-            continue
-        if incomplete.match(text, start):
-            return ""
-        word = span.match(text, pos)
-        cleaned = strip_suffix(word[0])
-        if cleaned is None:
-            return ""
-        parts.append(cleaned)
-        pos = word.end()
-    return "".join(parts)
+            valid, address = _panel_reference(target, target=True)
+            if not valid:
+                return False
+            addresses += address
+            words = link[1].split()
+            pos = end.end()
+        else:
+            words = (word[0],)
+            pos = word.end()
+        for part in words:
+            if PANEL_REFERENCE.search(PANEL_TAG.sub("", part)):
+                valid, address = _panel_reference(part)
+                if not valid:
+                    return False
+                addresses += address
+            elif (any(c in part for c in "[]=\\") or part.startswith(("?", "#")) and len(part) > 1
+                  or PANEL_ADDRESS.search(part.rstrip(":：﹕"))):
+                return False
+        if addresses > 1:
+            return False
+    return True
 
 
 def _panel_source(text):
@@ -424,7 +391,7 @@ def _panel_source(text):
     # before a line or length cut can hide its login boundary.
     if PANEL_ADDRESS.search(text) and any(c != " " and c.isspace() for c in text):
         return ""
-    return _panel_paths(text)
+    return text if not RELAY_MARK.search(text) and _panel_references(text.lstrip()) else ""
 
 
 def title_text(value):
@@ -438,6 +405,8 @@ def title_pair(value, derived=False):
 
 
 def request_text(said):
+    if RELAY_MARK.search(said):
+        return ""
     return _headline(_asked(said, _panel_source))
 
 
