@@ -264,7 +264,7 @@ def _headline_lines(said, *, protect=False):
             yield line, masked[left:right]
 
 
-def _work_after_greeting(said, first, lines):
+def _work_after_greeting(first, lines):
     line, comparison = first
     opening = GREETING_SENTENCE.match(line)
     if not opening or opening[0] != comparison[:opening.end()]:
@@ -293,7 +293,7 @@ def _headline(said, *, panel=False):
     first = next(lines, None)
     if first is None:
         return ""
-    work = () if panel else _work_after_greeting(said, first, lines)
+    work = () if panel else _work_after_greeting(first, lines)
     for candidate, after_greeting in chain(((line, True) for line in work), ((first[0], False),)):
         line = _shorten(candidate)
         for stop in SENTENCE.finditer(line):
