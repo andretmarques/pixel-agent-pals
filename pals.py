@@ -3,6 +3,7 @@ import argparse, errno, fcntl, json, math, os, plistlib, re, shutil, socket, sta
 from pathlib import Path
 
 import agents
+import common
 import helpers
 
 DATA = agents.DATA
@@ -379,11 +380,12 @@ def uninstall():
     stop()
     if COMMAND.is_symlink() and COMMAND.resolve() == LAUNCHER.resolve():
         COMMAND.unlink()
-    for name in ("run", "key", "history.jsonl", "settings.json", "log.txt", "plan.json"):
+    for name in ("run", common.KEY_NAME, "history.jsonl", "settings.json", "log.txt", "plan.json"):
         path = DATA / name
         if path.is_symlink() or not path.is_dir():
             path.unlink(missing_ok=True)
-    for leftover in (*DATA.glob("plan*.new"), DATA / "key.new"):  # temporary files a status line run or the server leaves when stopped before their replace
+    # Interrupted writes can leave these files behind.
+    for leftover in (*DATA.glob("plan*.new"), common.key_temp(DATA / common.KEY_NAME)):
         if leftover.is_file():
             leftover.unlink(missing_ok=True)
     report = ["Removed the installed pixel-agent-pals app."]
