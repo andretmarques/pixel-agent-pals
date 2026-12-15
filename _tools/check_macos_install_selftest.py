@@ -440,7 +440,8 @@ class Checks(unittest.TestCase):
             with self.subTest(case=case):
                 previous = {sig: Mock() for sig in signals}
                 handlers = {**previous, signal.SIGCHLD: sigchld}
-                helper = snapshots != (absent,) or group_error is gone
+                group_gone = isinstance(group_error, ProcessLookupError)
+                helper = snapshots != (absent,) or group_gone
                 clock, delivered = 0.0, False
                 slices, calls = [], []
                 reads, replies = iter(reads), iter(snapshots)
@@ -484,12 +485,11 @@ class Checks(unittest.TestCase):
                     self.assertNotIn("group", calls)
                     calls.append("group")
                     deliver("group")
-                    if group_error is denied:
+                    if group_error is not None:
+                        if group_gone:
+                            leader, helper = "exited", False
                         raise group_error
                     leader = "exited"
-                    if group_error is gone:
-                        helper = False
-                        raise group_error
                 def kill_child():
                     nonlocal leader
                     self.assertIn(leader, ("running", "exited"))
@@ -520,7 +520,7 @@ class Checks(unittest.TestCase):
                     reply = next(replies)
                     if isinstance(reply, BaseException):
                         raise reply
-                    if reply is absent and group_error is not gone:
+                    if reply is absent and not group_gone:
                         helper = False
                     return reply
                 def sleep(duration):
