@@ -1,5 +1,6 @@
 """The one cleaning step for log text that reaches the page."""
 import html, re, unicodedata
+from itertools import chain
 
 
 NAME = 60  # longest made-up name
@@ -104,6 +105,7 @@ _LOGIN_FALLBACK = (_LOGIN + r"(?:[^\s" + AT + r"]|[" + AT + r"](?!" + _SITE_OR_V
 BARE = re.compile(r"(?:" + "|".join((_BARE_PATH, _LOGIN_PATH, _LOGIN_END, _LOGIN_FALLBACK))
                   + r")(?P<address>[^" + ENDS + "]+)")
 SENTENCE = re.compile(r"(?<!\.[^\W\d_])[.!?]+(?=\s|$)|[。！？।॥۔؟]+")  # not the dot of "e.g." or "U.S."
+HONORIFIC = re.compile(r"(?:^|(?<=[\s/(]))(?:Dr|Mr|Mrs)$")
 PLAIN_CONTINUATION = re.compile(r"(?: [A-Za-z ]*\.?)?")
 PREFIX, SENTENCE_MIN = 4000, 8  # characters of a request read; shortest sentence
 OPENS = {")": "(", "]": "[", "}": "{", ">": "<"}  # a closing bracket and the one that opens it
@@ -223,25 +225,106 @@ def _fit(said):
     return (head[:space] if space * 2 > NAME else head).rstrip("‍") + "…"
 
 
-def _headline(said):
-    """The first line of a request with something to read, without marks, paths cut to their last part, up to the end of its first sentence."""
-    for line in INVISIBLE.sub("", MARKERS.sub("", LINKS.sub(r"\1", _head(said)))).splitlines():
+def _honorific_period(line, stop):
+    start = stop.start()
+    if stop[0] != "." or not HONORIFIC.search(line, max(0, start - 4), start):
+        return False
+    i = stop.end()
+    while i < len(line) and line[i].isspace():
+        i += 1
+    initial = line[i:i + 1]
+    return initial.isalpha() and initial.isupper()
+
+
+def _headline_lines(said, *, protect=False):
+    visible = LINKS.sub(r"\1", said)
+    comparison = visible
+    if protect and visible != said:
+        comparison = LINKS.sub(lambda m: re.sub(r"\S", "x", m[1]), said)
+    for pattern in (MARKERS, INVISIBLE):
+        if visible == comparison:
+            visible = comparison = pattern.sub("", visible)
+            continue
+        # A label can contain markup, so cut both strings where the visible text matches.
+        keep = []
+        start = 0
+        for match in pattern.finditer(visible):
+            keep.append(slice(start, match.start()))
+            start = match.end()
+        keep.append(slice(start, None))
+        visible = "".join(visible[span] for span in keep)
+        comparison = "".join(comparison[span] for span in keep)
+
+    for line, masked in zip(visible.splitlines(), comparison.splitlines()):
         if line.lstrip().startswith(("```", "~~~")):
             continue
-        line = MARKS.sub("", line, 1).strip()
+        left, right = MARKS.match(line).end(), len(line.rstrip())
+        line = line[left:right]
         if any(c.isalnum() for c in line):
-            line = _shorten(line)
-            return _fit(next((line[:m.end()] for m in SENTENCE.finditer(line) if m.end() >= SENTENCE_MIN), line))
+            yield line, masked[left:right]
+
+
+def _work_after_greeting(said, first, lines):
+    line, comparison = first
+    opening = GREETING_SENTENCE.match(line)
+    if not opening or opening[0] != comparison[:opening.end()]:
+        return
+
+    rest = line[opening.end():].lstrip()
+    offset = len(line) - len(rest)
+    for line, comparison in chain(((rest, comparison[offset:]),), lines):
+        start = 0
+        for end in chain((stop.end() for stop in SENTENCE.finditer(line)), (len(line),)):
+            if start == end:
+                break
+            segment = line[start:end]
+            # Use one stop for the filler check, including at the end of unpunctuated text.
+            probe = segment.lstrip().rstrip(".!?？") + "."
+            if segment != comparison[start:end] or not FILLER.fullmatch(probe):
+                yield line[start:].lstrip()
+                break
+            start = end
+
+
+def _headline(said, *, panel=False):
+    """Fit the first readable request sentence, keeping the opening in panel previews."""
+    said = _head(said)
+    lines = _headline_lines(said, protect=not panel)
+    first = next(lines, None)
+    if first is None:
+        return ""
+    work = () if panel else _work_after_greeting(said, first, lines)
+    for candidate, after_greeting in chain(((line, True) for line in work), ((first[0], False),)):
+        line = _shorten(candidate)
+        for stop in SENTENCE.finditer(line):
+            if stop.end() >= SENTENCE_MIN and not _honorific_period(line, stop):
+                line = line[:stop.end()]
+                break
+        fitted = _fit(line)
+        if after_greeting and not FILLER.match(fitted):
+            fitted = _fit(_after_opening(fitted))
+        if not after_greeting or _condense(fitted):
+            return fitted
     return ""
 
 
 LONG = 16  # longest name cut to one word: 15 letters and "…" fit one line of a 155 px desk name
 SHORT = 24  # longest condensed name: two lines of a 155 px desk name at 1.0625rem bold (390x844, and 12 agents at 1180x820)
 # Skip "would you like (me) to" as polite filler. Require [,!.]+ immediately after greeting "there" and whitespace or end after that to keep "there is" and "there.py". Strip any dangling zero-width joiner before the ellipsis.
-FILLER = re.compile(r"(?i)(?:(?:please|pls|kindly|(?:hi|hey|hello)(?: claude| there(?=[,!.]+(?:\s|$)))?|would you like (?:me )?to|(?:can|could|would|will) (?:you|we)|i(?:['’]d| would) like (?:you )?to"
+GREETING = r"(?:hi|hey|hello)(?: claude| there(?=[,!.]+(?:\s|$)))?"
+GREETING_SENTENCE = re.compile(GREETING + r"[.!]+(?=\s|$)", re.I)
+FILLER = re.compile(rf"(?i)(?:(?:please|pls|kindly|{GREETING}|would you like (?:me )?to|(?:can|could|would|will) (?:you|we)|i(?:['’]d| would) like (?:you )?to"
                     r"|i (?:want|need) (?:you )?to|we need to|let['’]?s|help me|go ahead and)(?=[\s,!.:;]|$)[\s,!.:;]*)+")
 SMALL = set("a an the and or but nor for to of in on at by with from into about as so than that which who where when while if is are was be "
             "your my our its their this these those".split())  # words a cut name does not end on
+
+
+def _after_opening(rest):
+    rest = rest.rstrip("?？")
+    first = rest.split(" ", 1)[0].rstrip(",!.:;")
+    if first.islower() and all(part.isalpha() for part in re.split("['’]", first)):
+        return rest[0].upper() + rest[1:]
+    return rest
 
 
 def _condense(said):
@@ -249,9 +332,7 @@ def _condense(said):
     rest = FILLER.match(said)
     rest = said[rest.end():] if rest else said
     if rest != said and any(c.isalnum() for c in rest):
-        rest = rest.rstrip("?？")
-        first = rest.split(" ", 1)[0].rstrip(",!.:;")
-        said = rest[0].upper() + rest[1:] if first.islower() and all(part.isalpha() for part in re.split("['’]", first)) else rest
+        said = _after_opening(rest)
     cut = _cut_name(said)
     if cut or len(said) <= SHORT:
         return cut
@@ -411,7 +492,7 @@ def title_pair(value, derived=False):
 def request_text(said):
     if RELAY_MARK.search(said):
         return ""
-    return _headline(_asked(said, _panel_source))
+    return _headline(_asked(said, _panel_source), panel=True)
 
 
 def panel_text(title, request, name):
