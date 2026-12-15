@@ -156,6 +156,17 @@ CHECK_COMMAND_CASES = (
     (True, "bash 0<<E\nmake\nE", None),
     (True, "bash ./test.sh <<E\ndata\nE", None),
     (True, "bash orchard <<E\ndata\nE\npytest", None),
+    (True, "bash orchard <<E-more\npayload\nE-more\nmake\nE", None),
+    (True, "bash orchard <<E\nmake\nE \nE", None),
+    (True, "bash orchard <<E\nmake\n\tE", None),
+    (True, "bash orchard <<-E\nmake\n\tE ", None),
+    (True, "bash orchard <<E <<F\nmake\nE\npayload\nF", None),
+    (True, "bash -s <<E && bash orchard <<F\npayload\nE\nmake\nF", None),
+    (True, "bash -s >| bash orchard <<E\nmake\nE", None),
+    (True, "bash -s >& bash orchard <<E\nmake\nE", None),
+    (False, "bash orchard <<-'E' \nmake\n\tE", None),
+    (False, "bash orchard <<E\nmake\nE\nE ", None),
+    (False, "true | bash orchard <<E\nmake\nE", None),
 )
 
 

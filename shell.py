@@ -1,5 +1,5 @@
 """Recognize checks and direct or literal shell pull request commands in local logs."""
-import itertools, re
+import bisect, itertools, re
 
 
 CHECKS = re.compile(r"(?<![\w-])(?:test|tests|pytest|jest|vitest|mocha|rspec|tox|nox|tsc|lint|eslint|ruff|mypy|build|make|cargo|gradle|mvn|xcodebuild|ctest)(?![\w-])")
@@ -58,7 +58,18 @@ def _runs_check(command):
                 if (path[-1] not in ("", ".", "..") and ".." not in path
                         and not script.startswith(("-", "+")) and not descriptor
                         and not (script.startswith("/") and parts[0] in ("dev", "proc"))):
-                    return False  # The heredoc feeds the script's standard input.
+                    prefix = head.rsplit("\n", 1)[-1]
+                    delimiter = m[0][2:].removeprefix("-").lstrip(" \t")
+                    if (not any(marker in prefix for marker in ("<<", ">|", ">&"))
+                            and m.end() == starts[row] + len(lines[row].rstrip(" \t"))
+                            and delimiter == m[1] + m[2] + m[1]):
+                        # The legacy scanner strips more whitespace from the first closer.
+                        candidates = closing_rows[m[2]]
+                        closer = lines[candidates[bisect.bisect_right(candidates, row)]]
+                        if m[0].startswith("<<-"):
+                            closer = closer.lstrip("\t")
+                        if closer == m[2]:
+                            return False  # The heredoc feeds the script's standard input.
         if words[:2] == ["sudo", "-u"] and len(words) >= 3 and re.fullmatch(r"[\w.-]+", words[2]):
             words = words[3:]
         owner = next(itertools.dropwhile(BEFORE.fullmatch, words), "")
@@ -69,9 +80,12 @@ def _runs_check(command):
         return not re.fullmatch(r"(?:[\w./-]*/)?(?:cat|echo)", owner)
 
     lines = command.split("\n")
-    last, plain_prefix_rows = {}, 0
+    last, closing_rows, plain_prefix_rows = {}, {}, 0
     for i, line in enumerate(lines):
-        last[line.strip()] = i  # a text needs a closing line after its opener
+        stripped = line.strip()
+        last[stripped] = i  # a text needs a closing line after its opener
+        if simple and stripped:
+            closing_rows.setdefault(stripped, []).append(i)
         if simple and i == plain_prefix_rows and re.fullmatch(r"[\w./+ \t-]*", line):
             plain_prefix_rows += 1
     starts = list(itertools.accumulate((len(line) + 1 for line in lines), initial=0))
