@@ -84,14 +84,11 @@ def test_statusline_prints_the_limits_when_its_own_command_cannot_start():
     with tempfile.TemporaryDirectory() as tmp:
         plain = Path(tmp) / "plain"
         plain.write_text("#!/bin/sh\necho hi\n")  # not executable
-        for command in ("missing-command-x", str(plain)):
-            r = run_statusline(tmp, limits(23.5), command, "arg")
-            assert r.returncode == 0 and r.stdout == b"5-hour 24% \xc2\xb7 week 63%\n", (command, r.returncode, r.stdout, r.stderr)
-        for command in ("missing-command-x", str(plain)):  # one string: the shell reports it with exit 127 or 126
-            r = run_statusline(tmp, limits(23.5), command)
-            assert r.returncode == 0 and r.stdout == b"5-hour 24% \xc2\xb7 week 63%\n", (command, r.returncode, r.stdout, r.stderr)
-        r = run_statusline(tmp, limits(23.5), "bash", str(Path(tmp) / "missing.sh"))  # separate words: bash starts, and reports its script with exit 127
-        assert r.returncode == 0 and r.stdout == b"5-hour 24% \xc2\xb7 week 63%\n", (r.returncode, r.stdout, r.stderr)
+        for args in (("missing-command-x", "arg"), (str(plain), "arg"),
+                     ("missing-command-x",), (str(plain),),  # shell exits 127 or 126
+                     ("bash", str(Path(tmp) / "missing.sh"))):  # bash starts and exits 127
+            r = run_statusline(tmp, limits(23.5), *args)
+            assert (r.returncode, r.stdout, r.stderr) == (0, b"5-hour 24% \xc2\xb7 week 63%\n", b""), (args, r)
 
 
 def test_statusline_keeps_the_output_of_a_script_that_ends_with_127():
@@ -114,6 +111,10 @@ def test_statusline_runs_its_own_command_with_the_same_input():
         for args in (("cat",), ("cat", "-")):
             r = run_statusline(tmp, body, *args)
             assert r.returncode == 0 and r.stdout == body, (args, r.returncode, r.stdout, r.stderr)
+        error = b"bad\xff"
+        for command, out, err in (("exit 2", b"", error), ("cat; exit 2", body, error), ("cat", body, b"")):
+            r = run_statusline(tmp, body, r"printf 'bad\377' >&2; " + command)
+            assert (r.returncode, r.stdout, r.stderr) == (0, out, err), (command, r)
 
 
 def test_statusline_leaves_no_temporary_file_behind():

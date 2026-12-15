@@ -231,7 +231,7 @@ Add the Pals status line to `~/.claude/settings.json` to see how much of your Cl
 "statusLine": { "type": "command", "command": "pixel-agent-pals statusline" }
 ```
 
-If you already use a status line, put its command after Pals, for example `pixel-agent-pals statusline ~/.claude/statusline.sh`. The figures are available for Pro, Max and Ultra plans after the first reply. Turn on Claude Code Remote Control to get **Open in Claude** links when the session provides them.
+If you already use a status line, put its command after Pals, for example `pixel-agent-pals statusline ~/.claude/statusline.sh`. If your command fails, Pals forwards its error output to local stderr unless the exit code is 126 or 127. The figures are available for Pro, Max and Ultra plans after the first reply. Turn on Claude Code Remote Control to get **Open in Claude** links when the session provides them.
 
 ### Custom session folders
 
