@@ -300,9 +300,9 @@ PANEL_SPLIT = re.compile(r"(?<!\S)(?:[\w+.-]+\s*:\s+//|[\w-]+(?:\.[\w-]+)+\s+/)"
 PANEL_PUNCTUATION = re.compile(r"[.,;:!?…]*(?=\s|$)")
 PANEL_PATH = re.compile(r"(?:~?/*[\w.%+-]+)(?:/+[\w.%+-]+)*/?")
 PANEL_WEB = re.compile(
-    r"(?P<scheme>https?://|//)?(?P<login>[\w.-]+:[\w.%+-]+@)?"
-    r"(?P<host>(?:[\w-]+\.)+[\w-]+)(?::[0-9]+)?"
-    r"(?:/(?:[\w.%~+-]+/)*[\w.%~+-]*(?:[?#][\w.%~+&=-]+)?)?",
+    r"(?P<scheme>(?P<http>https?://)|//)?(?P<login>[\w.-]+:[\w.%+-]+@)?"
+    r"(?P<host>(?:[\w-]+\.)*[\w-]+)(?::[0-9]+)?"
+    r"(?P<path>/(?:[\w.%~+-]+/)*[\w.%~+-]*)?(?P<suffix>[?#][\w.%~+&=-]+)?",
     re.I,
 )
 
@@ -315,6 +315,8 @@ def _panel_reference(word, *, target=False):
         word = word.rstrip(".,;!…")
         word = word.removesuffix("?")
     web = PANEL_WEB.fullmatch(word)
+    if web and not web["http"] and ("." not in web["host"] or (web["suffix"] and not web["path"])):
+        web = None
     if web and (web["scheme"] or web["login"] or "/" in word or word.lower().startswith("www.")):
         # The bare login matcher can start inside a link label.
         if web["login"] and (web["scheme"] == "//" or target and not web["scheme"]):
