@@ -504,6 +504,49 @@ def check_plates(page, case: dict) -> None:
             not inside["outside"] and across["outside"], "outside", f"strip control {result['strips']}")
 
 
+def check_coordinator_slot(browser, url, base) -> None:
+    from studio_bubbles import bubble_fixture
+
+    case = dict(width=834, height=1178, percent=100)
+    fixture = {**case, "rooms": 1, "desks": 5, "activity": "short", "mode": "ordinary"}
+    state = bubble_fixture(fixture, base)
+    rows = state["rooms"][0]["agents"]
+    for i in range(2, 5):
+        rows[i].update(team=[rows[i % 2]["id"]], state="Waiting",
+                       name=f"Fixture coordinator {i}")
+    expected_plates = ["0-0", "0-1"]
+    expected_tags = ["0-2", "0-3", "0-4"]
+    with scene(browser, url, case, state) as (page, _, _errors):
+        result = page.evaluate("""() => {
+            const stage = document.querySelector('.studio');
+            const rect = node => {
+                const r = node.getBoundingClientRect();
+                return {id: node.dataset.open ?? '', left: r.left - stage.getBoundingClientRect().left,
+                    width: r.width, height: r.height};
+            };
+            return {viewport: [innerWidth, innerHeight], root: parseFloat(getComputedStyle(document.documentElement).fontSize),
+                signs: document.querySelectorAll('.studio .sign').length,
+                plates: [...stage.querySelectorAll('.plate')].map(rect),
+                tags: [...stage.querySelectorAll('.tag')].map(rect)};
+        }""")
+        coverage([item["id"] for item in result["plates"]], expected_plates, "coordinator plates")
+        coverage([item["id"] for item in result["tags"]], expected_tags, "coordinator tags")
+        require(result["viewport"] == [834, 1178], "viewport", f"measured {result['viewport']}")
+        require(result["root"] == 16, "root", f"measured {result['root']}px")
+        require(result["signs"] == 1, "coverage", f"expected one room sign, measured {result['signs']}")
+        require(all(item["width"] > 0 and item["height"] > 0 for item in result["plates"] + result["tags"]),
+                "coverage", f"nonpositive coordinator bounds {result}")
+        by_id = {item["id"]: item for item in result["plates"]}
+        first, second = by_id["0-0"], by_id["0-1"]
+        require(abs(first["left"] - 18) <= 0.25, "coordinator-slot-position",
+                f"834x1178 desk=0-0 left={first['left']} expected=18 width={first['width']}")
+        require(all(abs(item["width"] - 244) <= 0.25 for item in (first, second)), "coordinator-slot-width",
+                f"834x1178 widths={first['width']},{second['width']} expected=244")
+        print(f"  coordinator plates={result['plates']} tags={[item['id'] for item in result['tags']]}", flush=True)
+        require(abs(second["left"] - 298) <= 0.25, "coordinator-slot-position",
+                f"834x1178 desk=0-1 left={second['left']} expected=298 width={second['width']}")
+
+
 def check_seats(page, state, sample, previous_lobby=()):
     from studio_bubbles import SEATED_FRAMES, expected_seats, waiting_rows
 
@@ -894,6 +937,9 @@ def run_engine(browser, url: str, bubbles_only: bool = False) -> None:
             print(f"{engine} bubble_cases={len(ids)} visit_cases={len(visits)} checked_settled_visits={original}"
                   f" extras={extras} witness_visible=41 witness_fallback={fallback} faults={len(faults)}", flush=True)
     if not bubbles_only:
+        with measure("coordinator-slot"):
+            check_coordinator_slot(browser, url, base)
+            print(f"  coordinator-slot {engine} passed", flush=True)
         print(f"{engine} cases={len(measured)} plate_cases={len(cases)} faults={len(faults)}", flush=True)
     if faults:
         raise LayoutFault(faults[0])
