@@ -171,7 +171,8 @@ class RecipeGallery:
                 fields = demo.recipe_text(self.scene) if self.scene in ("claude", "codex") else {"message": None}
                 if self.scene == "codex":
                     steps = ["Running checks", "Editing units.py"]
-                    return codex.detail(agent_id, {agent_id: (row, None, [], steps, fields["message"], fields)})
+                    detail = codex.detail(agent_id, {agent_id: (row, None, [], steps, fields["message"])})
+                    return {**detail, "title": fields["title"], "request": fields["request"]}
                 return {**row, "steps": steps, **fields}
         return None
 

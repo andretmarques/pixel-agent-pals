@@ -913,7 +913,8 @@ def build_snapshot():
             observed_rows.add(id(a))
             if isinstance(where, Registered):
                 registered.add(key)
-    found = {sid: row for sid, row in found.items() if "codex:" + sid not in transfers}
+    found = codex_rows.for_detail((sid, row) for sid, row in found.items()
+                                  if "codex:" + sid not in transfers)
     for sid in [k for k, v in _rooms.items() if v[1] < now - KEEP_SECONDS]:  # not on one missed listing: the agent may be back
         del _rooms[sid]
     if here:

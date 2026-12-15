@@ -68,6 +68,12 @@ class _StudioRows(dict):
         super().__init__(rows)
         self.limits = limits
         self.tokens = None
+        self._panels = {}
+
+    def for_detail(self, rows):
+        accepted = _StudioRows(rows, limits=None)
+        accepted._panels = {sid: self._panels[sid] for sid in accepted if sid in self._panels}
+        return accepted
 
 
 def family(model):
@@ -910,7 +916,8 @@ def _collect(now, mode, snapshot_time=None):
                 roots[sid] = (agent, cwd, _projects(facts.calls, cwd, home), list(facts.steps), facts.message)
             elif mode == "studio":
                 agent.update(model=model_name(facts.ctx.get("model")), context=facts.context, pulls=list(facts.studio_pulls))
-                roots[sid] = (agent, cwd, [], list(facts.studio_steps), facts.message, panel_text(title, facts.latest_request, agent["name"]))
+                roots[sid] = (agent, cwd, [], list(facts.studio_steps), facts.message)
+                roots._panels[sid] = panel_text(title, facts.latest_request, agent["name"])
                 if facts.reports:
                     report_groups.append(facts.reports)
             else:
@@ -971,7 +978,8 @@ def _thread_link(sid):
 def detail(session_id, rows):
     row = rows.get(session_id)
     if row is not None:
-        agent, _, _, steps, message, *fields = row
+        agent, _, _, steps, message = row
         if session_id == agent["id"]:
-            return {**agent, "steps": steps, "message": message, "link": _thread_link(session_id), **(fields[0] if fields else {})}
+            fields = rows._panels.get(session_id, {}) if isinstance(rows, _StudioRows) else {}
+            return {**agent, "steps": steps, "message": message, "link": _thread_link(session_id), **fields}
     return None
