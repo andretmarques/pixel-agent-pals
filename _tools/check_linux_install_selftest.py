@@ -4,15 +4,16 @@ import errno
 import json
 import os
 import re
+import stat
 import subprocess
 import sys
 import threading
 import time
-from contextlib import contextmanager, redirect_stderr, redirect_stdout
+from contextlib import ExitStack, contextmanager, redirect_stderr, redirect_stdout
 from io import StringIO
 from itertools import product
 from pathlib import Path
-from tempfile import TemporaryDirectory
+from tempfile import TemporaryDirectory, mkdtemp
 from types import SimpleNamespace
 from unittest.mock import call, patch
 
@@ -579,6 +580,20 @@ def test_creator_budget(runtime):
         assert actual == expected, (actual, expected)
 
 
+@contextmanager
+def mock_skeleton(runtime):
+    paths = []
+
+    def allocate(*, dir):
+        assert dir == "/tmp"
+        path = Path(mkdtemp(dir=root))
+        paths.append(path)
+        return str(path)
+
+    with TemporaryDirectory() as root, patch.object(runtime, "mkdtemp", side_effect=allocate):
+        yield paths
+
+
 def test_creator_timer(runtime, timings=("pending", "late", "start error", "on time", "late store", "missing home",
                                          "certification pending", "before store")):
     account = runtime.Account("pals0123456789ab", 28765, Path("/home/pals0123456789ab"))
@@ -688,7 +703,8 @@ def test_creator_timer(runtime, timings=("pending", "late", "start error", "on t
             return subprocess.CompletedProcess(args, 124,
                                                b"private-creator-stdout", b"private-creator-stderr")
 
-        with patch.object(threading, "Timer") as timer, patch.object(runtime, "admin", side_effect=admin), \
+        with mock_skeleton(runtime) as paths, patch.object(threading, "Timer") as timer, \
+                patch.object(runtime, "admin", side_effect=admin), \
                 patch.object(runtime, "creator_sample", side_effect=sample) as snapshot, \
                 patch.object(time, "monotonic", side_effect=clock), \
                 patch.object(os, "getpid", return_value=10), patch.object(subprocess, "run", side_effect=start), \
@@ -709,6 +725,7 @@ def test_creator_timer(runtime, timings=("pending", "late", "start error", "on t
                 if worker is not None:
                     worker.join(5)
                     assert not worker.is_alive()
+            assert len(paths) == 1
         timer.return_value.cancel.assert_called_once_with()
         timer.return_value.join.assert_not_called()
         assert snapshot.call_count == int(early or timing == "late")
@@ -802,23 +819,35 @@ def run(runtime):
     test_creator_diagnostic_label(runtime)
 
     account = Account("pals0123456789ab", 28765, Path("/home/pals0123456789ab"))
-    collisions = (
+    allocation_error = OSError("private-allocation-error")
+    blocked = (
         ("name-only", (object(), None)),
         ("UID-only", (None, object())),
         ("double", (object(), object())),
+        ("allocation", (None, None)),
     )
-    for mode, (collision, records) in product(runtime.FIXTURE_SWITCHES, collisions):
-        unexpected_admin = AssertionError(f"{mode} {collision} collision reached admin")
+    for mode, (case, records) in product(runtime.FIXTURE_SWITCHES, blocked):
+        collision = case != "allocation"
+        output, stderr = StringIO(), StringIO()
+        unexpected_admin = AssertionError(f"{mode} {case} collision reached admin")
         with patch.object(runtime, "records", return_value=records), patch.object(threading, "Timer"), \
                 patch.object(runtime, "present", return_value=False), \
                 patch.object(runtime, "manager_state", return_value=b"inactive\n"), \
                 patch.object(runtime, "admin", side_effect=unexpected_admin) as sudo, \
                 patch.object(runtime, "retire") as retire, \
-                patch.object(runtime, "lookup", return_value=account) as lookup, redirect_stdout(StringIO()):
-            fails(lambda: exercise(account, b"", mode))
-        sudo.assert_not_called()
-        lookup.assert_not_called()
-        retire.assert_not_called()
+                patch.object(runtime, "lookup", return_value=account) as lookup, \
+                patch.object(runtime, "mkdtemp", side_effect=None if collision else allocation_error) as allocate, \
+                redirect_stdout(output), redirect_stderr(stderr):
+            try:
+                exercise(account, b"", mode)
+            except (RuntimeError, OSError) as error:
+                assert isinstance(error, RuntimeError) if collision else error is allocation_error
+            else:
+                raise AssertionError(f"{mode} {case} reached success")
+        assert allocate.call_args_list == ([] if collision else [call(dir="/tmp")])
+        assert output.getvalue() == "fail provision\n" and stderr.getvalue() == ""
+        for operation in (sudo, lookup, retire):
+            operation.assert_not_called()
     live = b"10 1 S python3\n11 10 S sudo\n12 11 S timeout\n13 12 S useradd\n"
     zombie = live.replace(b"S useradd", b"Z useradd") + b"90 1 S private-process\n"
     child_row = b"  14   13 D synthetic-child\n"
@@ -848,8 +877,15 @@ def run(runtime):
         outer_timeout = subprocess.TimeoutExpired((), 65) if status is None else None
         interruption = KeyboardInterrupt("private-interruption") if status == "interrupt" else None
         lookup_failure = RuntimeError("private-lookup") if status == "lookup" else None
+        dispatched = None
 
         def admin(*args, **options):
+            nonlocal dispatched
+            skeleton, = paths
+            dispatched = skeleton.lstat()
+            assert dispatched.st_uid == os.getuid()
+            assert stat.S_ISDIR(dispatched.st_mode) and stat.S_IMODE(dispatched.st_mode) == 0o700
+            assert not any(skeleton.iterdir())
             timer.return_value.start.assert_called_once_with()
             if rows is not None and timer.called:
                 timer.call_args.args[1]()
@@ -867,18 +903,20 @@ def run(runtime):
             label = diagnostic_label if options["deadline"] is None else phase_label
             return subprocess.CompletedProcess(args, 0, (label + "\n").encode(), b"private-diagnostic-stderr")
 
-        with patch.object(threading, "Timer") as timer, patch.object(os, "getpid", return_value=10), \
-                patch.object(time, "monotonic", return_value=100), patch.object(runtime, "run_mixed") as mixed, \
+        with mock_skeleton(runtime) as paths, ExitStack() as stack, patch.object(threading, "Timer") as timer, \
+                patch.object(os, "getpid", return_value=10), patch.object(time, "monotonic", return_value=100), \
                 patch(runtime.__name__ + ".admin", side_effect=admin) as sudo, \
                 patch(runtime.__name__ + ".records", return_value=(None, None)), \
                 patch(runtime.__name__ + ".present", return_value=False), \
                 patch(runtime.__name__ + ".manager_state", return_value=b"inactive\n"), \
                 patch(runtime.__name__ + ".lookup", return_value=account, side_effect=lookup_failure) as check_account, \
                 patch(runtime.__name__ + ".start_manager") as manager, patch(runtime.__name__ + ".run_fixture") as fixture, \
-                patch(runtime.__name__ + ".stop_manager") as stop, patch(runtime.__name__ + ".remove_account") as remove, \
-                patch.object(runtime, "retire", wraps=runtime.retire) as retire, \
-                patch(runtime.__name__ + ".run", side_effect=run_child) as child, \
-                redirect_stdout(output), redirect_stderr(stderr):
+                patch(runtime.__name__ + ".stop_manager") as stop, patch(runtime.__name__ + ".remove_account") as remove:
+            mixed = stack.enter_context(patch.object(runtime, "run_mixed"))
+            retire = stack.enter_context(patch.object(runtime, "retire", wraps=runtime.retire))
+            child = stack.enter_context(patch.object(runtime, "run", side_effect=run_child))
+            stack.enter_context(redirect_stdout(output))
+            stack.enter_context(redirect_stderr(stderr))
             try:
                 exercise(account, b"", mode)
             except subprocess.CalledProcessError as error:
@@ -889,12 +927,15 @@ def run(runtime):
                 assert error is (interruption or lookup_failure)
             else:
                 assert status == 0, "creator failure did not propagate"
-        assert sudo.call_count == 1
-        assert sudo.call_args.args == (
-            "/usr/bin/timeout", "--foreground", "--kill-after=1s", "60s", "/usr/sbin/useradd",
-            "--no-log-init", "--uid", "28765", "--home-dir", "/home/pals0123456789ab",
-            "--create-home", "--gid", "users", "--password", "!", "--", "pals0123456789ab")
-        assert sudo.call_args.kwargs == {"timeout": 65, "check": False}
+            skeleton, = paths
+            retained = skeleton.lstat()
+            assert (retained.st_dev, retained.st_ino) == (dispatched.st_dev, dispatched.st_ino)
+            assert not any(skeleton.iterdir())
+            sudo.assert_called_once_with(
+                "/usr/bin/timeout", "--foreground", "--kill-after=1s", "60s", "/usr/sbin/useradd",
+                "--no-log-init", "--uid", "28765", "--home-dir", "/home/pals0123456789ab",
+                "--create-home", "--skel", str(skeleton), "--gid", "users", "--password", "!", "--", "pals0123456789ab",
+                timeout=65, check=False)
         assert timer.call_count == 1 and timer.call_args.args[0] == 45
         assert timer.return_value.daemon is True
         timer.return_value.cancel.assert_called_once_with()
