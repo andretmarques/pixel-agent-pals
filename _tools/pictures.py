@@ -199,6 +199,7 @@ def recipe_panel(browser, scene, agent_id, model, helper_model, name):
     assert panel.locator(".facts").get_by_text(model, exact=True).is_visible()
     if scene == "codex":
         steps = panel.locator("section").filter(has=page.get_by_role("heading", name="Recent steps", exact=True))
+        steps.get_by_role("heading", name="Recent steps", exact=True).wait_for(timeout=3000)
         assert steps.locator("ol li").all_text_contents() == ["Running checks", "Editing units.py"]
         assert panel.get_by_text("Context 25% full", exact=True).is_visible()
         link = panel.get_by_role("link", name="Open in Codex", exact=True)
