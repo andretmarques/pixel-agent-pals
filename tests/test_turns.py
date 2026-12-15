@@ -1,5 +1,7 @@
 """Checks for the newest records: activity, progress, question, finished and context. Run with the others: python3 tests/test_agents.py"""
 import tempfile
+import shell
+import turns
 
 import agents
 from test_agents import call, result, text, transcript, use_root, user
@@ -38,6 +40,35 @@ def test_activity():
     assert agents.activity([call("Edit", "e", file_path="/x/board.py"), text("done")]) == "Thinking"
     assert agents.activity([text("only words")]) == "Thinking"
     assert agents.activity([]) == "Thinking"
+
+
+def test_studio_command_labels():
+    direct = ["pytest", "-q"]
+    assert [turns.safe_step("CommandExecution", command, 512) for command in (direct, "pytest -q", "pytest -q")] == ["Running checks"] * 3
+    for command in (["viewer", "pytest"], "echo pytest", "python3 -c 'pytest()'", ["gh", "pr", "create"], "pytest && echo done"):
+        assert turns.safe_step("CommandExecution", command, 512) == "Running a command", command
+    assert turns.safe_step("CommandExecution", "pytest" + " " * (shell.COMMAND - 6), 512) == "Running checks"
+    assert turns.safe_step("CommandExecution", "pytest" + " " * (shell.COMMAND - 5), 512) == "Running a command"
+    for command in (None, "", " \t", "pytest\0-q", ["pytest", 1]):
+        assert turns.safe_step("CommandExecution", command, 512) is None, command
+
+
+def test_studio_file_labels():
+    for path in ("src/notes.py", r"src\notes.py"):
+        assert turns.safe_step("FileChange", path, 512) == "Editing notes.py"
+    for path in ("/Users/Example Folder/notes.py", r"C:\Users\Example Folder\notes.py",
+                 "../Example Folder/notes.py"):
+        assert turns.safe_step("FileChange", path, 512) == "Editing notes.py"
+    assert turns.safe_step("FileChange", "src/café notes.py", 512) == "Editing café notes.py"
+    assert turns.safe_step("FileChange", "src/notes  draft.py", 512) == "Editing notes draft.py"
+    assert turns.safe_step("FileChange", "a/" + "n" * 52, 512) == "Editing " + "n" * 52
+    assert turns.safe_step("FileChange", "a/" + "n" * 53, 512) == "Editing files"
+    assert turns.safe_step("FileChange", "/a/" + "b/" * 252 + "x.py", 512) == "Editing x.py"
+    assert turns.safe_step("FileChange", "/a/" + "b/" * 253 + "x.py", 512) == "Editing files"
+    for path in (None, "", "  ", "a/\x01", "a/\u202e", "a/../", "a/.", "https://example.test/a.py",
+                 "example.test/a.py", "a//notes.py", "src/   /notes.py", "src/ notes /notes.py",
+                 "localhost/privateToken", "LOCALHOST/privateToken", "a/notes.py?q=x", "a/<notes.py", "a/\ud800"):
+        assert turns.safe_step("FileChange", path, 512) == "Editing files", repr(path)
 
 
 def test_tool_lines():

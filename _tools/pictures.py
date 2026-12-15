@@ -170,6 +170,7 @@ class RecipeGallery:
                 steps = ["Check the recipe cards"] if self.scene == "claude" else []
                 message = RECIPE_REPLY if self.scene in ("claude", "codex") else None
                 if self.scene == "codex":
+                    steps = ["Running checks", "Editing units.py"]
                     return codex.detail(agent_id, {agent_id: (row, None, [], steps, message)})
                 return {**row, "steps": steps, "message": message}
         return None
@@ -187,7 +188,8 @@ def recipe_page(browser, width, height, ids, **options):
 
 def recipe_panel(browser, scene, agent_id, model, helper_model, name):
     server.source = RecipeGallery(scene)
-    page = recipe_page(browser, 944, 656, [agent_id])
+    height = 720 if scene == "codex" else 600
+    page = recipe_page(browser, 944, height + 56, [agent_id])
     page.locator(f'.plate[data-open="{agent_id}"]').click()
     panel = page.get_by_role("dialog")
     panel.get_by_role("heading", name=RECIPE_TITLE, exact=True).wait_for()
@@ -197,6 +199,9 @@ def recipe_panel(browser, scene, agent_id, model, helper_model, name):
     assert helpers.locator("li .line").inner_text().startswith(helper_model)
     assert panel.locator(".facts").get_by_text(model, exact=True).is_visible()
     if scene == "codex":
+        steps = panel.locator("section").filter(has=page.get_by_role("heading", name="Recent steps", exact=True))
+        steps.get_by_role("heading", name="Recent steps", exact=True).wait_for(timeout=3000)
+        assert steps.locator("ol li").all_text_contents() == ["Running checks", "Editing units.py"]
         assert panel.get_by_text("Context 25% full", exact=True).is_visible()
         link = panel.get_by_role("link", name="Open in Codex", exact=True)
         link.wait_for(timeout=3000)
@@ -209,7 +214,6 @@ def recipe_panel(browser, scene, agent_id, model, helper_model, name):
         await Promise.all(node.getAnimations().map(animation => animation.finished));
     }""")
     box = panel.bounding_box()
-    height = 600
     inside = panel.locator(".inside").bounding_box()
     assert box["x"] <= inside["x"] and inside["x"] + inside["width"] <= box["x"] + box["width"]
     assert box["y"] <= inside["y"] and inside["y"] + inside["height"] <= box["y"] + height

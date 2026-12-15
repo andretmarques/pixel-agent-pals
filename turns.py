@@ -1,12 +1,15 @@
 """What the newest records say: activity, progress, question, finished, context."""
 from pathlib import Path
+import re
 
+import clean, shell
 from common import _items, _message, _number, _uses
 
 
 PLAN_TOOLS = {"mcp__ccd_turn__update_plan", "TodoWrite"}
 VERBS = {"Edit": "Editing", "MultiEdit": "Editing", "Write": "Writing", "Read": "Reading"}
 FIXED = {"AskUserQuestion": "Asking you a question"}
+STEP_LIMIT, RUN_COMMAND, EDIT_FILES = 8, "Running a command", "Editing files"
 # shortcut: Claude Code doesn't write the size of a model's context window. A conversation past the usual size must have the large one.
 CONTEXT, LARGE_CONTEXT = 200_000, 1_000_000
 
@@ -20,6 +23,38 @@ def describe_tool(use):
     if name in VERBS and isinstance(inp.get("file_path"), str):
         return f"{VERBS[name]} {Path(inp['file_path']).name}"
     return FIXED.get(name) or "Using " + name.split("__")[-1].replace("_", " ")
+
+
+def safe_step(kind, value, path_limit):
+    """Format only fixed Codex action labels and a validated file leaf for the keyed panel."""
+    if kind == "CommandExecution":
+        if isinstance(value, list) and value and all(isinstance(word, str) and "\0" not in word for word in value):
+            return RUN_COMMAND if value[0] != "pytest" or not shell._checks_words(value, direct=True) else "Running checks"
+        if isinstance(value, str) and value.strip() and "\0" not in value:
+            if (len(value) <= shell.COMMAND and re.fullmatch(r"[\w./ \t-]+", value)
+                    and value.split()[0] == "pytest" and shell._runs_check(value)):
+                return "Running checks"
+            return RUN_COMMAND
+        return None
+    if kind != "FileChange" or not isinstance(value, str) or not value or len(value) >= path_limit:
+        return None if kind != "FileChange" else EDIT_FILES
+    path = value.replace("\\", "/")
+    if path.startswith("/"):
+        path = path[1:]
+    elif re.match(r"^[A-Za-z]:/", path):
+        path = path[3:]
+    parts = path.split("/")
+    leaf = parts[-1]
+    directory = parts[:-1]
+    if (not leaf or leaf in (".", "..") or leaf != leaf.strip() or len(leaf) > clean.NAME - len("Editing ")
+            or directory and directory[0].lower() == "localhost"
+            or any(not part or part not in (".", "..") and
+                   (part != part.strip() or not all(c.isalnum() or c in " _-" for c in part))
+                   for part in directory)
+            or not all(c.isalnum() or c in " ._-" for c in leaf)):
+        return EDIT_FILES
+    title = clean._title(" ".join(leaf.split()))
+    return "Editing " + title if title else EDIT_FILES
 
 
 def activity(turns):

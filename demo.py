@@ -108,7 +108,8 @@ def detail(agent_id):
         if agent_id == f"demo-{i}":
             agent = _agent(i, now)
             if CAST[i] in ROBOTS:
-                return {**agent, "steps": [], "message": "The river route avoids the steepest hill." if i == 6 else None}
+                steps = ["Running checks", "Editing routes.py"] if i == 6 else []
+                return {**agent, "steps": steps, "message": "The river route avoids the steepest hill." if i == 6 else None}
             steps = [agent["activity"] or "Commit the change"] + [text for _, state, text in story[::-1] if state == "Working" and text != agent["activity"]]
             return {**agent, "steps": steps + ["Run the tests", "Reading README.md", "Look at how the project is set up"],
                     "message": "The layout works at all three widths now. One thing is left to decide before I finish: on a phone the crater photo pushes the sign-up button below the first screen."
