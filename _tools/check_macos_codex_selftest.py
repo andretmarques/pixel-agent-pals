@@ -462,13 +462,13 @@ class CodexChecks(unittest.TestCase):
 
     @contextmanager
     def publication(self, runner, before_move, scenario=None):
-        runtime, rename, replace = self.runtime, os.rename, os.replace
-        write_inputs = runtime.r.write_inputs
+        runtime, rename, replace, write_inputs = self.runtime, os.rename, os.replace, self.runtime.r.write_inputs
         staged, completed, attempted, occupied = {}, {}, [], {}
         claude = runner.claude_empty if runner.mixed else {}
         original = {".codex": runner.empty["."], ".claude": claude.get("."), ".claude/projects": claude.get("projects")}
         def write(inputs):
             for path in inputs:
+                self.assertNotEqual(path.name, "listing.json", "intermediate Claude listing")
                 for parent in path.parents:
                     if runner.root in parent.parents:
                         staged.setdefault(runtime.pin(parent, stat.S_ISDIR), parent)
@@ -476,20 +476,21 @@ class CodexChecks(unittest.TestCase):
             if isinstance(scenario, tuple) and scenario[0] == "occupied":
                 name = scenario[1]
                 target = runner.home / PUBLICATION[name] / name
-                if any(path.name == "listing.json" for path in inputs) == (PUBLICATION[name] != ".codex"):
+                if any(path.parent.name == "invented" for path in inputs) == (PUBLICATION[name] != ".codex"):
                     target.write_bytes(b"sentinel")
                     occupied[target] = runtime.pin(target, stat.S_ISREG)
         def move(src_fd, dst_fd, name):
-            destination = runner.home / PUBLICATION[name]
             actual = runtime.fixtures.fingerprint(os.fstat(src_fd), None)
             self.assertIn(actual, staged, name)
-            parent = staged[actual]
+            destination, parent = runner.home / PUBLICATION[name], staged[actual]
             expected = Path() if destination.name == ".codex" else Path(PUBLICATION[name])
             self.assertEqual(Path(*parent.relative_to(runner.root).parts[1:]), expected)
             self.assertEqual(runtime.fixtures.fingerprint(os.fstat(dst_fd), None), original[PUBLICATION[name]])
             self.assertFalse(os.path.lexists(destination / name))
-            path = parent / name
-            kind = stat.S_ISDIR if name in ("invented", "sessions") else stat.S_ISREG
+            path, kind = parent / name, stat.S_ISDIR if name in ("invented", "sessions") else stat.S_ISREG
+            if name == "invented":
+                self.assertFalse((path.parents[2] / "garden").exists())
+                self.assertFalse((path.parents[1] / "listing.json").exists())
             saved = runtime.tree(path) if kind == stat.S_ISDIR else runtime.pin(path, kind)
             attempted.append((name, src_fd, dst_fd))
             before_move(path, name)
@@ -711,10 +712,9 @@ class CodexChecks(unittest.TestCase):
         (foreign / "keep").write_bytes(b"keep")
         (foreign / "listing.json").write_bytes(b"foreign listing")
         (foreign / "projects/keep").write_bytes(b"foreign transcript")
-        unchanged = runtime.tree(foreign)
-        empty404, details, denied, events = [], [], [], []
+        unchanged, before_swap = runtime.tree(foreign), None
+        empty404, details, denied, events, mkdir_attempts = [], [], [], [], []
         mkdir, rename, absent = os.mkdir, os.rename, runtime.absent
-        mkdir_attempts, before_swap = [], None
         if scenario in ("occupied garden", "occupied harbor"):
             (home / scenario.split()[-1]).write_bytes(b"sentinel")
         def swap():
@@ -799,7 +799,7 @@ class CodexChecks(unittest.TestCase):
                 final = (claude / "listing-final.json").read_bytes()
                 self.assertEqual([self.listing_bytes(claude) for _ in range(2)], [final, final])
                 self.assertEqual(self.listing_bytes(claude, reject=True), b"")
-                self.assertEqual([row["cwd"] for row in json.loads(final)], [str(home / "garden")])
+                self.assertEqual(json.loads(final), [dict(sessionId="claude-desk", name="Garden", cwd=str(home / "garden"), status="idle", pid=1)])
             else:
                 expected = FileExistsError if collision or (isinstance(scenario, tuple) and scenario[0] == "EEXIST") else {
                     "swapped message": ValueError, "earlier message": ValueError, "frozen": TimeoutError
