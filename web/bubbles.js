@@ -1,7 +1,10 @@
 import * as art from './art.js';
 
+const SIGN_RING = 3;
+const SIGN_SHADOW_BOTTOM = SIGN_RING + 4;
+
 function signBounds(x, y, width, height) {
-  return { left: x - width / 2 - 3, right: x + width / 2 + 3, bottom: y + height + 7 };
+  return { left: x - width / 2 - SIGN_RING, right: x + width / 2 + SIGN_RING, bottom: y + height + SIGN_SHADOW_BOTTOM };
 }
 const bubbleCeiling = (left, right, sign, top) => left < sign.right && right > sign.left ? sign.bottom : top;
 
@@ -10,9 +13,17 @@ export function fitActivityBubbles(room, top) {
   // Offsets leave out the transforms: a bubble hangs above its point, a sign is centered on it.
   const sign = room.querySelector('.sign'), bounds = signBounds(sign.offsetLeft, sign.offsetTop, sign.offsetWidth, sign.offsetHeight);
   for (const bubble of room.querySelectorAll('.bubble:not(.ask)')) {
-    const meets = () => bubble.offsetTop - bubble.offsetHeight < bubbleCeiling(bubble.offsetLeft - bubble.offsetWidth / 2, bubble.offsetLeft + bubble.offsetWidth / 2, bounds, top);
-    if (meets()) bubble.classList.add('one');
-    if (meets()) bubble.className = 'hidden';
+    const aboveCeiling = () => {
+      const center = bubble.offsetLeft, half = bubble.offsetWidth / 2;
+      const ceiling = bubbleCeiling(center - half, center + half, bounds, top);
+      return bubble.offsetTop - bubble.offsetHeight < ceiling;
+    };
+    if (!aboveCeiling()) continue;
+    if (!bubble.classList.contains('one')) {
+      bubble.classList.add('one');
+      if (!aboveCeiling()) continue;
+    }
+    bubble.className = 'hidden';
   }
 }
 
