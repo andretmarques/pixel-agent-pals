@@ -13,8 +13,9 @@ SHELL = re.compile(r"(?:^|[\s;&|(/])(?:ba|da|z)?sh(?!\S)[^;&|\n]*$")
 SHELL_C = re.compile(r"\b(?:ba|da|z)?sh(?:\s+[\w+-]+)*\s+-\w*c\s*$")
 ORDINARY = re.compile(r"""'[^']*'|"[^"\\]*(?:\\.[^"\\]*)*"|\\.|\$\(\([^()]*\)\)|(?<!\S)#[^\n]*""", re.S)
 QUOTES = re.compile(r"""(?<![^ \t\n;&|])\$'(?:[^'\\]|\\.)*'|""" + ORDINARY.pattern, re.S)
+HEREDOC_DELIMITER = r"(?P<quote>['\"]?)(?P<delimiter>[A-Za-z_]\w*)(?P=quote)"
 WRITTEN = re.compile(r'"[^"<$]*\$\([^"<)]*(?=<<)|(?<![^ \t\n;&|])\(\((?:[\w \t=+*<-]|\([\w \t=+*<-]*\))*\)\)|'
-                     + QUOTES.pattern + r"|(?<!<)<<(?!<)-?\s*(['\"]?)([A-Za-z_]\w*)\1")  # <<EOF outside quotes or in "$(: the lines up to EOF are text, unless a shell reads them
+                     + QUOTES.pattern + r"|(?<!<)<<(?!<)-?\s*" + HEREDOC_DELIMITER)  # <<EOF outside quotes or in "$(: the lines up to EOF are text, unless a shell reads them
 SHELLS = {"sh", "bash", "dash", "zsh"}
 OPAQUE_WORD = re.compile(r'''[\s;&|()<>`'"\\]''')
 CREATION_TOKEN = re.compile(r"""([A-Za-z0-9_./:+-]+|'[A-Za-z0-9_./:+ -]+'|"[A-Za-z0-9_./:+ -]+")(?:[ \t]+|\Z)""")
@@ -218,26 +219,149 @@ def _pr_create(words):
     return words[0].rsplit("/", 1)[-1] == "gh" and words[1:3] == ["pr", "create"]
 
 
-def _direct_pull(words):
-    if _pr_create(words):
-        return True
-    if len(words) < 4 or words[0].rsplit("/", 1)[-1] != "gh" or words[1] != "api":
-        return False
-    endpoint = words[2]
-    if not re.fullmatch(r"/?repos/[A-Za-z0-9._-]+/[A-Za-z0-9._-]+/pulls", endpoint):
-        return False
-    options = itertools.islice(words, 3, None)
-    for option in options:
-        if option == "-XPOST":
-            continue
-        if option in ("-X", "--method") and next(options, None) == "POST":
-            continue
-        if option in ("-f", "-F", "--field", "--raw-field"):
-            field = next(options, "")
-            if 0 < field.find("=") < len(field) - 1:
+STUDIO_CREATION_VALUE_OPTIONS = {"--title", "-t", "--body", "-b", "--body-file", "-F", "--base", "-B", "--head", "-H"}
+PULL_CREATION_VALUE_OPTIONS = STUDIO_CREATION_VALUE_OPTIONS | {
+    "--assignee", "-a", "--attach", "--label", "-l", "--milestone", "-m", "--project", "-p",
+    "--recover", "--repo", "-R", "--reviewer", "-r", "--template", "-T",
+}
+PULL_ENDPOINT = re.compile(r"/?repos/[A-Za-z0-9._-]+/[A-Za-z0-9._-]+/pulls")
+PULL_OPTION = re.compile(r"(-[XfF])(.*)|(--method|--field|--raw-field)(?:=(.*))?", re.S)
+CAT_HEREDOC = re.compile(r"cat[ \t]*<<(?P<strip_tabs>-?)[ \t]*" + HEREDOC_DELIMITER
+                         + r"(?:[ \t]+#[^\n]*|[ \t]*)\n")
+HEREDOC_EXPANSION = re.compile(r"\\[\\$`]|([$`]|\\\Z)")
+
+
+def _after_cat_heredoc(command, opener):
+    pos = opener.end()
+    while (line_end := command.find("\n", pos)) >= 0:
+        line = command[pos:line_end]
+        pos = line_end + 1
+        if opener["strip_tabs"]:
+            line = line.lstrip("\t")
+        if line == opener["delimiter"]:
+            return pos
+        # A continued body line can change which physical line closes the heredoc.
+        if not opener["quote"] and any(m[1] for m in HEREDOC_EXPANSION.finditer(line)):
+            return None
+    return None
+
+
+def _pull_words_from_text(command):
+    """Read one literal command, optionally after a plain cat heredoc."""
+    words, fragments = [], []
+    pos, end = 0, len(command)
+    double_quoted = closed = heredoc = False
+    while pos < end:
+        ch = command[pos]
+        pos += 1
+        if ch == "\\":
+            if pos == end:
+                return []
+            escaped = command[pos]
+            if escaped == "\n":
+                pos += 1
                 continue
+            if not double_quoted or escaped in '\\"$`':
+                pos += 1
+                ch = escaped
+        elif double_quoted:
+            if ch == '"':
+                double_quoted = False
+                continue
+            if ch in "$`":
+                return []
+        elif ch in " \t\n":
+            if fragments:
+                words.append("".join(fragments))
+                fragments.clear()
+            if ch == "\n" and words:
+                closed = True
+            continue
+        elif ch == "#" and not fragments:
+            stop = command.find("\n", pos)
+            pos = end if stop < 0 else stop
+            continue
+        elif closed:
+            return []
+        elif ch == "c" and not (words or fragments or heredoc) and (opener := CAT_HEREDOC.match(command, pos - 1)):
+            pos = _after_cat_heredoc(command, opener)
+            if pos is None:
+                return []
+            heredoc = True
+            continue
+        elif ch == "'":
+            literal = ORDINARY.match(command, pos - 1)
+            if not literal:
+                return []
+            fragments.append(literal[0][1:-1])
+            pos = literal.end()
+            continue
+        elif ch == '"':
+            double_quoted = True
+            ch = ""
+        elif ch in ";&|()<>`$*?[]{}~":
+            return []
+        if closed:
+            return []  # An escaped word after the first command is still another command.
+        fragments.append(ch)
+    if double_quoted:
+        return []
+    if fragments:
+        words.append("".join(fragments))
+    return words
+
+
+def _pull_made(command):
+    if isinstance(command, str):
+        if len(command) > COMMAND or "\0" in command:
+            return False
+        words = _pull_words_from_text(command)
+    elif isinstance(command, list):
+        remaining = COMMAND + 1
+        for word in command:
+            if not isinstance(word, str):
+                return False
+            remaining -= len(word) + 1
+            if remaining < 0 or "\0" in word:
+                return False
+        words = command
+    else:
         return False
-    return True
+
+    if not words:
+        return False
+    if _pr_create(words):
+        args = itertools.islice(words, 3, None)
+        for word in args:
+            if word in ("-h", "--help", "--help=true"):
+                return False
+            if word in PULL_CREATION_VALUE_OPTIONS:
+                next(args, None)
+        return True
+    if words[0].rsplit("/", 1)[-1] != "gh" or words[1:2] != ["api"]:
+        return False
+
+    endpoint = post = field = False
+    args = itertools.islice(words, 2, None)
+    for word in args:
+        if option := PULL_OPTION.fullmatch(word):
+            flag = option[1] or option[3]
+            value = (option[2] or None) if option[1] else option[4]
+            if value is None:
+                value = next(args, "")
+            if flag in ("-X", "--method"):
+                if post or value != "POST":
+                    return False
+                post = True
+            else:
+                if not 0 < value.find("=") < len(value) - 1:
+                    return False
+                field = True
+        elif endpoint or not PULL_ENDPOINT.fullmatch(word):
+            return False
+        else:
+            endpoint = True
+    return endpoint and (post or field)
 
 
 def _argv_command(raw, *, exact):
@@ -277,7 +401,7 @@ def _creation_args(words, *, scripted=False):
     for option in options:
         if option in ("--fill", "-f", "--fill-first", "--fill-verbose", "--draft", "-d", "--no-maintainer-edit"):
             continue
-        if option in ("--title", "-t", "--body", "-b", "--body-file", "-F", "--base", "-B", "--head", "-H"):
+        if option in STUDIO_CREATION_VALUE_OPTIONS:
             value = next(options, "")
             if scripted and value[:1] in ("'", '"'):
                 value = value[1:-1]

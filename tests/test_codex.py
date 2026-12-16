@@ -564,7 +564,7 @@ def test_codex_context_and_pulls():
         assert codex.detail("invalid", rows)["context"] is None
         for n, command in commands.items():
             panel = codex.detail(f"pull-{n}", rows)
-            expected_pulls = [] if n in (18, 20, 25, 26, 27) else [base + str(n)]
+            expected_pulls = [base + str(n)] if n in (10, 20, 24, 25, 26, 27) else []
             assert panel["pulls"] == expected_pulls, (command, panel["pulls"])
         assert codex.detail("unpaired", rows)["pulls"] == []
         legacy = by_id(codex.sessions(now))["main"]

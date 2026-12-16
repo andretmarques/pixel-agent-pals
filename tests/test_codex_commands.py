@@ -323,6 +323,81 @@ def test_codex_trouble():
             assert codex._command({"command": argv}) == argv, argv
 
 
+def _check_pull_candidates(cases):
+    now = BASE + 10
+    listing = []
+    with tempfile.TemporaryDirectory() as tmp, codex_home(tmp) as home, inert_reader(), \
+            mock.patch.object(agents, "listing", return_value=listing):
+        root = use_root(tmp)
+        for i, (commands, _) in enumerate(cases):
+            sid = f"candidate-{i}"
+            listing.append({"sessionId": sid, "cwd": "/x/app", "name": "Fixture", "status": "idle"})
+            records, events = [], []
+            for j, (command, url) in enumerate(commands):
+                cid = f"b-{j}"
+                reply = result(cid)
+                reply["message"]["content"][0]["content"] = url
+                records.extend([claude_call("Bash", cid, command=command), reply])
+                events.append(item("CommandExecution", 2 + j, command=command, aggregated_output=url))
+            transcript(root, "-x-app", sid, records)
+            write_log(home, sid, running(*events), now)
+        rows = codex.read(now)
+        mismatches = []
+        for i, (commands, expected) in enumerate(cases):
+            sid = f"candidate-{i}"
+            for reader, detail in (("Claude", agents.detail(sid)), ("Codex", codex.detail(sid, rows))):
+                if detail["pulls"] != expected:
+                    mismatches.append((reader, sid, commands[0][0][:80], detail["pulls"], expected))
+        assert not mismatches, mismatches
+
+
+def test_pull_candidates_in_details():
+    api = "gh api repos/a/b/pulls"
+    rejected = (
+        "echo gh pr create", "printf '%s' 'line; gh pr create'", "true # gh pr create",
+        "gh pr create --help", "cat <<'EOF'\ngh pr create\nEOF",
+        "'gh pr create'", "gh pr create -h", "true || gh pr create", "gh pr create\ngh pr create",
+        'gh pr create --title "unclosed', "cat <<'EOF'\ngh pr create",
+        'gh pr create --title "$(echo x)"', api + " --method GET -Ftitle=x",
+        api + " -F 'title=--method=POST' --method GET", api + " -F '--method=POST' user",
+        "cat <<EOF\nexample \\\nEOF\ngh pr create", "cat <<EOF\n$(echo x)\nEOF\ngh pr create",
+        "cat <<'EOF' <<'MORE'\nEOF\nMORE\ngh pr create",
+        "cat <<\vEOF\nEOF\ngh pr create", "cat <<EOF\n EOF\ngh pr create",
+        "cat <<'EOF'#note\nEOF\ngh pr create", "cat <<EOF#note\nEOF\ngh pr create",
+        'gh pr create --title "--help" -h', 'gh pr create --title="--help" -h',
+        'gh pr create --unknown "--help"', 'gh pr create --help=true --title "-h"',
+    )
+    accepted = (
+        "gh pr cre\\\nate", api + " -Ftitle=draft", api + " --method=POST", "gh pr create", "gh pr \\\ncreate",
+        api + " -ftitle=x", "gh api --method=POST '/repos/a/b/pulls'", "gh pr create # trailing",
+        "gh pr create --title 'A # title && details'", "cat <<'EOF'\ngh pr create\nEOF\ngh pr create",
+        "cat <<-EOF\nexample\n\tEOF\ngh pr create",
+        "cat <<'EOF' # note\ngh pr create\nEOF\ngh pr create",
+        'cat <<-"EOF"\t# note <<NEXT\n\t$(example)\n\tEOF\ngh pr create',
+        'gh pr create --title "--help"', 'gh pr create -b "-h"',
+        'gh pr create --title="--help"', 'gh pr create -b"-h"',
+        'gh pr create --label "-h" --dry-run',
+    )
+    _check_pull_candidates([([(command, PULL_URL)], expected)
+                            for commands, expected in ((rejected, []), (accepted, [PULL_URL]))
+                            for command in commands])
+
+
+def test_pull_candidate_limits():
+    limit = codex.shell.COMMAND
+    at_limit = "gh pr create".ljust(limit)
+    over_limit = at_limit + " "
+    _check_pull_candidates([([(over_limit, PULL_URL[:-2] + "99"), ("gh pr create", PULL_URL)], [PULL_URL])])
+    match = codex.shell._pull_made
+    argv = ["gh", "pr", "create", "--title"]
+    value = "x" * (limit - len(" ".join(argv)) - 1)
+    for command in (at_limit, argv + [value]):
+        assert match(command) is True
+    for command in (over_limit, argv + [value + "x"], "", [], None, [None], "gh pr create\0",
+                    argv + ["a\0b"], CREATE + [""] * limit, 'gh pr create --title "'.ljust(limit, "x")):
+        assert match(command) is False
+
+
 def test_codex_command_pulls():
     now = BASE + 10
     with tempfile.TemporaryDirectory() as tmp, codex_home(tmp) as home:
@@ -334,9 +409,12 @@ def test_codex_command_pulls():
         multi = api + ["--method", "POST", "-F", "title=An orchard", "--raw-field", "note=a=b"]
         creates = [
             create, multi,
+            [*CREATE, "--title", "--help"], [*CREATE, "-b-h"],
             ["bash", "-c", "gh pr create"],
-            ["bash", "-lc", "gh api user -f 'note=repos/orchard/bench/pulls'"],
             ["/usr/bin/gh", "api", "/" + endpoint, "-XPOST"],
+            ["gh", "api", "--method", "POST", endpoint], api + ["--method=POST"],
+            ["gh", "api", "-Ftitle=x", endpoint], ["sh", "-c", "gh pr cre\\\nate"],
+            *[api + [opt + "title=x"] for opt in ("-f", "-F", "--field=", "--raw-field=")],
             *[api + marker for marker in (["-X", "POST"], ["--method", "POST"], ["-XPOST"])],
             *[api + [opt, "title=An orchard"] for opt in ("-f", "-F", "--field", "--raw-field")],
         ]
@@ -344,7 +422,11 @@ def test_codex_command_pulls():
             ["printf", "gh", "pr", "create"], ["gh", "pr create"], api, api + ["-X", "GET", "-f", "title=draft"],
             api + ["-XPOST", "-F"], api + ["-X"], api + ["--field", "title"], api + ["-f", "=draft"], api + ["-f", "title="],
             ["gh", "api", "user", "-f", field], ["gh", "api", "user", "--field", field, "-X", "POST"],
-            api + ["--flag", "-XPOST"], ["gh", "api", "--method", "POST", endpoint], api + ["--method=POST"],
+            api + ["--flag", "-XPOST"], ["bash", "-lc", "gh api user -f 'note=repos/orchard/bench/pulls'"],
+            api + ["--help", "-XPOST"], create + ["-h"], create + ["--help=true"],
+            [*CREATE, "--title", "--help", "-h"], [*CREATE, "--title=--help", "-h"],
+            api + ["--method=GET", "-Ftitle=x"], api + ["-Ftitle="],
+            api + [endpoint, "-XPOST"], api + ["-XPOST", "-XGET"], api + ["-XPOST", "--method=POST"],
             ["gh", "api", "-f", field], ["gh", "api", field, "-X", "POST"],
             ["gh", "api", endpoint + "/extra", "-XPOST"], ["gh", "api", endpoint + "?x=y", "-XPOST"],
             ["gh", "api", "//" + endpoint, "-XPOST"], ["gh", "api", "repos//bench/pulls", "-XPOST"],
@@ -366,11 +448,10 @@ def test_codex_command_pulls():
             pulls = codex.detail(f"argv-pull-{n}", rows)["pulls"]
             assert pulls == ([base + "42"] if n < len(creates) else []), (value, pulls)
         assert codex.detail("argv-unpaired", rows)["pulls"] == []
-        with mock.patch.object(agents, "PULL_MADE", wraps=agents.PULL_MADE) as matcher:
-            assert codex._pull_made(create) is True
-            assert codex._pull_made(multi) is True
-        matcher.match.assert_not_called()
-        matcher.search.assert_not_called()
+        with mock.patch.object(codex.shell, "_pull_words_from_text", side_effect=AssertionError("argv retokenized")):
+            assert codex.shell._pull_made(create) is True
+            assert codex.shell._pull_made(multi) is True
+            assert codex.shell._pull_made(["gh pr create"]) is False
 
 
 def test_codex_command_steps():

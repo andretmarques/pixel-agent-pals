@@ -11,7 +11,7 @@ from pathlib import Path
 
 from common import DATA, SYNTHETIC, Pending, Reads, _items, _message, _number, _synthetic, _uses, cache_hit, codex_folder, codex_installed, modified, parse, plural
 from clean import LOCATIONS, PATH, QUOTED, _asked, _condense, _headline, _location, _shorten, _title, panel_text, title_pair, title_text
-from shell import _runs_check
+from shell import _pull_made, _runs_check
 from turns import PLAN_TOOLS, activity, claude_request, context, describe_tool, finished, panel_fields, progress, question
 from places import UNPLACED, Registered, _rooms, bounded, label, observe, origin, project, provisional, repository, room, usage_labels
 from history import KEEP_SECONDS, _counted, people, recap, record
@@ -37,7 +37,6 @@ ACTIVE_SECONDS = 120  # shortcut: a subagent counts as running if it wrote in th
 PLAN = DATA / "plan.json"  # written by `pixel-agent-pals statusline`, which Claude Code runs only if the person set it up
 WINDOWS = {"five_hour": "hours", "seven_day": "week"}  # Claude Code's names for the plan's limits -> the page's
 PULL = re.compile(r"https://github\.com/[\w.-]+/[\w.-]+/pull/\d+")
-PULL_MADE = re.compile(r"\bgh\s+pr\s+create\b|\bgh\s+api\b(?=.*\brepos/[^/\s]+/[^/\s]+/pulls(?![/\w]))(?=.*\s(?:-f|-F|--field|--raw-field|-X\s*POST|--method\s+POST)\b)")
 PULLS = 5  # newest pull requests kept per agent
 
 
@@ -307,7 +306,7 @@ def digest(path, helper=False, *, panel=False):
 def pull_requests(path):
     """Links to the pull requests this session opened, newest first: a link in the result of a call that opens one."""
     results, found = {}, []
-    for rec in _scan(path, [b"/pull/", b"pr create", b"pull_request", b"/pulls"]):
+    for rec in _scan(path, [b"/pull/", b'"tool_use"']):
         for item in _items(rec):
             if item.get("type") == "tool_result":
                 try:
@@ -319,7 +318,8 @@ def pull_requests(path):
             elif item.get("type") == "tool_use" and isinstance(item.get("id"), str) and item["id"] in results:
                 inp = item.get("input") if isinstance(item.get("input"), dict) else {}
                 command = inp.get("command") if isinstance(inp.get("command"), str) else ""
-                if "create_pull_request" in (item.get("name") or "") or PULL_MADE.search(command):
+                name = item.get("name")
+                if (isinstance(name, str) and "create_pull_request" in name) or _pull_made(command):
                     link = results[item["id"]]
                     if link not in found:
                         found.append(link)
