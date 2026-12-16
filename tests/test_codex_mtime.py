@@ -285,7 +285,7 @@ def test_codex_warm_days():
 
 def test_codex_warm_root():
     now = WARM_NOON
-    with tempfile.TemporaryDirectory() as tmp, codex_home(tmp) as north, fresh_walk():
+    with tempfile.TemporaryDirectory() as tmp, codex_home(Path(tmp).resolve()) as north, fresh_walk():
         south, alias = north.with_name("south"), north.with_name("alias")
         keys = []
         for home, title, sid in ((north, "North desk.", "north-old"), (south, "South desk.", "south-old")):
