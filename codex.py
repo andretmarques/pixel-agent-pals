@@ -5,7 +5,7 @@ sessions/ and session_index.jsonl are opened, and only a few fields of them reac
 """
 import os, re, stat, time
 from bisect import bisect_left
-from collections import UserDict, namedtuple
+from collections import namedtuple
 from contextlib import suppress
 from datetime import datetime
 from decimal import Decimal
@@ -64,7 +64,7 @@ _Session = namedtuple("_Session", "agent cwd projects steps message", defaults=(
 HelperFacts = namedtuple("HelperFacts", "sid ctx parent nickname measurements")
 
 
-class _StudioRows(UserDict):
+class _StudioRows(dict):
     def __init__(self, rows=(), *, limits):
         super().__init__(rows)
         self.limits = limits
@@ -73,7 +73,13 @@ class _StudioRows(UserDict):
 
     @property
     def rows(self):
-        return self.data
+        return self
+
+    def copy(self):
+        copied = _StudioRows(self, limits=self.limits)
+        copied.tokens = self.tokens
+        copied._panels = self._panels.copy()
+        return copied
 
     def named_items(self):
         for sid, value in self.rows.items():
@@ -966,7 +972,8 @@ def sessions(now=None):
 def read(now=None, *, studio=False, snapshot_time=None, home=...):
     """Read rows newest first. Studio adds named rows, limits and tokens.
 
-    dict(result) selects only rows. Explicit now pins reader clocks.
+    JSON and dict(result) select only rows. Studio copy() keeps metadata.
+    Explicit now pins reader clocks.
     """
     result = _collect(now, "studio" if studio else "full", snapshot_time, home=home)
     rows = result.rows if studio else result

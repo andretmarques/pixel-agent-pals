@@ -137,13 +137,17 @@ def test_studio_result_publication():
         serialized = json.dumps(state)
         assert "Latest reply." not in serialized and "Running checks" not in serialized
 
-        assert type(result.rows) is dict and result.rows[sid] is result[sid]
-        assert not isinstance(result, dict)
+        assert result.rows[sid] is result[sid]
+        assert json.dumps(result) == json.dumps(result.rows) == json.dumps({sid: result[sid]})
         copied = result.copy()
         assert copied.rows == result.rows and copied.rows is not result.rows
         assert (copied.limits, copied.tokens) == (week, {cwd: 0})
         plain = dict(result)
         assert type(plain) is dict and plain == result.rows
+        copied.rows.pop(sid)
+        assert sid not in copied and sid in result
+        accepted = result.for_detail(result.named_items())
+        assert accepted.limits is accepted.tokens is None and sid in accepted
 
 
 def _check_reported_intake_failures(only=None):

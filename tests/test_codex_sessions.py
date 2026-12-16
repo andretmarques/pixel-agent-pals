@@ -936,6 +936,7 @@ def test_codex_panel_text():
         assert detail == {**legacy, **fields}
         detail["title"] = "Edited response"
         assert codex.detail("desk", fixture) == {**legacy, **fields}
+        assert codex.detail("desk", fixture.copy()) == {**legacy, **fields}
         assert codex.detail("desk", empty) == codex.detail("desk", plain) == legacy
         assert not fields.keys() & (agent.keys() | full_agent.keys())
         path.unlink()
