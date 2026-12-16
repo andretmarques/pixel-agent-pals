@@ -8,18 +8,20 @@ the still gallery, including all four recipe PNGs, without changing the GIFs, op
 social image or manifest. The `hero` argument remakes only the three opening assets.
 """
 import shutil, subprocess, sys, tempfile, threading
-from contextlib import closing, contextmanager
+from contextlib import ExitStack, closing, contextmanager
 from pathlib import Path
+from unittest import mock
 from urllib.parse import urlsplit
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "_tools"))
-import agents, stamp
+import agents, codex, demo, server, stamp
 from playwright.sync_api import Error, sync_playwright
 
 DOCS = ROOT / "docs"
 DEMO_KEY = "not-a-real-key-just-a-demo"
+work = OUT = URL = BASE = None
 resource_failures = []
 
 # Two more agents for the picture of a full studio.
@@ -49,19 +51,22 @@ FROZEN = """
 
 @contextmanager
 def demo_server():
-    global work, OUT, URL, BASE, codex, demo, server
-    with tempfile.TemporaryDirectory() as directory:
+    global work, OUT, URL, BASE, resource_failures
+    with tempfile.TemporaryDirectory() as directory, ExitStack() as cleanup:
+        cleanup.callback(globals().update, work=work, OUT=OUT, URL=URL, BASE=BASE,
+                         resource_failures=resource_failures)
         work = Path(directory)
-        agents.DATA = work
-        import codex, demo, server
-
         OUT = work / "docs"
         BASE = 1_790_000_000 // demo.LOOP * demo.LOOP
-        agents.lead_names["chan_01DemoLibrary"] = "Library app"
-        server.KEY_FILE, server.source = work / "key", demo
+        resource_failures = []
+        cleanup.enter_context(mock.patch.object(agents, "DATA", work))
+        cleanup.enter_context(mock.patch.dict(agents.lead_names, {"chan_01DemoLibrary": "Library app"}))
+        cleanup.enter_context(mock.patch.multiple(demo, clock=demo.clock, CAST=demo.CAST))
+        shared = {"state": {"now": None, "rooms": [], "home": [], "today": None, "tokens": None, "plan": None},
+                  "previous": None}
+        cleanup.enter_context(mock.patch.multiple(server, KEY_FILE=work / "key", source=demo,
+                                                  address=lambda wifi: "my-mac.local", shared=shared))
         server.KEY_FILE.write_text(DEMO_KEY)
-        server.address = lambda wifi: "my-mac.local"
-        resource_failures.clear()
         # Loopback only, with the Wi-Fi version of the demo scan page.
         with server.make_server("localhost", 7257) as web:
             URL = f"http://localhost:7257/{server.key()}/"
