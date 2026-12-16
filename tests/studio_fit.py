@@ -390,6 +390,83 @@ def check_calls(actual: dict, require) -> None:
                     f"expected call {key} clear of neighbors, rooms and corner, actual={rect} obstacle={other}")
 
 
+def check_warning(page, url, standalone, require):
+    transport = "Can't reach your computer. This may be out of date, and will update when it's back."
+    measure = """() => {
+        const warning = document.querySelector('.lost'), stage = document.querySelector('.studio');
+        const rect = node => node.getBoundingClientRect().toJSON();
+        const origin = rect(stage), box = rect(warning);
+        const relative = selector => [...stage.querySelectorAll(selector)].map(node => {
+            const r = rect(node);
+            return [r.left - origin.left, r.top - origin.top, r.width, r.height];
+        });
+        const range = document.createRange();
+        range.selectNodeContents(warning);
+        const lines = [...range.getClientRects()];
+        const {phone, band} = window.studioLayout.plan;
+        return {text: warning.textContent, role: warning.getAttribute('role'),
+            visible: warning.checkVisibility({opacityProperty: true, visibilityProperty: true}),
+            whole: lines.length > 0 && lines.every(r => r.left >= box.left && r.right <= box.right
+                && r.top >= box.top && r.bottom <= box.bottom)
+                && warning.scrollWidth <= warning.clientWidth && warning.scrollHeight <= warning.clientHeight,
+            lines: new Set(lines.map(r => r.top)).size,
+            warning: box, stage: origin, board: rect(stage.querySelector('.board')),
+            signs: relative('.sign'), plates: relative('.plate'),
+            mode: [navigator.standalone, phone, band, stage.classList.contains('scrolls')],
+            viewport: [innerWidth, innerHeight], scrollY,
+            scrollHeight: document.documentElement.scrollHeight};
+    }"""
+    healthy = page.evaluate(measure)
+
+    def fail_state(route):
+        route.fulfill(status=503, body="")
+
+    refresh = "() => window.studioLayout.refresh()"
+    page.route(url + "state.json", fail_state, times=2)
+    try:
+        failed = []
+        for _ in range(2):
+            page.evaluate(refresh)
+            failed.append(page.evaluate(measure))
+    finally:
+        page.unroute(url + "state.json", fail_state)
+        page.evaluate(refresh)
+    restored = page.evaluate(measure)
+
+    width, height = healthy["viewport"]
+    phone = width == 390
+    scrolls = phone or height == 688
+    band = {688: 12, 802: 8, 844: 8}.get(height, 0) if standalone else 0
+    mode = [standalone, phone, band, scrolls]
+    require(healthy["mode"] == mode and healthy["stage"]["top"] == 0 and not healthy["text"],
+            "warning-setup", f"expected mode={mode} and empty status at stage top=0, actual={healthy}")
+    for frame in failed:
+        box, stage, board = (frame[key] for key in ("warning", "stage", "board"))
+        detail = f"mode={mode} warning={box} stageTop={stage['top']}"
+        require(frame["text"] == transport and frame["role"] == "status"
+                and frame["visible"] and frame["whole"] and frame["scrollY"] == 0
+                and 0 <= box["left"] < box["right"] <= width
+                and 0 <= box["top"] < box["bottom"] <= height,
+                "warning-visible", detail)
+        if standalone:
+            require(box["top"] >= 24 and frame["signs"]
+                    and box["bottom"] <= stage["top"]
+                    <= min(stage["top"] + sign[1] for sign in frame["signs"]),
+                    "warning-clearance", f"expected top >=24 and warning above stage and signs, {detail}")
+        elif scrolls:
+            require(box["top"] == 0 and box["bottom"] == stage["top"], "warning-tab", detail)
+        else:
+            require(box["top"] == 8 and stage == healthy["stage"], "warning-tab", detail)
+        require(frame["mode"] == mode and frame["signs"] == healthy["signs"]
+                and frame["plates"] == healthy["plates"] and stage["height"] == healthy["stage"]["height"],
+                "warning-geometry", detail)
+        if phone:
+            require(frame["lines"] > 1 and box["bottom"] <= board["top"] < board["bottom"] <= height,
+                    "warning-today", f"{detail} lines={frame['lines']} board={board}")
+    require(failed[0] == failed[1] and restored == healthy, "warning-recovery",
+            f"mode={mode} consecutive failures or recovered bounds differ")
+
+
 def check_fit(browser, url: str, case: dict, base: dict, scene, require, observations: list) -> None:
     expected_id = case_id(case["group"], (case["width"], case["height"]), case["shape"])
     if case["id"] != expected_id:
@@ -407,6 +484,12 @@ def check_fit(browser, url: str, case: dict, base: dict, scene, require, observa
                   f"Date.prototype.getHours = () => {hour};\n")
         with scene(browser, url, dict(case, accessor=ACCESSOR, input=inputs), state) as (page, _, _):
             actual = page.evaluate(MEASURE, options)
+            if evening or case["id"] in (DROPPED_BAND_CASE, "band-1194x688-5x4"):
+                check_warning(page, url, standalone, require)
+        if evening:
+            phone = dict(case, width=390, height=844, accessor=ACCESSOR, input=inputs)
+            with scene(browser, url, phone, state) as (page, _, _):
+                check_warning(page, url, standalone, require)
         require(actual["viewport"] == [case["width"], case["height"]]
                 and actual["standalone"] is standalone
                 and (actual["hour"], actual["dusk"], actual["night"]) == (hour, evening, False),
