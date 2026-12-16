@@ -6,6 +6,7 @@ import re
 import runpy
 import signal
 import stat
+import struct
 import subprocess
 import tempfile
 import time
@@ -17,6 +18,7 @@ import macos_install_helpers as r
 
 require = r.require
 FINAL_LISTING = "listing-final.json"
+SCAN_SNAPLEN = 4096
 
 
 def spawn(args, env, cwd, terminal):
@@ -73,10 +75,26 @@ if (!regular) throw Error()
 
 
 def check_scan(packet: bytes, port: int, key: str) -> None:
-    _, get, request = packet.partition(b"GET ")
-    head, end, _ = request.partition(b"\r\n\r\n")
+    # Expect one little-endian pcap record from lo0 with DLT_NULL framing.
+    # The minimum is 24 bytes for pcap, 16 for the record, 4 for DLT_NULL and 20 each for IPv4 and TCP.
+    require(84 <= len(packet) <= 40 + SCAN_SNAPLEN)
+    require(packet[:8] == b"\xd4\xc3\xb2\xa1\x02\x00\x04\x00")
+    require(struct.unpack_from("<II", packet, 16) == (SCAN_SNAPLEN, 0))
+    micros, captured, original = struct.unpack_from("<III", packet, 28)
+    require(micros < 1_000_000 and captured == original == len(packet) - 40)
+    require(packet[40:44] == b"\x02\x00\x00\x00")
+    ip = packet[44:]
+    ip_header = (ip[0] & 15) * 4
+    ip_length, _, fragments = struct.unpack_from("!HHH", ip, 2)
+    require(ip[0] >> 4 == 4 and 20 <= ip_header <= len(ip) - 20 and ip_length == len(ip))
+    require(fragments & 0xbfff == 0 and ip[9] == 6 and ip[12:20] == b"\x7f\x00\x00\x01" * 2)
+    tcp = ip[ip_header:]
+    tcp_header = (tcp[12] >> 4) * 4
+    require(20 <= tcp_header <= len(tcp) and struct.unpack_from("!H", tcp, 2)[0] == port)
+
+    head, end, _ = tcp[tcp_header:].partition(b"\r\n\r\n")
     line, *headers = head.split(b"\r\n")
-    require(get and end and line == f"/{key}/scan HTTP/1.1".encode("ascii"))
+    require(end and line == f"GET /{key}/scan HTTP/1.1".encode("ascii"))
     fields = {}
     for header in headers:
         match = re.fullmatch(rb"([!#$%&'*+.^_`|~0-9A-Za-z-]+):([\t\x20-\x7e\x80-\xff]*)", header)
@@ -118,7 +136,8 @@ def opener(run, runtime):
                     " and tcp[((tcp[12]&0xf0)>>2)+27:4] = 0x2f736361"
                 )
                 args = ("/usr/bin/sudo", "-n", "/usr/sbin/tcpdump", "-Z", os.environ["USER"],
-                        "-i", "lo0", "-p", "-nn", "-s", "4096", "-U", "-c", "1", "-w", "-", filter_expression)
+                        "-i", "lo0", "-p", "-nn", "-s", str(SCAN_SNAPLEN), "-U", "-c", "1", "-w", "-",
+                        filter_expression)
                 deadline = time.monotonic() + 5
                 child = subprocess.Popen(args, env=runtime.SYSTEM, cwd=run.root, stdin=subprocess.DEVNULL,
                                          stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True, bufsize=0)
@@ -150,9 +169,15 @@ def opener(run, runtime):
                         if child.poll() is None:
                             child.terminate()
                     finally:
-                        require(child.wait(timeout=r.remaining(deadline, 5)) == child.returncode
-                                and child.returncode is not None)
-                        runtime.group_absent(child.pid, deadline)
+                        try:
+                            require(child.wait(timeout=r.remaining(deadline, 5)) == child.returncode
+                                    and child.returncode is not None)
+                        except (subprocess.TimeoutExpired, TimeoutError):
+                            # The unreaped session leader still reserves this group ID.
+                            require(child.pid > 1 and child.returncode is None)
+                            runtime.stop_command(child)
+                        else:
+                            runtime.group_absent(child.pid, deadline)
     if pending:
         runtime.interrupt(*pending)
 

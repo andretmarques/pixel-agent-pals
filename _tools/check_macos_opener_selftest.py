@@ -1,6 +1,7 @@
 """Synthetic checks for the mixed Mac graphical opener."""
 import os
 import signal
+import struct
 import subprocess
 import sys
 import tempfile
@@ -13,8 +14,22 @@ from unittest.mock import MagicMock, Mock, patch
 
 
 KEY = "A" * 22
-PACKET = (b"\xd4\xc3\xb2\xa1\x00fixture GET /" + KEY.encode()
-          + b"/scan HTTP/1.1\r\nhOsT: localhost:7357\r\nUser-Agent: Mozilla/5.0 (Fixture)\r\n\r\n")
+REQUEST = (b"GET /" + KEY.encode()
+           + b"/scan HTTP/1.1\r\nhOsT: localhost:7357\r\nUser-Agent: Mozilla/5.0 (Fixture)\r\n\r\n")
+
+
+def scan_capture(request, sequence=b"\x00" * 4, *, options=False):
+    padding = b"\x01\x01\x01\x00" if options else b""
+    words = 6 if options else 5
+    tcp = struct.pack("!HH4sIHHHH", 50000, 7357, sequence, 0, words << 12 | 0x18, 4096, 0, 0)
+    ip = struct.pack("!BBHHHBBH", 0x40 | words, 0, 40 + 2 * len(padding) + len(request),
+                     1, 0x4000, 64, 6, 0) + b"\x7f\x00\x00\x01" * 2
+    frame = b"\x02\x00\x00\x00" + ip + padding + tcp + padding + request
+    return (struct.pack("<IHHIIII", 0xa1b2c3d4, 2, 4, 0, 0, 4096, 0)
+            + struct.pack("<IIII", 1, 0, len(frame), len(frame)) + frame)
+
+
+PACKET = scan_capture(REQUEST)
 
 
 class OpenerChecks(unittest.TestCase):
@@ -126,18 +141,39 @@ class OpenerChecks(unittest.TestCase):
     def test_scan_request(self):
         check_scan = self.runtime.fixtures.check_scan
         self.assertIsNone(check_scan(PACKET, 7357, KEY))
+        for scenario, request in (
+            ("truncated headers", REQUEST[:-2]),
+            ("port", REQUEST.replace(b":7357", b":7358")),
+            ("host", REQUEST.replace(b"localhost", b"127.0.0.1")),
+            ("key", REQUEST.replace(KEY.encode(), b"B" * 22)),
+            ("query", REQUEST.replace(b"/scan ", b"/scan?x=1 ")),
+            ("duplicate host", REQUEST.replace(b"User-Agent:", b"Host: localhost:7357\r\nUser-Agent:")),
+            ("duplicate agent", REQUEST.replace(b"User-Agent:", b"User-Agent: agent\r\nUser-Agent:")),
+            ("icon", REQUEST.replace(b"/" + KEY.encode() + b"/scan", b"/icon.png")),
+            ("fixture client", REQUEST.replace(b"Mozilla/5.0 (Fixture)", b"Python-urllib/3.9")),
+            ("broken header", REQUEST.replace(b"hOsT:", b"hOsT :")),
+            ("split header", REQUEST.replace(b"localhost", b"local\r\n host")),
+        ):
+            with self.subTest(scenario=scenario), self.assertRaises(RuntimeError):
+                check_scan(scan_capture(request), 7357, KEY)
+
+    def test_scan_request_with_binary_get(self):
+        check_scan = self.runtime.fixtures.check_scan
+        self.assertIsNone(check_scan(scan_capture(REQUEST, b"GET "), 7357, KEY))
+        self.assertIsNone(check_scan(scan_capture(REQUEST, options=True), 7357, KEY))
+
+    def test_scan_capture_framing(self):
+        check_scan = self.runtime.fixtures.check_scan
         for scenario, packet in (
-            ("empty", b""), ("truncated", PACKET[:-2]),
-            ("port", PACKET.replace(b":7357", b":7358")),
-            ("host", PACKET.replace(b"localhost", b"127.0.0.1")),
-            ("key", PACKET.replace(KEY.encode(), b"B" * 22)),
-            ("query", PACKET.replace(b"/scan ", b"/scan?x=1 ")),
-            ("duplicate host", PACKET.replace(b"User-Agent:", b"Host: localhost:7357\r\nUser-Agent:")),
-            ("duplicate agent", PACKET.replace(b"User-Agent:", b"User-Agent: agent\r\nUser-Agent:")),
-            ("icon", PACKET.replace(b"/" + KEY.encode() + b"/scan", b"/icon.png")),
-            ("fixture client", PACKET.replace(b"Mozilla/5.0 (Fixture)", b"Python-urllib/3.9")),
-            ("broken header", PACKET.replace(b"hOsT:", b"hOsT :")),
-            ("split header", PACKET.replace(b"localhost", b"local\r\n host")),
+            ("empty", b""), ("truncated record", PACKET[:-2]),
+            ("second record", PACKET + PACKET[24:]),
+            ("incomplete capture", PACKET[:36] + struct.pack("<I", len(PACKET) - 39) + PACKET[40:]),
+            ("wrong family", PACKET[:40] + b"\x1e" + PACKET[41:]),
+            ("fragment", PACKET[:50] + b"\x20" + PACKET[51:]),
+            ("short IPv4 header", PACKET[:44] + b"\x44" + PACKET[45:]),
+            ("short TCP header", PACKET[:76] + b"\x40" + PACKET[77:]),
+            ("short IPv4 length", PACKET[:46] + struct.pack("!H", len(PACKET) - 45) + PACKET[48:]),
+            ("extra byte before GET", scan_capture(b"x" + REQUEST)),
         ):
             with self.subTest(scenario=scenario), self.assertRaises(RuntimeError):
                 check_scan(packet, 7357, KEY)
@@ -155,9 +191,33 @@ class OpenerChecks(unittest.TestCase):
         handlers = {sig: runtime.interrupt for sig in (*runtime.r.SIGNALS, signal.SIGALRM)}
         handlers[signal.SIGCHLD] = signal.SIG_DFL
 
+        def kill_group(pid, sig):
+            self.assertEqual((pid, sig), (child.pid, signal.SIGKILL))
+            self.assertEqual(events[-1], "TERM wait expired")
+            events.append("group killed")
+
+        def confirm_group(pid, deadline):
+            self.assertEqual(pid, child.pid)
+            self.assertFalse(capture.closed or receipt.closed)
+            if scenario == "stubborn TERM":
+                self.assertEqual(events[-1], "observer reaped")
+                self.assertEqual(deadline, 10.0)
+
+        now = 0.0
+
         def wait(*, timeout):
+            nonlocal now
             self.assertGreater(timeout, 0)
             self.assertLessEqual(timeout, 5)
+            if scenario == "stubborn TERM":
+                handlers[signal.SIGTERM](signal.SIGTERM, None)
+                if events[-1] != "group killed":
+                    child.terminate.assert_called_once_with()
+                    now += timeout
+                    events.append("TERM wait expired")
+                    raise subprocess.TimeoutExpired("observer", timeout)
+                child.returncode = -signal.SIGKILL
+                events.append("observer reaped")
             if scenario == "interrupt":
                 handlers[signal.SIGTERM](signal.SIGTERM, None)
             if child.returncode is None:
@@ -166,7 +226,7 @@ class OpenerChecks(unittest.TestCase):
 
         def collect(*, timeout):
             self.assertEqual(timeout, 15)
-            if scenario == "timeout":
+            if scenario in ("timeout", "stubborn TERM"):
                 raise subprocess.TimeoutExpired("observer", timeout, output=sentinel.encode())
             if scenario == "interrupt":
                 handlers[signal.SIGINT](signal.SIGINT, None)
@@ -245,7 +305,10 @@ class OpenerChecks(unittest.TestCase):
             stack.enter_context(patch("signal.getsignal", side_effect=handlers.__getitem__))
             stack.enter_context(patch("signal.signal", side_effect=handlers.__setitem__))
             spawn = stack.enter_context(patch("subprocess.Popen", return_value=child))
-            groups = stack.enter_context(patch.object(runtime, "group_absent"))
+            groups = stack.enter_context(patch.object(runtime, "group_absent", side_effect=confirm_group))
+            retire = stack.enter_context(patch("os.killpg", side_effect=kill_group))
+            if scenario == "stubborn TERM":
+                stack.enter_context(patch("time.monotonic", side_effect=lambda: now))
             output = stack.enter_context(redirect_stdout(StringIO()))
             error = stack.enter_context(redirect_stderr(StringIO()))
             self.assertEqual(runtime.native(), 0 if scenario == "clean" else 1)
@@ -268,10 +331,18 @@ class OpenerChecks(unittest.TestCase):
             ), env=runtime.SYSTEM, cwd=run.root, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE, start_new_session=True, bufsize=0)
             self.assertTrue(capture.closed and receipt.closed)
-            child.wait.assert_called_once()
+            if scenario == "stubborn TERM":
+                retire.assert_called_once_with(child.pid, signal.SIGKILL)
+                self.assertEqual(child.wait.call_count, 2)
+                self.assertTrue(all(call.kwargs == {"timeout": 5} for call in child.wait.call_args_list))
+                self.assertNotIn("fail scan observer retirement", output.getvalue().splitlines())
+            else:
+                retire.assert_not_called()
+                child.wait.assert_called_once()
             groups.assert_called_once()
             self.assertEqual(groups.call_args.args[0], child.pid)
-            if scenario in ("timeout", "interrupt", "readiness timeout", "installer failure", "bad identity"):
+            if scenario in ("timeout", "stubborn TERM", "interrupt", "readiness timeout",
+                            "installer failure", "bad identity"):
                 child.terminate.assert_called_once_with()
             else:
                 child.terminate.assert_not_called()
@@ -288,6 +359,9 @@ class OpenerChecks(unittest.TestCase):
     def test_opener_order(self):
         events = self.native_case("clean")
         self.assertEqual(events, ["ready", "install", "identity", "scan", "assets"])
+
+    def test_opener_retires_stubborn_observer(self):
+        self.native_case("stubborn TERM")
 
     def test_opener_failure(self):
         for scenario in ("no handler", "refusal", "readiness timeout", "timeout", "interrupt",
