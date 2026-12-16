@@ -1,6 +1,6 @@
 """Lists Claude Code's agents and reads their logs: what each is doing, its task list, its timing and the daily history.
 
-The other parts live in common, clean, shell, turns, places, history and leads. Names agents.py does not use itself are imported because server.py, demo.py, pals.py, _tools and the tests read them as `agents.X`.
+The other parts live in common, clean, shell, turns, places, history and leads. Server, CLI and tests use qualified `agents.X` lookups. Demo, the picture stamp and README tests also import names directly. Fixture replacements follow the reader. Places owns the history path and room registry.
 
 Claude Code's files under ~/.claude are undocumented, so every read tolerates missing or half-written data.
 """
@@ -13,7 +13,7 @@ from common import DATA, SYNTHETIC, Pending, Reads, _items, _message, _number, _
 from clean import LOCATIONS, PATH, QUOTED, _asked, _condense, _headline, _location, _shorten, _title, panel_text, title_pair, title_text
 from shell import _runs_check
 from turns import PLAN_TOOLS, activity, claude_request, context, describe_tool, finished, panel_fields, progress, question
-from places import HISTORY, UNPLACED, Registered, _known, _labels, _loaded, _rooms, bounded, label, observe, origin, project, provisional, repository, room, usage_labels
+from places import UNPLACED, Registered, _rooms, bounded, label, observe, origin, project, provisional, repository, room, usage_labels
 from history import KEEP_SECONDS, _counted, people, recap, record
 from leads import LEAD, _leads, coordinator, lead_names, prune_leads, replaced, with_leads
 import codex, helpers

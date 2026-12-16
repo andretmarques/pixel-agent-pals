@@ -5,7 +5,7 @@ from contextlib import ExitStack, contextmanager
 from pathlib import Path
 from unittest import mock
 
-import agents, leads, server
+import agents, leads, places, server
 from test_agents import LOGINS, SECRETS, call, compact, lines_of, make_repo, named, spawned, text, transcript, use_root, user
 
 
@@ -84,8 +84,8 @@ def test_threads_sit_beside_the_coordinator_that_started_them():
         assert (lead["state"], lead["activity"]) == ("Waiting", "Waiting on 2 threads"), "it waits on the threads that work or ask"
         assert [a["lead"] for a in s["rooms"][1]["agents"]] == [None, "session_01B", "session_01A"]
         agents._counted.clear()
-        agents.record(agents.HISTORY, s, s, s["now"] + 5)
-        assert all(line["id"] != lead["id"] for line in lines_of(agents.HISTORY)), "a coordinator records no work"
+        agents.record(places.HISTORY, s, s, s["now"] + 5)
+        assert all(line["id"] != lead["id"] for line in lines_of(places.HISTORY)), "a coordinator records no work"
         assert agents.detail("session_01A") is None, "nothing on this computer to show for it"
         idle = agents.with_leads({"app": [{"id": "t9", "name": "Nine", "state": "Idle", "lead": "session_01C", "team": None}]})
         assert (idle["app"][0]["state"], idle["app"][0]["activity"]) == ("Idle", ""), "with every thread idle it has nothing to wait on"
@@ -154,17 +154,17 @@ def test_a_project_replaced_by_one_of_its_name_leaves_with_its_threads():
             previous = None
             agents.listing = lambda: listed("new1")
             s = agents.snapshot()
-            agents.record(agents.HISTORY, previous, s, s["now"])
-            assert lines_of(agents.HISTORY) == []
+            agents.record(places.HISTORY, previous, s, s["now"])
+            assert lines_of(places.HISTORY) == []
             previous = s
             assert desks(s)["chan_01Old"] == ["old1"] and "old2" in {a["id"] for a in s["home"]}, "before the name is taken again, the old project shows"
             clock.return_value = now + 10
             agents.listing = lambda: listed(None)
             s = agents.snapshot()
-            agents.record(agents.HISTORY, previous, s, s["now"])
+            agents.record(places.HISTORY, previous, s, s["now"])
             previous = s
             assert "chan_01Old" not in desks(s) and not {"old1", "old2"} & shown(s), "the replaced project and its threads leave the rooms and home"
-            saved = lines_of(agents.HISTORY)
+            saved = lines_of(places.HISTORY)
             assert [(e["id"], e["at"], e["seconds"]) for e in saved] == [("old1", now + 10, 10)]
             assert desks(s)["chan_01New"] == ["new1"] and [a["model"] for r in s["rooms"] for a in r["agents"] if a["team"] is not None].count("Site 002") == 1
             assert {"chan_01TwinA", "chan_01TwinB", "chan_01Blank1", "chan_01Blank2"} <= desks(s).keys(), "overlapping log ranges and empty names keep separate coordinators"
@@ -174,9 +174,9 @@ def test_a_project_replaced_by_one_of_its_name_leaves_with_its_threads():
             for cache in (agents._leads, agents.lead_names, agents._rooms, agents._places):
                 cache.clear()
             s = agents.snapshot()
-            agents.record(agents.HISTORY, previous, s, s["now"])
+            agents.record(places.HISTORY, previous, s, s["now"])
             assert (desks(s), shown(s)) == before, "restart preserves coordinators and threads"
-            assert lines_of(agents.HISTORY) == saved
+            assert lines_of(places.HISTORY) == saved
 
 
 def test_coordinator_name_evidence():
@@ -414,7 +414,7 @@ def test_distinct_coordinator_names():
         board.refresh()
         state = keyed(get, "state.json", time.monotonic() + 5)
         assert state["now"] == start + 30
-        history = lines_of(agents.HISTORY)
+        history = lines_of(places.HISTORY)
         assert {row["id"] for row in history} == {sid for sid, *_ in cases}
         published = json.dumps([*responses, state, history])
         assert all(value not in published for value in private)
@@ -460,7 +460,7 @@ def test_pending_lead_history():
             run.return_value.stdout = json.dumps([row for row in rows if row["sessionId"] != "desk"])
             clock.return_value += 10
             board.refresh()
-        history = [row for row in lines_of(agents.HISTORY) if row["id"] == "desk"]
+        history = [row for row in lines_of(places.HISTORY) if row["id"] == "desk"]
         spans = [(row["project"], row["seconds"], row.get("folder")) for row in history]
         observed = held["desk"], trusted, recovered["desk"], spans
         assert observed == (

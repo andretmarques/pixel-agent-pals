@@ -276,6 +276,17 @@ def test_a_changed_source_fails_until_the_pictures_are_remade():
             (root / name).unlink()
         fails(check_sources(root), "none of")
 
+    for name in ("agents.py", "server.py", "history.py", "places.py"):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = fake_root(tmp)
+            source = root / name
+            source.write_text("# before\n")
+            stamp.write(root, root / "docs")
+            source.write_text("# after\n")
+            fails(check_sources(root), "older than", stamp.COMMAND)
+            stamp.write(root, root / "docs")
+            assert check_sources(root) == []
+
 
 def test_line_endings_and_leftover_files_make_no_difference():
     with tempfile.TemporaryDirectory() as tmp:

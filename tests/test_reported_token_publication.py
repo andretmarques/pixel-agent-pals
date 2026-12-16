@@ -240,7 +240,7 @@ def test_reported_privacy():
                 assert result == (404, b"Not found")
                 bad.append(result[1].decode())
         assert get("agent/MARKER-FOREIGN.json", time.monotonic() + 5) == (404, b"Not found")
-        history = agents.HISTORY.read_text()
+        history = places.HISTORY.read_text()
         assert history
         exposed = json.dumps([prior, failed, latest, prior_panel, latest_panel, bad]) + history + err.getvalue()
         assert all(marker not in exposed for marker in private), [marker for marker in private if marker in exposed]
@@ -278,7 +278,7 @@ def test_reported_projects():
         state = usage(("No project", 9), ("garden", 9), ("pond", 9), ("zero", 0))
         assert f.rooms(state) == {"root": "garden"}
         assert not f.keyed(get, "agent/root.json", time.monotonic() + 5)["subagents"]
-        assert str(pond) not in agents._known and str(zero) not in agents._known
+        assert str(pond) not in places._known and str(zero) not in places._known
         for cwd in ("relative", "/missing\0folder"):
             write("unsafe", cwd, True)
             usage(("No project", 9), ("garden", 9), ("pond", 9), ("zero", 0))
@@ -495,7 +495,7 @@ def _check_reported_label_budget():
                 assert state["usage"] == fallback and f.rooms(state)["rival"] == "alpha"
                 assert attempts == [str(folders[0])] and len(gate.threads) == 1
                 assert waits and all(0 < seconds <= .1 for seconds in waits), waits
-                assert targets.isdisjoint(agents._known)
+                assert targets.isdisjoint(places._known)
             finally:
                 gate.finish()
 
@@ -504,7 +504,7 @@ def _check_reported_label_budget():
         state = f.keyed(get, "state.json", time.monotonic() + 5)
         assert state["usage"] == [claude, _reported_usage(
             None, ("beta", 9), ("gamma", 9), (root.name + "/alpha", 9))]
-        assert all(str(folder) not in agents._known for folder in folders)
+        assert all(str(folder) not in places._known for folder in folders)
 
         tick, budgets = [0], []
 
@@ -558,7 +558,7 @@ def _check_reported_cold_labels():
         saved = f.test_agents.make_repo(root, "alpha")
         fresh = f.test_agents.make_repo(root / "peer", "alpha")
         history = json.dumps({"folder": str(saved), "project": "alpha", "at": NOON, "seconds": 1}) + "\n"
-        agents.HISTORY.write_text(history)
+        places.HISTORY.write_text(history)
         x.write_log(home, "seed", _reported_turn("seed", str(fresh), "Ready"), NOON, x.spawned("absent", "Seed"))
         claude = {"provider": "claude", "limits": None}
 
@@ -569,14 +569,14 @@ def _check_reported_cold_labels():
 
         with mock.patch.object(places, "_latest", side_effect=OSError("fixture blocked history")):
             poll("No project")
-        assert not agents._known and not agents._labels and not agents._loaded[0]
+        assert not places._known and not places._labels and not places._loaded[0]
         poll("peer/alpha")
-        assert not agents._known and not agents._labels and not agents._loaded[0]
-        assert agents.HISTORY.read_text() == history
+        assert not places._known and not places._labels and not places._loaded[0]
+        assert places.HISTORY.read_text() == history
         x.write_log(home, "desk", _reported_turn("desk", str(saved), "Ready"), NOON)
         clock.return_value += 1
         f.board.refresh()
         state = f.keyed(get, "state.json", time.monotonic() + 5)
         assert f.rooms(state) == {"desk": "alpha"}
         assert state["usage"] == [claude, _reported_usage(None, ("alpha", 9), ("peer/alpha", 9))]
-        assert agents._known[str(saved)] == "alpha" and str(fresh) not in agents._known
+        assert places._known[str(saved)] == "alpha" and str(fresh) not in places._known

@@ -1,8 +1,8 @@
 """The history file: record writes stretches of work, recap reads the day back."""
 import json, time
 
+import places
 from common import _history_lines, _number, parse
-from places import _labels
 
 
 SLEEP_SECONDS = 120  # two snapshots further apart than this mean the computer slept, or nothing could be read
@@ -30,7 +30,7 @@ def record(history, before, after, now, folders=None):
     """Appends one line per main agent whose stretch of work ended since the previous snapshot."""
     def index(s):
         return {a["id"]: (a, where) for where, a in people(s)}
-    folders = _labels if folders is None else folders
+    folders = places._labels if folders is None else folders
     new, lines = index(after), []
     private = "observed" in after
     prior = before or {}

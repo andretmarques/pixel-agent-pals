@@ -158,11 +158,11 @@ def test_aged_follow_retry():
 
             stack.enter_context(_follow_fixture(reader))
             stack.enter_context(mock.patch.multiple(
-                agents, PROJECTS=root / "projects", DATA=root, PLAN=root / "plan.json", HISTORY=root / "history.jsonl", _lookup=None,
+                agents, PROJECTS=root / "projects", DATA=root, PLAN=root / "plan.json", _lookup=None,
             ))
-            stack.enter_context(mock.patch.multiple(places, HISTORY=agents.HISTORY, _loaded=[False]))
+            stack.enter_context(mock.patch.multiple(places, HISTORY=root / "history.jsonl", _loaded=[False]))
             stack.enter_context(mock.patch.dict(os.environ, {"CODEX_HOME": str(codex_home)}))
-            for cache in (agents._rooms, agents._labels, agents._known, agents.codex._cache):
+            for cache in (agents._rooms, places._labels, places._known, agents.codex._cache):
                 stack.enter_context(mock.patch.dict(cache, clear=True))
             stack.enter_context(mock.patch.object(agents, "listing", return_value=rows))
             stack.enter_context(mock.patch.object(agents, "session_info", return_value={"aged": {"nameSource": "derived"}}))
@@ -231,8 +231,8 @@ def test_an_agent_whose_command_still_runs_is_waiting():
         cmd = next(a for a in s["rooms"][0]["agents"] if a["name"] == "cmd")
         assert cmd["since"] == int(now - 3600), "waiting since the oldest command still running"
         agents._counted.clear()
-        agents.record(agents.HISTORY, s, s, s["now"] + 5)
-        assert not lines_of(agents.HISTORY), "waiting is not time worked"
+        agents.record(places.HISTORY, s, s, s["now"] + 5)
+        assert not lines_of(places.HISTORY), "waiting is not time worked"
 
 
 def test_a_command_started_long_ago_still_counts():

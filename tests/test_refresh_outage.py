@@ -11,6 +11,7 @@ from unittest import mock
 
 import agents
 import helpers
+import places
 import test_refresh_availability as f
 
 
@@ -49,12 +50,12 @@ def test_warm_discovery():
             assert len(gate.threads) == len(agents._discovery_reads.live) == 1
             assert gate.threads[0].is_alive() and gate.threads[0].daemon and not gate.release.is_set()
             lookup = agents._lookup
-            before = copy.deepcopy((f.board.shared, agents._labels, agents._rooms,
-                                    agents._counted, f.test_agents.lines_of(agents.HISTORY)))
+            before = copy.deepcopy((f.board.shared, places._labels, agents._rooms,
+                                    agents._counted, f.test_agents.lines_of(places.HISTORY)))
             gate.finish()
             assert agents._lookup is lookup
-            assert before == (f.board.shared, agents._labels, agents._rooms,
-                              agents._counted, f.test_agents.lines_of(agents.HISTORY))
+            assert before == (f.board.shared, places._labels, agents._rooms,
+                              agents._counted, f.test_agents.lines_of(places.HISTORY))
             assert f.keyed(get, "agent/desk.json", time.monotonic() + 5)["message"] == reply
         f.board.refresh()
         state = f.keyed(get, "state.json", time.monotonic() + 5)
@@ -427,7 +428,7 @@ def set_claude_status(root, sid, stamp):
 
 
 def history_rows():
-    return [e for e in f.test_agents.lines_of(agents.HISTORY) if "id" in e]
+    return [e for e in f.test_agents.lines_of(places.HISTORY) if "id" in e]
 
 
 def test_gap_retry():
