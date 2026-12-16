@@ -721,13 +721,9 @@ def seed(home):
     return inputs
 
 
-def seed_claude(home):
+def claude_inputs(home: Path, listing_path: Path) -> dict[Path, bytes]:
     case = CASES["claude"]
-    garden = home / "garden"
-    garden.mkdir()
-    claude = home / ".claude"
-    transcript = claude / "projects/invented" / f"{case.sid}.jsonl"
-    transcript.parent.mkdir()
+    transcript = listing_path.parent / "projects/invented" / f"{case.sid}.jsonl"
     end = datetime.now(timezone.utc)
     turns = (("user", "Draft a garden plan"), ("assistant", "Garden draft"),
              ("user", "Finish the garden plan"), ("assistant", case.reply))
@@ -737,11 +733,15 @@ def seed_claude(home):
         if role == "assistant":
             message["model"] = "claude-opus-5-5"
         lines.append(dict(type=role, timestamp=(end - timedelta(seconds=3 - i)).isoformat(), message=message))
-    listing = [dict(sessionId=case.sid, name=case.name, cwd=str(garden), status="idle", pid=1)]
-    inputs = {
-        transcript: "".join(json.dumps(line, separators=(",", ":")) + "\n" for line in lines).encode(),
-        claude / "listing.json": json.dumps(listing).encode(),
-    }
+    listing = [dict(sessionId=case.sid, name=case.name, cwd=str(home / "garden"), status="idle", pid=1)]
+    return {transcript: "".join(json.dumps(line, separators=(",", ":")) + "\n" for line in lines).encode(),
+            listing_path: json.dumps(listing).encode()}
+
+
+def seed_claude(home):
+    (home / "garden").mkdir()
+    inputs = claude_inputs(home, home / ".claude/listing.json")
+    next(iter(inputs)).parent.mkdir()
     write_inputs(inputs)
     return inputs
 

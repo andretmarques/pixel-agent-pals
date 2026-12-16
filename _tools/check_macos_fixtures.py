@@ -1,7 +1,6 @@
 import copy
 import ctypes
 import hashlib
-import json
 import os
 import stat
 import tempfile
@@ -164,11 +163,11 @@ def publish_claude(run, pin):
         staged_projects.mkdir()
         staged_projects_pin = pin(staged_projects, stat.S_ISDIR)
         staged_projects_fd = pinned_dir(stack, pin, staged_projects, staged_projects_pin, parent=staged_fd)
-        files = r.seed_claude(stage)
-        row, = json.loads(files.pop(staged / "listing.json"))
-        row["cwd"] = str(run.home / "garden")
         listing = staged / FINAL_LISTING
-        files[listing] = json.dumps([row]).encode()
+        files = r.claude_inputs(run.home, listing)
+        log, _ = files
+        log.parent.mkdir()
+        r.write_inputs({log: files[log]})
         with listing.open("xb") as file:
             file.write(files[listing])
         empty = run.claude_empty["listing.json"]
