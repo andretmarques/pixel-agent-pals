@@ -884,26 +884,26 @@ def build_snapshot():
         seats.append((key, a, seat.where, seat.sign))
     found, codex_names = {}, {}
     codex_home = codex_folder() if codex_home is ... else codex_home
-    codex_rows = codex.read(studio=True, snapshot_time=now, home=codex_home)
-    codex_limits, codex_totals = codex_rows.limits, codex_rows.tokens
-    if interrupted and not codex_rows:
+    studio = codex.read(studio=True, snapshot_time=now, home=codex_home)
+    codex_limits, codex_totals = studio.limits, studio.tokens
+    if interrupted and not studio.rows:
         raise interrupted
-    for sid, (base, cwd, *detail) in codex_rows.items():
+    for sid, row in studio.named_items():
         if sid in shown:
             continue  # Claude takes precedence when both readers report the same id.
-        a = {**base, "subagents": base["subagents"].copy()}
+        a = {**row.agent, "subagents": row.agent["subagents"].copy()}
         try:
-            where = _codex_project(cwd, codex_home)
+            where = _codex_project(row.cwd, codex_home)
         except Pending:
             where = UNPLACED[0]
-        if codex_totals is not None and cwd in codex_totals:
-            codex_names[cwd] = where
+        if codex_totals is not None and row.cwd in codex_totals:
+            codex_names[row.cwd] = where
         sign = a["since"] if a["state"] == "Idle" and not a["subagents"] and now - a["since"] > HOME_SECONDS else None
         seats.append(("codex:" + sid, a, where, sign))
-        found[sid] = (a, cwd, *detail)
-    roots = {"codex:" + sid: row[0] for sid, row in found.items()}
+        found[sid] = row._replace(agent=a)
+    roots = {"codex:" + sid: row.agent for sid, row in found.items()}
     for key, entry in claude_roots.items():
-        if entry is not None and entry[0]["id"] not in codex_rows:
+        if entry is not None and entry[0]["id"] not in studio.rows:
             roots[key] = entry[0]
     reports = helpers.reports(DATA, None, ACTIVE_SECONDS)
     transfers = helpers.resolve(reports, roots)
@@ -940,7 +940,7 @@ def build_snapshot():
             observed_rows.add(id(a))
             if isinstance(where, Registered):
                 registered.add(key)
-    found = codex_rows.for_detail((sid, row) for sid, row in found.items() if "codex:" + sid not in transfers)
+    found = studio.for_detail((sid, row) for sid, row in found.items() if "codex:" + sid not in transfers)
     for sid in [k for k, v in _rooms.items() if v[1] < now - KEEP_SECONDS]:  # not on one missed listing: the agent may be back
         del _rooms[sid]
     counts, limits, providers = finish(rooms)
