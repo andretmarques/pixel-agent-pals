@@ -5,6 +5,7 @@ import json
 import multiprocessing
 import os
 import stat
+import sys
 import tempfile
 import threading
 import time
@@ -512,3 +513,114 @@ def test_registry_uninstall():
                 teardown.finish()
                 uninstall.join(5)
         assert not uninstall.is_alive() and set(data.iterdir()) == {keep}
+
+
+def test_registry_uninstall_retry():
+    import pals
+    from test_pals import uninstall_fixture
+
+    for owned in (True, False):
+        with uninstall_fixture() as (data, output, stop):
+            launcher = data / "run"
+            launcher.write_bytes(b"launch")
+            outside = data.parent / "outside"
+            outside.write_bytes(b"keep target")
+            target = launcher if owned else outside
+            pals.COMMAND.symlink_to(target)
+            history = data / "history.jsonl"
+            stores = (history, data / "history.rooms.json", data / "history.jsonl.new", data / "history.rooms.json.new")
+            for path in stores:
+                path.write_bytes(b"old data")
+            keep = data / "unknown"
+            keep.write_bytes(b"keep file")
+            entry = data / "app/pals.py"
+            failure = OSError("app removal denied before deletion")
+
+            with mock.patch.object(sys, "argv", ["pals", "uninstall"]), \
+                    mock.patch.object(places, "__file__", str(entry.with_name("places.py"))):
+                with mock.patch.object(pals.shutil, "rmtree", side_effect=failure) as remove:
+                    try:
+                        pals.main()
+                    except OSError as error:
+                        assert error is failure
+                    else:
+                        raise AssertionError("uninstall swallowed the removal error")
+                    remove.assert_called_once_with(entry.parent)
+                assert output.getvalue() == ""
+                assert entry.is_file() and all(not path.exists() for path in stores)
+                assert pals.COMMAND.is_symlink(), "failed uninstall removed the command link"
+                assert pals.COMMAND.resolve(strict=True) == target.resolve(strict=True)
+                assert launcher.read_bytes() == b"launch"
+                record(history, sid="after-failure")
+                assert json.loads(history.read_bytes())["id"] == "after-failure"
+
+                pals.main()
+                with rejected():
+                    record(history, sid="after-uninstall")
+
+            assert stop.call_count == 2
+            assert output.getvalue().splitlines()[0] == "Removed the installed pixel-agent-pals app."
+            assert set(data.iterdir()) == {keep} and keep.read_bytes() == b"keep file"
+            assert outside.read_bytes() == b"keep target"
+            if owned:
+                assert not pals.COMMAND.is_symlink() and not pals.COMMAND.exists()
+            else:
+                assert pals.COMMAND.is_symlink() and pals.COMMAND.resolve(strict=True) == outside.resolve()
+
+
+def test_registry_uninstall_preserves_replaced_command():
+    import pals
+    from test_pals import uninstall_fixture
+
+    with uninstall_fixture() as (data, _, _):
+        launcher = data / "run"
+        launcher.touch()
+        pals.COMMAND.symlink_to(launcher)
+        outside = data.parent / "outside"
+        outside.write_bytes(b"outside")
+        remove_app = pals.shutil.rmtree
+
+        def replace_command(path):
+            remove_app(path)
+            assert pals.COMMAND.is_symlink(), "uninstall removed the command before app removal finished"
+            pals.COMMAND.unlink()
+            pals.COMMAND.symlink_to(outside)
+
+        with mock.patch.object(pals.shutil, "rmtree", replace_command):
+            pals.uninstall()
+        assert pals.COMMAND.is_symlink(), "uninstall unlinked the replacement command"
+        assert pals.COMMAND.resolve(strict=True) == outside.resolve()
+        assert outside.read_bytes() == b"outside" and not data.exists()
+
+
+def test_registry_uninstall_resolves_command_before_cleanup():
+    import pals
+    from test_pals import uninstall_fixture
+
+    with uninstall_fixture() as (data, output, _):
+        launcher = data / "run"
+        launcher.touch()
+        pals.COMMAND.symlink_to(launcher)
+        entry = data / "app/pals.py"
+        key = data / common.KEY_NAME
+        history = data / "history.jsonl"
+        key.write_bytes(b"key")
+        history.write_bytes(b"old work")
+        failure = PermissionError("cannot resolve command")
+        resolve = Path.resolve
+
+        def denied(path, *args, **kwargs):
+            if path == pals.COMMAND:
+                raise failure
+            return resolve(path, *args, **kwargs)
+
+        with mock.patch.object(Path, "resolve", denied):
+            try:
+                pals.uninstall()
+            except PermissionError as error:
+                assert error is failure
+            else:
+                raise AssertionError("uninstall swallowed the ownership error")
+        assert output.getvalue() == ""
+        assert pals.COMMAND.resolve(strict=True) == launcher.resolve()
+        assert entry.is_file() and key.read_bytes() == b"key" and history.read_bytes() == b"old work"

@@ -379,9 +379,8 @@ def uninstall():
     if not (DATA / "app/pals.py").exists():  # never delete from a folder the installer didn't fill
         sys.exit(f"pixel-agent-pals isn't installed in {DATA}")
     stop()
-    if COMMAND.is_symlink() and COMMAND.resolve() == LAUNCHER.resolve():
-        COMMAND.unlink()
-    for name in ("run", common.KEY_NAME, "settings.json", "log.txt", "plan.json"):
+    owned_command = COMMAND.is_symlink() and COMMAND.resolve() == LAUNCHER.resolve()
+    for name in (common.KEY_NAME, "settings.json", "log.txt", "plan.json"):
         path = DATA / name
         if path.is_symlink() or not path.is_dir():
             path.unlink(missing_ok=True)
@@ -394,6 +393,11 @@ def uninstall():
         helpers.cleanup(DATA)
         places.cleanup_history(DATA)
         shutil.rmtree(DATA / "app")
+        if owned_command and COMMAND.is_symlink() and COMMAND.resolve() == LAUNCHER.resolve():
+            COMMAND.unlink()
+        launcher = DATA / "run"
+        if launcher.is_symlink() or not launcher.is_dir():
+            launcher.unlink(missing_ok=True)
         try:
             DATA.rmdir()
         except OSError:

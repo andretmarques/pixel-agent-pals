@@ -227,7 +227,7 @@ When Pals sees both sessions and the child is working without helpers of its own
 | `pixel-agent-pals statusline` | Displays Claude Code plan limits when used as a status line. |
 | `pixel-agent-pals attach PARENT CHILD` | Reports a direct launch between Claude Code and Codex. |
 | `pixel-agent-pals stop` | Stops the studio and takes it out of login. |
-| `pixel-agent-pals uninstall` | Removes the installed app and its saved files. Lists entries left in the data folder if it can read them. If you started `pixel-agent-pals serve` in a terminal, press Ctrl+C there. If you added Pals to Claude Code’s `statusLine`, remove the Pals command or restore your previous command. |
+| `pixel-agent-pals uninstall` | Removes the installed app and its saved files. Lists entries left in the data folder if it can read them. If app removal fails before deleting any app files, you can rerun the command. If you started `pixel-agent-pals serve` in a terminal, press Ctrl+C there. If you added Pals to Claude Code’s `statusLine`, remove the Pals command or restore your previous command. |
 
 Run the install command again to update. It keeps your key, network mode and port choice unless you pass new options or the port becomes unavailable. When the studio is running, `pixel-agent-pals` shows its link without checking for tools again. Run `pixel-agent-pals start` to apply a new session folder and check which tools it finds.
 
