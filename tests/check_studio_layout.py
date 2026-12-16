@@ -891,8 +891,7 @@ def run_engine(browser, url: str, suite: str = "plates") -> None:
                 raise RuntimeError(f"fixture seed HTTP {response.status}")
             base = json.load(response)
     if suite == "fit":
-        from studio_fit import check_fit, check_matrix, fit_cases
-
+        from studio_fit import check_coordinators, check_fit, check_matrix, fit_cases
         cases = list(fit_cases())
         ids = case_ids(engine, cases, 40, "fit")
     elif suite == "bubbles":
@@ -912,7 +911,6 @@ def run_engine(browser, url: str, suite: str = "plates") -> None:
         raise ValueError(f"{engine}: unknown suite {suite}")
 
     faults, measured, observations, warnings = [], [], [], []
-
     @contextmanager
     def measure(case_id):
         tag = f"{engine} {case_id}"
@@ -939,6 +937,8 @@ def run_engine(browser, url: str, suite: str = "plates") -> None:
                 with scene(browser, url, case, state) as (page, _, _errors):
                     check_plates(page, {**case, "expected": expected})
         measured.append(tag)
+    if suite == "fit":
+        check_coordinators(browser, url, base, scene, require, measure, coverage)
     with measure("matrix"):
         coverage(measured, [case["id"] for case in cases], "matrix cases")
         if suite == "fit" and not faults:

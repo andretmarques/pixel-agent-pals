@@ -50,9 +50,9 @@ At login, the one-second Claude discovery deadline lets readable Codex logs publ
   ```
 
 - `python3 tests/check_studio_layout.py` defaults to `--plates-only` (16 cases plus the coordinator slot per engine). `--bubbles-only` checks 48 activity cases, 144 settled visits and 25 extra low-wall, cross-room and resize visits per engine.
-- `python3 tests/check_studio_layout.py --fit-only` emulates Home Screen standalone. Each engine measures 40 cases, 24 tab/standalone pairs, 24 boards and 2 call cases across 64 observations.
-- Exit codes are 0 for success, 1 for layout or coverage faults and 2 for input, setup or browser errors.
-- The separate Ubuntu [Studio layout](.github/workflows/studio-layout.yml) job must pass on the PR merge revision and main push.
+- `python3 tests/check_studio_layout.py --fit-only` emulates the Home Screen app. Per engine it records 64 observations, 40 cases, 24 tab/standalone pairs, 24 boards and 2 calls. It separately checks shared coordinator rooms.
+- Exit 0 passes. Exit 1 flags layout or coverage faults. Exit 2 flags setup, input or browser errors.
+- Ubuntu [Studio layout](.github/workflows/studio-layout.yml) must pass on the PR merge and main push.
 - `python3 pals.py demo --local` opens the demo without installing.
 - Regenerate pictures with `uv run --no-project --with playwright python _tools/pictures.py` and commit updates with visual changes.
 - `PIXEL_AGENT_PALS_HOME`, `PIXEL_AGENT_PALS_BIN` and `PIXEL_AGENT_PALS_SOURCE` override install folders or the source archive.

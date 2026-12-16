@@ -1,4 +1,5 @@
 """Measure tablet fit and the Home Screen band on the shipped Studio page."""
+from copy import deepcopy
 from itertools import combinations, product
 from math import isfinite
 
@@ -529,3 +530,336 @@ def check_matrix(observations, warnings, coverage):
     missing = sorted(set(expected) - set(warnings))
     coverage(warnings, expected, f"warning scenarios missing={missing}")
     return f"pairs={len(pairs)} boards={len(boards)} calls={len(calls)} observations={len(observations)}"
+
+
+COORDINATOR_INPUT = """
+const packedTiers = new WeakMap(), originalPack = pack;
+pack = (...args) => {
+    const fit = originalPack(...args);
+    packedTiers.set(fit, args[1]);
+    return fit;
+};
+Date.prototype.getHours = () => 12;
+"""
+
+COORDINATOR_ACCESS = """
+const leadImages = new Set();
+for (const pose of ['stand', 'walk', 'wave'])
+    for (const frame of [0, 1])
+        for (const blink of [true, false]) leadImages.add(art.mascot('lead', pose, frame, blink));
+
+const leadInk = new Map([...leadImages].map(source => {
+    const {width: w, height: h} = source;
+    const rgba = source.getContext('2d').getImageData(0, 0, w, h).data;
+    let left = w, top = h, right = 0, bottom = 0;
+    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+        if (!rgba[4 * (y * w + x) + 3]) continue;
+        left = Math.min(left, x); top = Math.min(top, y);
+        right = Math.max(right, x + 1); bottom = Math.max(bottom, y + 1);
+    }
+    return [source, [left, top, right - left, bottom - top]];
+}));
+
+window.coordinatorLayout = {
+    advance,
+    get reducedMotion() { return still.matches; },
+    motion(id) {
+        const actor = actors.get(id);
+        if (!actor) return null;
+        const {zone, x, y, path, visit, leaving} = actor;
+        return {zone, x, y, path, visit, leaving: Boolean(leaving)};
+    },
+    geometry() {
+        const root = parseFloat(getComputedStyle(document.documentElement).fontSize);
+        const stageBox = stage.getBoundingClientRect();
+        const zones = plan.zones.map(z => {
+            const plates = [], tags = [], pitches = [];
+            z.agents.forEach((a, i) => {
+                const r = nodes.get(a.id).getBoundingClientRect();
+                const box = [(r.left - stageBox.left) / plan.scale, (r.top - stageBox.top) / plan.scale,
+                    r.width / plan.scale, r.height / plan.scale];
+                (a.team ? tags : plates).push({id: a.id, box, width: r.width, seat: z.seats[i]});
+                if (!a.team && i % z.cols && !z.agents[i - 1].team)
+                    pitches.push(box[0] - plates.at(-2).box[0]);
+            });
+            return {room: [z.x, z.y, z.w, z.h], plates, tags, pitches, slot: z.slot, cols: z.cols};
+        });
+        return {zones, scale: plan.scale, minimum: Math.ceil(packedTiers.get(plan)[0] * root / plan.scale)};
+    },
+    frame(t) {
+        const draws = [], expected = [], desks = [], original = ctx.drawImage;
+        for (const z of plan.zones) z.agents.forEach((a, i) => {
+            const s = z.seats[i], actor = actors.get(a.id);
+            if (a.team) {
+                const y = actor.path.length ? actor.y : s.y + 3;
+                expected.push({id: a.id, origin: [z.x, z.y],
+                    room: [z.x, z.y, z.w, z.h], left: Math.round(actor.x - art.HALF),
+                    top: Math.round(y - 39)});
+            } else {
+                const left = Math.round(s.x - z.deskW / 2 - 1);
+                desks.push([z.x + left, z.y + s.y - 1, z.deskW + 2, plan.front + 7]);
+            }
+        });
+        ctx.drawImage = function (source, x, y, ...rest) {
+            if (leadImages.has(source)) {
+                const {e, f} = this.getTransform();
+                const index = expected.findIndex(a => a.origin[0] === e && a.origin[1] === f
+                    && a.left === x && a.top === y);
+                const match = index < 0 ? null : expected.splice(index, 1)[0];
+                const [ix, iy, iw, ih] = leadInk.get(source);
+                draws.push({id: match?.id, room: match?.room, box: [e + x, f + y, source.width, source.height],
+                    ink: [e + x + ix, f + y + iy, iw, ih]});
+            }
+            return original.call(this, source, x, y, ...rest);
+        };
+        try { draw(t); } finally { ctx.drawImage = original; }
+        return {draws, desks};
+    }
+};
+"""
+
+COORDINATOR_FRAMES = """() => Array.from({length: 121}, (_, i) => {
+    const layout = window.coordinatorLayout;
+    if (i) layout.advance(.1);
+    return layout.frame(i / 10);
+})"""
+
+
+def coordinator_fixture(base, shape):
+    state = bubble_fixture(dict(rooms=3, desks=8, activity="short", mode="ordinary"), base)
+    for room, (desks, leads) in zip(state["rooms"], shape):
+        rows = room["agents"]
+        del rows[desks:]
+        for index in range(leads):
+            thread = rows[desks - 1 if index == 0 else index]
+            lead_id = f"{thread['id'].split('-')[0]}-{8 + index}"
+            rows.append(dict(thread, id=lead_id, name=f"Coordinator {index + 1}", state="Waiting",
+                             model="Export migration coordinator" if index == 0 else "Pixel Pals",
+                             activity="", team=[thread["id"]]))
+            thread["lead"] = lead_id
+    return state
+
+
+def check_coordinator_geometry(actual, size, shape, ids, require, coverage):
+    scale, minimum = actual["scale"], actual["minimum"]
+    zones = actual["zones"]
+    plates = [p for zone in zones for p in zone["plates"]]
+    coverage([p["id"] for p in plates], ids[0], "coordinator fixture plates")
+    coverage([t["id"] for zone in zones for t in zone["tags"]], ids[1], "coordinator fixture tags")
+    if shape == ((1, 1), (8, 2), (7, 2)):
+        width = min(p["width"] for p in plates)
+        require(width >= 101.5, "coordinator-plate", f"minimum width {width:g} CSS px, expected 101.5")
+    if size == (390, 844):
+        require((scale, minimum) == (3, 63), "coordinator-tier", f"scale={scale} minimum={minimum}")
+    for zone in zones:
+        if len(zone["tags"]) < 2:
+            continue
+        x, y, width, _ = zone["room"]
+        slot, cols = zone["slot"], zone["cols"]
+        require(slot >= minimum, "coordinator-pitch", f"pitch {slot:.3f}, expected at least {minimum}")
+        require(all(abs(pitch - slot) <= 1.01 for pitch in zone["pitches"]),
+                "coordinator-pitch", f"pitch={slot} pitches={zone['pitches']}")
+        first = zone["tags"][0]["box"]
+        below = first[1] > zone["plates"][0]["box"][1]
+        if size == (360, 800):
+            require(below, "coordinator-stack", f"expected tags below desks, measured {zone}")
+        available = width if below else first[0] - x - 1
+        require(abs(available / cols - slot) <= .02, "coordinator-grid",
+                f"zone=({x},{y}) width={available} columns={cols} pitch={slot}")
+
+
+def check_coordinator_motion(frames, ids, geometry, require, coverage):
+    tags = {tag["id"]: tag["box"] for zone in geometry["zones"] for tag in zone["tags"]}
+    positions = {aid: [] for aid in ids}
+    require(len(frames) == 121, "coordinator-frames", f"measured {len(frames)} frames")
+    for number, frame in enumerate(frames):
+        draws = frame["draws"]
+        require(all(d.get("id") for d in draws), "coordinator-draw", f"unmatched draw in frame {number}")
+        coverage([d["id"] for d in draws], ids, f"coordinators drawn in frame {number}")
+        for d in draws:
+            box = d["box"]
+            require(all(isinstance(value, (int, float)) and isfinite(value) for value in box)
+                    and box[2:] == [42, 42], "coordinator-box", f"frame {number}: {d}")
+            positions[d["id"]].append(box[0])
+        for first, second in combinations(draws, 2):
+            require(not overlaps(first["box"], second["box"]), "coordinator-overlap",
+                    f"frame {number}: {first['id']} {first['box']} and {second['id']} {second['box']}")
+        for d in draws:
+            require(inside(d["box"], d["room"], 0), "coordinator-containment", f"frame {number}: {d}")
+            require(not any(overlaps(d["box"], desk) for desk in frame["desks"]),
+                    "coordinator-desk", f"frame {number}: {d}")
+            tag_x, _, tag_w, _ = tags[d["id"]]
+            center = d["box"][0] + d["box"][2] / 2
+            require(tag_x <= center <= tag_x + tag_w, "coordinator-tag",
+                    f"frame {number}: {d['id']} center={center} tag={tags[d['id']]}")
+            require(not any(overlaps(d["ink"], tag) for aid, tag in tags.items() if aid != d["id"]),
+                    "coordinator-ink", f"frame {number}: {d['id']} ink={d['ink']}")
+    for aid, xs in positions.items():
+        steps = [b - a for a, b in zip(xs, xs[1:])]
+        require(min(steps) < 0 < max(steps), "coordinator-pacing", f"{aid}: x={min(xs)} to {max(xs)}")
+
+
+def check_coordinators(browser, url, base, scene, require, measure, coverage):
+    sizes = ((1180, 820), (820, 1180), (390, 844))
+    cases = [(size, ((5, count), (5, 0), (5, 0))) for size, count in product(sizes, (2, 4))]
+    cases += [((1180, 820), ((1, 1), (8, 2), (7, 2))), ((360, 800), ((5, 4), (5, 0), (5, 0)))]
+    measured = []
+    for size, shape in cases:
+        w, h = size
+        label = f"coordinators-{w}x{h}-" + "-".join(f"{desks}+{leads}" for desks, leads in shape)
+        state = coordinator_fixture(base, shape)
+        rows = [a for room in state["rooms"] for a in room["agents"]]
+        ids = [[a["id"] for a in rows if bool(a.get("team")) is lead] for lead in (False, True)]
+        case = dict(width=w, height=h, percent=100, accessor=COORDINATOR_ACCESS, input=COORDINATOR_INPUT)
+        if size == (390, 844) and shape[0] == (5, 4):
+            with measure(f"{label}-phone-return"), scene(browser, url, case, state) as (page, current, _):
+                check_coordinator_return(page, current, state, require, phone=True)
+        with scene(browser, url, case, state) as (page, current, _):
+            actual = page.evaluate("window.coordinatorLayout.geometry()")
+            with measure(f"{label}-geometry"):
+                check_coordinator_geometry(actual, size, shape, ids, require, coverage)
+            if size in sizes and shape[1] == (5, 0):
+                with measure(f"{label}-motion"):
+                    frames = page.evaluate(COORDINATOR_FRAMES)
+                    check_coordinator_motion(frames, ids[1], actual, require, coverage)
+            if size == (390, 844) and shape[0] == (5, 4):
+                with measure(f"{label}-resize"):
+                    check_coordinator_resize(page, require)
+                with measure(f"{label}-return"):
+                    check_coordinator_return(page, current, state, require)
+                with measure(f"{label}-buttons"):
+                    check_coordinator_buttons(page, rows, require)
+        measured.append((size, shape))
+    with measure("coordinator-cases"):
+        coverage(measured, cases, "coordinator cases")
+        print(f"  coordinator cases={len(measured)} motion=6 frames_per_motion=121", flush=True)
+
+
+START_PACING = """id => {
+    const layout = window.coordinatorLayout;
+    for (let frame = 0; frame < 60 && !layout.motion(id).path.length; frame++) layout.advance(.1);
+    return layout.motion(id);
+}"""
+ADVANCE_COORDINATORS = """frames => {
+    for (let frame = 0; frame < frames; frame++) window.coordinatorLayout.advance(.1);
+}"""
+HOME_GEOMETRY = """() => window.coordinatorLayout.geometry().zones.map(z => [z.plates, z.tags])"""
+SETTLE_COORDINATOR = """visit => {
+    const layout = window.coordinatorLayout;
+    for (let frame = 0; frame < 200; frame++) {
+        const motion = layout.motion('0-8');
+        if (motion.visit === visit && !motion.path.length) return motion;
+        layout.advance(.1);
+    }
+    return layout.motion('0-8');
+}"""
+
+
+def check_coordinator_resize(page, require):
+    move = "() => window.coordinatorLayout.motion('0-8')"
+    walking = page.evaluate(START_PACING, "0-8")
+    require(walking["path"], "coordinator-resize", "expected an in-flight pace before resize")
+    page.set_viewport_size(dict(width=360, height=800))
+    page.evaluate("window.dispatchEvent(new Event('resize'))")
+    resized = page.evaluate(move)
+    require(resized["y"] != walking["y"] and not resized["path"],
+            "coordinator-resize", f"old={walking}, resized={resized}")
+    require(page.evaluate(START_PACING, "0-8")["path"], "coordinator-refresh",
+            "expected an in-flight pace before refresh")
+    page.evaluate("window.studioLayout.refresh()")
+    page.evaluate(ADVANCE_COORDINATORS, 20)
+    refreshed = page.evaluate(move)
+    require(refreshed["y"] == resized["y"] and not refreshed["path"],
+            "coordinator-refresh", f"resized={resized}, refreshed={refreshed}")
+
+
+def check_coordinator_return(page, current, state, require, *, phone=False):
+    before = page.evaluate(HOME_GEOMETRY)
+    if phone:
+        plates, tags = before[0]
+        require(len(plates) == 5 and len(tags) == 4, "coordinator-visit", "expected five desks and four tags")
+        seat = next(p["seat"] for p in plates if p["id"] == "0-4")
+        require((seat["x"], seat["y"]) == (33, 452), "coordinator-visit", f"bottom desk: {seat}")
+    move = "() => window.coordinatorLayout.motion('0-8')"
+    prior = page.evaluate(move)
+    changed = deepcopy(state)
+    changed["rooms"][0]["agents"][4]["state"] = "Waiting"
+    current[0] = changed
+    page.evaluate("window.studioLayout.refresh()")
+    started = page.evaluate(move)
+    require(started["visit"] == "check", "coordinator-visit", f"after refresh: {started}")
+    away = page.evaluate(SETTLE_COORDINATOR, "check")
+    project = state["rooms"][0]["project"]
+    require(away["visit"] == "check" and not away["path"] and away["zone"] == project,
+            "coordinator-visit", f"measured {away}")
+    if phone:
+        require((away["x"], away["y"]) == (57, 453), "coordinator-visit", f"bottom desk visit: {away}")
+    require(page.evaluate(HOME_GEOMETRY) == before, "coordinator-home", "home geometry moved during the visit")
+    home = page.evaluate(SETTLE_COORDINATOR, None)
+    tag = next(t["box"] for t in before[0][1] if t["id"] == "0-8")
+    require(not home["visit"] and not home["path"] and home["zone"] == project
+            and tag[0] <= home["x"] <= tag[0] + tag[2] and home["y"] == prior["y"],
+            "coordinator-return", f"measured {home}, tag={tag}, expected y={prior['y']}")
+    require(page.evaluate(HOME_GEOMETRY) == before, "coordinator-home", "home geometry moved on return")
+    motion_mode = "reduced => window.coordinatorLayout.reducedMotion === reduced"
+    page.emulate_media(reduced_motion="reduce")
+    page.wait_for_function(motion_mode, arg=True, polling=50)
+    page.evaluate("window.studioLayout.refresh()")
+    still = page.evaluate(move)
+    page.evaluate(ADVANCE_COORDINATORS, 100)
+    require(page.evaluate(move) == still, "coordinator-reduced-motion", f"home moved from {still}")
+    page.emulate_media(reduced_motion="no-preference")
+    page.wait_for_function(motion_mode, arg=False, polling=50)
+    departed = deepcopy(changed)
+    del departed["rooms"][0]["agents"][5]
+    tag_button = page.locator('.rooms [data-open="0-8"]')
+    try:
+        current[0] = departed
+        page.evaluate("window.studioLayout.refresh()")
+        first = page.evaluate(move)
+        require(first and not first["leaving"] and tag_button.count() == 1, "coordinator-departure",
+                f"first miss: {first}")
+        page.evaluate("window.studioLayout.refresh()")
+        second = page.evaluate(move)
+        require(second and second["leaving"], "coordinator-departure", f"second miss: {second}")
+        page.evaluate(ADVANCE_COORDINATORS, 100)
+        require(page.evaluate(move) is None and not tag_button.count(),
+                "coordinator-departure", "departed coordinator kept an actor or a tag")
+    finally:
+        current[0] = state
+        page.evaluate("window.studioLayout.refresh()")
+        page.evaluate(ADVANCE_COORDINATORS, 50)
+
+
+def check_coordinator_buttons(page, rows, require):
+    geometry = page.evaluate("window.coordinatorLayout.geometry()")
+    tags = [t for z in geometry["zones"] for t in z["tags"]]
+    plates = [p for z in geometry["zones"] for p in z["plates"]]
+    for first, second in combinations(tags + plates, 2):
+        if first in tags or second in tags:
+            require(not overlaps(first["box"], second["box"]), "coordinator-target",
+                    f"{first['id']} overlaps {second['id']}")
+    for row in rows:
+        aid = row["id"]
+        button = page.locator(f'.rooms [data-open="{aid}"]')
+        button.scroll_into_view_if_needed()
+        hit = button.evaluate("""node => {
+            const r = node.getBoundingClientRect();
+            return document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2)?.closest('button') === node;
+        }""")
+        require(hit, "coordinator-target", f"{aid}: center hit another target")
+        button.click()
+        require(page.locator("#panel-name").text_content() == row["name"],
+                "coordinator-panel", f"{aid}: wrong panel heading")
+        if row.get("team"):
+            coverage_ids = page.locator(".panel .pick").evaluate_all("nodes => nodes.map(n => n.dataset.open)")
+            require(coverage_ids == row["team"], "coordinator-panel", f"{aid}: wrong thread list {coverage_ids}")
+        page.keyboard.press("Escape")
+        button.wait_for(state="visible")
+        page.locator(".panel").wait_for(state="hidden")
+        require(button.evaluate("node => node === document.activeElement"),
+                "coordinator-focus", f"{aid}: Escape did not restore focus")
+    today = page.locator('.studio [data-open="#today"]')
+    today.click()
+    require(page.locator("#panel-name").text_content() == "Today", "coordinator-today", "Today did not open")
+    page.keyboard.press("Escape")
