@@ -780,31 +780,24 @@ def _codex_tokens(totals, names, codex_home):
     ]}
 
 
-@bounded(2)
-def build_snapshot():
-    now = time.time()
-    accepted, published = _Accepted(), _lookup
-    previous = published[0] if published else None
-    status, interrupted = "fresh", None
-    codex_home = ...
+def _collect_claude(now, previous, accepted):
+    codex_home, interrupted = ..., None
     try:
         rows = listing()
+        status = "absent" if rows is None else "fresh"
     except _ClaudeNotFound:
         codex_home = codex_folder()
         if not codex_installed(codex_home):
             raise
-        rows = None  # Claude Code's folder without its command: show Codex alone
+        rows, status = None, "absent"  # Claude Code's folder without its command: show Codex alone
     except (Pending, _ProjectsBlocked) as error:
         if isinstance(error, _ProjectsBlocked) and not getattr(previous, "seats", ()):
             raise
         status = "pending" if isinstance(error, Pending) else "blocked"
         interrupted, rows = error, None
-    here = rows is not None
-    if not here and interrupted is None:
-        status = "absent"
-    sessions = session_info() if here else {}
-    rooms, home, recent, retry = {}, [], set(), set()
-    leads = recent_leads(now, recent) if here else {}  # an empty listing still calls it: it prunes _places
+    recent, retry = set(), set()
+    sessions = session_info() if status == "fresh" else {}
+    leads = recent_leads(now, recent) if status == "fresh" else {}  # an empty listing still calls it: it prunes _places
     listed = [(agent, _listed_log(rows, agent["sessionId"])) for agent in rows or ()]
     gone = replaced([log for _, log in listed])
     accepted.seats = list(getattr(previous, "seats", ())) if interrupted else []
@@ -840,6 +833,48 @@ def build_snapshot():
                                           log is not None, fields, _background(agent, now, seen)))
     accepted.leads = getattr(previous, "leads", {}) if interrupted else {
         seat.row["lead"]: lead_names.get(seat.row["lead"]) for seat in accepted.seats if seat.row["lead"]}
+
+    def finish(rooms):
+        if status == "fresh":
+            keep = {log for _, log in listed if log is not None}
+            with _naming:
+                for log in _names.keys() - keep:
+                    del _names[log]
+            prune_leads(keep | recent)
+            with _checkpoints:
+                paths = list(_followed)
+            for log in paths:
+                changed = modified(log)
+                if now - changed > KEEP_SECONDS:
+                    # Forget deleted logs immediately and keep short ones that this refresh can resume.
+                    with _checkpoints:
+                        f = _followed.get(log)
+                        if f is not None and (not changed or (not f.lock.locked() and f.offset < READ and (not f.offset or log not in retry))):
+                            _followed.pop(log)
+            with _checkpoints:
+                for _, log in listed:
+                    with suppress(KeyError):
+                        _followed.move_to_end(log)
+                completed = [(log, f) for log, f in _followed.items() if f.whole]
+                excess = max(0, len(completed) - FOLLOWED_LIMIT)
+                # A reader that takes a lock now must check membership before reading.
+                idle = (log for log, f in completed if not f.lock.locked())
+                for log in itertools.islice(idle, excess):
+                    _followed.pop(log)
+                    _digests.pop(log, None)
+        with_leads(rooms, accepted.leads)
+        limits = plan(now) if status == "fresh" else None
+        return (None, limits, [{"provider": "claude", "limits": limits}]) if status == "fresh" else (
+            tokens(now, here=False), limits, [])
+    return status, interrupted, codex_home, finish
+
+
+@bounded(2)
+def build_snapshot():
+    now = time.time()
+    accepted, published = _Accepted(), _lookup
+    previous = published[0] if published else None
+    status, interrupted, codex_home, finish = _collect_claude(now, previous, accepted)
     seats, claude_roots, shown = [], {}, set()
     for seat in accepted.seats:
         a = {**seat.row, "subagents": seat.row["subagents"].copy()}
@@ -848,15 +883,12 @@ def build_snapshot():
         shown.add(a["id"])
         seats.append((key, a, seat.where, seat.sign))
     found, codex_names = {}, {}
-    if codex_home is ...:
-        codex_home = codex_folder()
-    # The live poll thread collects Codex rows. HTTP details use the published rows.
+    codex_home = codex_folder() if codex_home is ... else codex_home
     codex_rows = codex.read(studio=True, snapshot_time=now, home=codex_home)
     codex_limits, codex_totals = codex_rows.limits, codex_rows.tokens
     if interrupted and not codex_rows:
         raise interrupted
-    for sid, row in codex_rows.items():
-        base, cwd, *detail = row
+    for sid, (base, cwd, *detail) in codex_rows.items():
         if sid in shown:
             continue  # Claude takes precedence when both readers report the same id.
         a = {**base, "subagents": base["subagents"].copy()}
@@ -889,8 +921,8 @@ def build_snapshot():
         if parent in claude_roots:
             _wait_for(a, *claude_roots[parent][1])
     observed_rows, registered = set(), set()
-    observed_keys = {key for key, *_ in seats if here or key.startswith("codex:")}
-    accepted.panels = {}
+    observed_keys = {key for key, *_ in seats if status == "fresh" or key.startswith("codex:")}
+    rooms, home, accepted.panels = {}, [], {}
     for seat, (key, a, _, _) in zip(accepted.seats, seats):
         if key not in transfers:
             accepted.append((seat.listing, a["subagents"]))
@@ -908,44 +940,13 @@ def build_snapshot():
             observed_rows.add(id(a))
             if isinstance(where, Registered):
                 registered.add(key)
-    found = codex_rows.for_detail((sid, row) for sid, row in found.items()
-                                  if "codex:" + sid not in transfers)
+    found = codex_rows.for_detail((sid, row) for sid, row in found.items() if "codex:" + sid not in transfers)
     for sid in [k for k, v in _rooms.items() if v[1] < now - KEEP_SECONDS]:  # not on one missed listing: the agent may be back
         del _rooms[sid]
-    if here:
-        keep = {log for _, log in listed if log is not None}
-        with _naming:
-            for log in _names.keys() - keep:
-                del _names[log]
-        prune_leads(keep | recent)
-        with _checkpoints:
-            paths = list(_followed)
-        for log in paths:
-            changed = modified(log)
-            if now - changed > KEEP_SECONDS:
-                # Forget deleted logs immediately and keep short ones that this refresh can resume.
-                with _checkpoints:
-                    f = _followed.get(log)
-                    if f is not None and (not changed or (not f.lock.locked() and f.offset < READ and (not f.offset or log not in retry))):
-                        _followed.pop(log)
-        with _checkpoints:
-            for _, log in listed:
-                with suppress(KeyError):
-                    _followed.move_to_end(log)
-            completed = [(log, f) for log, f in _followed.items() if f.whole]
-            excess = max(0, len(completed) - FOLLOWED_LIMIT)
-            # A reader that takes a lock now must check membership before reading.
-            idle = (log for log, f in completed if not f.lock.locked())
-            for log in itertools.islice(idle, excess):
-                _followed.pop(log)
-                _digests.pop(log, None)
-    with_leads(rooms, accepted.leads)
-    state = {"now": now, "today": None, "tokens": None if here else tokens(now, here=False), "plan": plan(now) if here else None,
-             "home": sorted(home, key=lambda a: a["name"].lower()),
-             "rooms": [{"project": name, "agents": people} for name, people in sorted(rooms.items(), key=lambda r: r[0].lower())]}
-    state["usage"] = []
-    if here:
-        state["usage"].append({"provider": "claude", "limits": state["plan"]})
+    counts, limits, providers = finish(rooms)
+    state = {"now": now, "today": None, "tokens": counts, "plan": limits, "home": sorted(home, key=lambda a: a["name"].lower()),
+             "rooms": [{"project": name, "agents": people} for name, people in sorted(rooms.items(), key=lambda r: r[0].lower())],
+             "usage": providers}
     if codex_limits or codex_totals is not None:
         usage = {"provider": "codex", "limits": codex_limits}
         if codex_totals is not None:

@@ -212,6 +212,83 @@ def test_warm_outcomes():
         assert get("agent/desk.json", time.monotonic() + 5)[0] == 404
 
 
+def test_refresh_cleanup_order():
+    with f.studio() as (root, home, _, _):
+        f.log(home, "desk", root)
+        with denied(), mock.patch.object(agents.codex, "read", wraps=agents.codex.read) as read:
+            try:
+                agents.build_snapshot()
+            except agents._ProjectsBlocked:
+                read.assert_not_called()
+            else:
+                raise AssertionError("cold blocked discovery must stop the refresh")
+
+    with f.studio():
+        pending = agents.Pending("discovery pending")
+        with mock.patch.object(agents, "listing", side_effect=pending):
+            try:
+                agents.build_snapshot()
+            except agents.Pending as error:
+                assert error is pending
+            else:
+                raise AssertionError("pending discovery without Codex rows must escape")
+
+    with f.studio() as (root, home, run, _):
+        f.claude_log(root, run, root, [f.test_agents.text("Saved reply")])
+        f.log(home, "desk", root)
+        agents.snapshot()
+        deleted = (root / "deleted-first.jsonl", root / "deleted-second.jsonl")
+        for path in deleted:
+            agents._followed[path] = agents._Followed()
+        before = list(agents._followed.items())
+
+        for error in (agents.Pending(), agents._ProjectsBlocked()):
+            with mock.patch.object(agents, "listing", side_effect=error):
+                state = agents.snapshot()
+            assert list(agents._followed.items()) == before
+            assert set(f.rooms(state)) == {"claude-desk", "desk"}
+        with mock.patch.object(agents, "listing", return_value=None):
+            state = agents.snapshot()
+        assert list(agents._followed.items()) == before
+        assert set(f.rooms(state)) == {"desk"}
+
+        run.return_value.stdout = "[]"
+        agents._rooms["old"] = ("app", 0)
+        failed = RuntimeError("detail assembly failed")
+        with mock.patch.object(agents.codex._StudioRows, "for_detail", side_effect=failed):
+            try:
+                agents.snapshot()
+            except RuntimeError as error:
+                assert error is failed
+            else:
+                raise AssertionError("failed detail assembly must escape")
+        assert list(agents._followed.items()) == before, "failed detail assembly changed Claude checkpoints"
+        assert "old" in agents._rooms
+
+        events = []
+        prune_leads, with_leads, plan = agents.prune_leads, agents.with_leads, agents.plan
+
+        def prune(keep):
+            events.append("prune")
+            assert "old" not in agents._rooms
+            assert all(path in agents._followed for path in deleted)
+            return prune_leads(keep)
+
+        def leads(rooms, labels):
+            events.append("leads")
+            assert all(path not in agents._followed for path in deleted)
+            return with_leads(rooms, labels)
+
+        def limits(now):
+            events.append("plan")
+            return plan(now)
+
+        with mock.patch.multiple(agents, prune_leads=prune, with_leads=leads, plan=limits):
+            state = agents.snapshot()
+        assert events == ["prune", "leads", "plan"]
+        assert state["usage"][0] == {"provider": "claude", "limits": None}
+
+
 def assert_link(get, parent, child, attached):
     h = f.test_helpers
     parent_panel = panel(get, h.sid(parent))
