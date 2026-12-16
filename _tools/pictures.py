@@ -406,7 +406,7 @@ def main():
     OUT.mkdir()
     only = sys.argv[1:]
     with sync_playwright() as p, closing(p.chromium.launch(
-        channel="chromium", args=["--disable-gpu"]
+        channel="chromium", args=["--disable-gpu", "--disable-lcd-text"]
     )) as browser:
         save = lambda page, name, **k: page.screenshot(path=OUT / f"{name}.png", **k)
         if not only or "stills" in only:
