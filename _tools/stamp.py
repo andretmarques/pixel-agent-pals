@@ -4,8 +4,8 @@ import hashlib, json
 from pathlib import Path
 from agents import HOME_SECONDS  # decides who went home in the pictures
 
-SOURCES = ("web/*", "agents.py", "codex.py", "codex_index.py", "common.py", "demo.py", "helpers.py",
-           "history.py", "leads.py", "places.py", "qr.py", "server.py", "_tools/pictures.*")
+SOURCES = ("web/*", "agents.py", "codex.py", "codex_discovery.py", "codex_index.py", "common.py",
+           "demo.py", "helpers.py", "history.py", "leads.py", "places.py", "qr.py", "server.py", "_tools/pictures.*")
 KINDS = (".css", ".js", ".html", ".py", ".json", ".png", ".gif", ".svg", ".woff2")  # any other file is a leftover, such as .DS_Store or an editor's backup
 COMMAND = "uv run --no-project --with playwright python _tools/pictures.py"
 

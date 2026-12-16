@@ -89,6 +89,8 @@ Pals accepts `sh`, `bash`, `dash` and `zsh` with `-c` or `-lc` and one script ar
 
 Native Codex helpers follow their recorded parent, including through another helper, while their logs are at most 120 seconds old. An active helper keeps an idle parent at its desk. A launcher can [report a helper from the other tool](#show-a-helper-from-the-other-tool).
 
+Pals checks active Codex logs on every refresh. A resumed older session can take until the next full check to appear. Pals starts a full check on the first Codex poll that begins at least 30 seconds after the previous full check started. If Codex polls start no more than 10 seconds apart, discovery starts within 40 seconds. Pals waits 10 seconds after each refresh before starting another, so slow refreshes and interruptions can extend that wait. Processing the logs and updating the browser take additional time.
+
 ![In the recipe-box room, Sonnet Bea is under the Codex desk and Luna Tess is under the Claude Code desk](docs/mixed.png)
 
 *Bea helps the Codex session convert cups to grams. Tess helps the Claude Code session import recipes. [Report a helper from a launcher](#show-a-helper-from-the-other-tool).*
