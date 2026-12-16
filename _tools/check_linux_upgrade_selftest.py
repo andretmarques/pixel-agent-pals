@@ -132,6 +132,7 @@ def test_modes(runtime):
         if mode != "codex":
             expected = f"{account.home}/.fixture-bin:{expected}"
         assert env["PATH"] == expected
+        assert set(env) == {"HOME", "USER", "LOGNAME", "PATH", "XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS"}
         with patch.object(sys, "argv", ["check.py", switch, str(account.uid)]), \
                 patch.object(sys, "platform", "linux"), patch.dict(os.environ, env, clear=True), \
                 patch.object(os, "getuid", return_value=account.uid), patch.object(os, "geteuid", return_value=account.uid), \
@@ -181,7 +182,7 @@ def test_linux_publication(r):
             home = Path(root)
             (home / ".claude").mkdir()
             marker = home / ".claude/listing-called"
-            marker.write_bytes(b"called\n")
+            marker.write_bytes(b"called 40000\n")
             deadline = time.monotonic() + 25
 
             def fetch(port, key, path, limit, status=200):
@@ -223,8 +224,8 @@ def test_linux_publication(r):
                 baseline = worker["listing"](r)
                 if fault != "missing marker":
                     with marker.open("ab") as output:
-                        output.write(b"called\n")
-                action = lambda: worker["health"](r, 23456, "A" * 22, deadline, baseline)
+                        output.write(b"called 40000\n")
+                action = lambda: worker["health"](r, 23456, "A" * 22, deadline, baseline, 40000)
                 if fault in (None, "empty first"):
                     action()
                     assert denied == list(paths)
@@ -255,7 +256,7 @@ def upgrade_scenario(r, phase=None, probe=None, fault=None):
         bus = stack.enter_context(r.socket.socket(r.socket.AF_UNIX))
         bus.bind(str(runtime / "bus"))
         stack.enter_context(patch.object(r.Account, "runtime", runtime))
-        env = r.fixture_env(account, "both")
+        env = r.fixture_env(account, "upgrade")
         for obj, name, value in ((Path, "home", lambda: home), (r, "command_env", env)):
             stack.enter_context(patch.object(obj, name, value))
         stack.enter_context(patch.dict(os.environ, env, clear=True))
@@ -264,8 +265,9 @@ def upgrade_scenario(r, phase=None, probe=None, fault=None):
         inputs.update(r.seed_claude(home))
         inputs.update(r.seed(home))
         marker = home / ".claude/listing-called"
-        marker.write_bytes(b"called\n")
+        marker.write_bytes(b"called 40000\n")
         data, cli, fragment, wants = r.service_paths(home)
+        data.parent.mkdir(parents=True)
         key = data / "key"
         settings = data / "settings.json"
         port = 23456
@@ -288,6 +290,11 @@ def upgrade_scenario(r, phase=None, probe=None, fault=None):
                 target.symlink_to(home / "upgrade-1.tar.gz")
             elif fault == "archive hardlink":
                 os.link(target, home / "extra")
+            elif fault in ("file parent first", "file parent last"):
+                members = (("parent", b"file"), ("PARENT/child", b"child"))
+                body = release(b"new", members if fault == "file parent first" else members[::-1])
+                target.write_bytes(body)
+                receipts[2] = digest(body).encode()
             else:
                 body = payloads[0] if fault == "repeated archive" else release(b"new", (("link", None),))
                 target.write_bytes(body)
@@ -297,7 +304,7 @@ def upgrade_scenario(r, phase=None, probe=None, fault=None):
                     (home / f"upgrade-{index}.tar.gz").write_bytes(body)
                     receipts[index] = digest(body).encode()
         calls, fired = [], []
-        in_guard = False
+        in_guard = unit_checked = False
         processes = set()
         clock = [0]
         pid = 0
@@ -321,13 +328,18 @@ def upgrade_scenario(r, phase=None, probe=None, fault=None):
             elif fault == "extra command":
                 (home / ".fixture-bin/curl").touch()
             elif fault == "marker":
-                marker.write_bytes(b"called\nX")
+                marker.write_bytes(b"called 40000\nX")
             elif fault == "hardlink":
                 os.link(files[1], home / "extra-link")
             elif fault == "app.new":
                 (data / "app.new").mkdir(parents=True)
             elif fault == "script":
                 (home / "upgrade-2.sh").write_bytes(b"drift")
+            elif fault == "installation ancestor":
+                data.parent.rename(data.parent.with_name("old-share"))
+                data.parent.mkdir()
+            elif fault == "installation target":
+                data.mkdir()
             elif fault == "app":
                 (data / "app/pals.py").write_bytes(b"wrong")
             elif fault == "mode":
@@ -347,8 +359,13 @@ def upgrade_scenario(r, phase=None, probe=None, fault=None):
 
         def track(name, func):
             def wrapped(*args, **kwargs):
-                nonlocal in_guard
+                nonlocal in_guard, unit_checked
                 inject(name)
+                if name == "guard" and len(calls) == 1 and fault == "old listing":
+                    with marker.open("ab") as output:
+                        output.write(f"called {pid}\n".encode())
+                if name == "guard":
+                    unit_checked = False
                 before = in_guard
                 in_guard = in_guard or name == "guard"
                 try:
@@ -358,7 +375,7 @@ def upgrade_scenario(r, phase=None, probe=None, fault=None):
             return wrapped
 
         def command(*args, **kwargs):
-            nonlocal pid
+            nonlocal pid, unit_checked
             if args[0] == "/bin/sh":
                 index = len(calls) + 1
                 calls.append(index)
@@ -410,7 +427,8 @@ def upgrade_scenario(r, phase=None, probe=None, fault=None):
                 status = b"active\n" if args[2] == "is-active" else b"enabled\n"
                 return CompletedProcess(args, 0, status)
             assert args[2] == "show", args
-            if in_guard and "--property=LoadState" in args:
+            if in_guard and ("--property=LoadState" in args or args[-2] == "--property=MainPID"):
+                unit_checked = True
                 inject("guard unit")
             return CompletedProcess(args, 0, "".join(f"{name}={value}\n" for name, value in {
                 "LoadState": "loaded" if processes else "not-found", "ActiveState": "active" if processes else "inactive",
@@ -450,8 +468,9 @@ def upgrade_scenario(r, phase=None, probe=None, fault=None):
             if status == 404:
                 return "", b""
             if path == "state.json":
-                with marker.open("ab") as output:
-                    output.write(b"called\n")
+                if fault != "old listing" or pid == 40001:
+                    with marker.open("ab") as output:
+                        output.write(f"called {pid}\n".encode())
                 body = dict(now=1, home=[], rooms=[dict(agents=[dict(id=case.sid, family=case.family, name=case.name)
                              for case in r.CASES.values()])])
             else:
@@ -474,6 +493,14 @@ def upgrade_scenario(r, phase=None, probe=None, fault=None):
         stack.enter_context(patch.dict(namespace, load_checks=lambda _: checks))
         for name in ("guard", "identity"):
             stack.enter_context(patch.dict(namespace, {name: track(name, namespace[name])}))
+        real_inputs = namespace["inputs_unchanged"]
+
+        def scan(*args):
+            real_inputs(*args)
+            if in_guard and unit_checked:
+                inject("final source scan")
+
+        stack.enter_context(patch.dict(namespace, inputs_unchanged=scan))
         stack.enter_context(redirect_stdout(StringIO()))
         yield lambda: upgrade(r, account, receipts), calls, fired
 
@@ -487,6 +514,32 @@ def test_upgrade_handoffs(r):
     with upgrade_scenario(r) as (action, calls, fired):
         action()
         assert calls == [1, 2, "uninstall"] and not fired
+
+
+def check_late_handoff(r, phase, probe, fault):
+    with upgrade_scenario(r, phase, probe, fault) as (action, calls, fired):
+        try:
+            action()
+        except (RuntimeError, ValueError, TimeoutError, OSError):
+            pass
+        assert fired == [(phase, probe)]
+        assert calls == [1, 2][:phase], f"{fault} reached a destructive command at handoff {phase}"
+
+
+def test_late_installation_paths(r):
+    for fault in ("installation ancestor", "installation target"):
+        check_late_handoff(r, 0, "guard unit", fault)
+    check_late_handoff(r, 0, "final source scan", "installation target")
+
+
+def test_late_manager(r):
+    for phase in range(3):
+        check_late_handoff(r, phase, "guard unit", "manager")
+
+
+def test_late_payload(r):
+    for phase in (1, 2):
+        check_late_handoff(r, phase, "final source scan", "app")
 
 
 def test_linux_transition(r):
@@ -510,6 +563,22 @@ def test_linux_transition(r):
                 assert calls == [1, 2][:phase] and fired == [(phase, probe)], (fault, calls, fired)
 
 
+def test_replacement_listing(r):
+    with upgrade_scenario(r, fault="old listing") as (action, calls, _):
+        rejects(action)
+        assert calls == [1, 2]
+
+
+def test_archive_file_parent(r):
+    for fault in ("file parent first", "file parent last"):
+        with upgrade_scenario(r, probe="archive preparation", fault=fault) as (action, calls, _):
+            try:
+                action()
+            except (RuntimeError, KeyError):
+                pass
+            assert not calls, f"{fault} reached an installer"
+
+
 def test_archive_worker(r):
     for fault in ("short digest", "extra digest", "wrong input digest", "wrong archive digest", "repeated archive",
                   "swapped archives", "archive link", "archive hardlink", "unsafe archive"):
@@ -529,16 +598,18 @@ def test_archive_dispatch(r, *, retirement=False):
     account = r.Account("fixture", 28000, Path("/home/fixture"))
     inputs = b"d" * 64
     primary_cases = ("full", "shallow", "wrong HEAD", "wrong commit", "bad archive", "swapped archives",
-                     "repeated archive", "failed fetch", "large fetch", "inactive manager", "bad receipt", "child failure")
+                     "repeated archive", "failed fetch", "large fetch", "inactive manager", "bad receipt", "child failure",
+                     "unknown failure", "out of order failure", "zero exit failure", "nonzero complete")
     retirement_cases = (
-        (case, retire_error) for case in ("full", "child timeout", "interrupt", "child failure")
+        (case, retire_error) for case in ("full", "child timeout", "interrupt", "child failure", "nonzero complete")
         for retire_error in (None, RuntimeError("retire"))
     )
     for case, retire_error in retirement_cases if retirement else ((case, None) for case in primary_cases):
         requested, fetched, attempted = [], [], []
         shallow = case in ("shallow", "failed fetch", "large fetch")
         valid = case in ("full", "shallow")
-        dispatches = case in ("full", "shallow", "bad receipt", "child failure", "child timeout", "interrupt")
+        dispatches = case in ("full", "shallow", "bad receipt", "child failure", "unknown failure",
+                              "out of order failure", "zero exit failure", "nonzero complete", "child timeout", "interrupt")
         child_error = {
             "child timeout": subprocess.TimeoutExpired(("private-marker",), 110, output=b"private-marker"),
             "interrupt": KeyboardInterrupt(),
@@ -590,7 +661,17 @@ def test_archive_dispatch(r, *, retirement=False):
         result = b"".join(f"pass {stage} 0.001s\n".encode() for stage in worker["UPGRADE_STAGES"])
         if case == "bad receipt":
             result += b"private-marker\n"
-        child = CompletedProcess((), int(case == "child failure"), result, b"private-marker")
+        failed = {
+            "child failure": b"fail upgrade replacement\nfail upgrade teardown\nprivate-marker\n",
+            "unknown failure": b"fail private-marker\nfail upgrade replacement\n",
+            "out of order failure": b"fail upgrade teardown\nfail upgrade replacement\n",
+            "zero exit failure": b"fail upgrade replacement\n",
+        }
+        if case in failed:
+            result = b"pass upgrade first 0.001s\n" + failed[case]
+        failure = b"fail upgrade replacement\n" if case == "child failure" else b""
+        nonzero = case == "nonzero complete" or (case in failed and case != "zero exit failure")
+        child = CompletedProcess((), int(nonzero), result, b"private-marker")
         output = StringIO()
 
         def dispatch(*args, **options):
@@ -617,7 +698,7 @@ def test_archive_dispatch(r, *, retirement=False):
                 try:
                     r.exercise(account, b"archive", "both")
                 except BaseException as error:
-                    if case == "child failure":
+                    if nonzero:
                         assert type(error) is RuntimeError and error is not retire_error
                     else:
                         assert error is expected
@@ -633,7 +714,7 @@ def test_archive_dispatch(r, *, retirement=False):
             assert child_call.call_args.args == (account, r.PYTHON, "-IB", str(account.home / "check.py"),
                                                 "--upgrade", str(account.uid))
             assert child_call.call_args.kwargs == dict(
-                mode="both", timeout=110, data=b" ".join((inputs, *(digest(body).encode() for body in bodies))),
+                mode="upgrade", timeout=110, data=b" ".join((inputs, *(digest(body).encode() for body in bodies))),
                 check=False,
             )
             assert requested == list(revisions)
@@ -647,14 +728,59 @@ def test_archive_dispatch(r, *, retirement=False):
             assert ("pass fixture" in rendered) == valid
             assert ("pass retirement" in rendered) == (retire_error is None)
             assert "private-marker" not in rendered and inputs.decode() not in rendered
+            assert [line for line in rendered.splitlines() if line.startswith("fail upgrade")] == failure.decode().splitlines()
         else:
-            assert output.getvalue().encode() == (result if valid else b"")
+            assert output.getvalue().encode() == (result if valid else failure), case
+
+
+def test_upgrade_startup(r):
+    account = r.Account("pals0123456789ab", 28765, Path("/home/pals0123456789ab"))
+    probe = """
+import importlib.util
+import os
+import sys
+from types import SimpleNamespace
+from unittest.mock import patch
+
+# macOS adds this before Python starts. Leave Python's locale changes visible.
+if sys.platform == "darwin":
+    os.environ.pop("__CF_USER_TEXT_ENCODING", None)
+path, switch, uid = sys.argv[1:]
+spec = importlib.util.spec_from_file_location("fixture_check", path)
+r = sys.modules[spec.name] = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(r)
+account = r.Account(os.environ["USER"], int(uid), r.Path(os.environ["HOME"]))
+record = SimpleNamespace(pw_name=account.name, pw_dir=str(account.home))
+with patch.object(sys, "argv", [path, switch, uid]), patch.object(sys, "platform", "linux"), \
+        patch.object(os, "getuid", return_value=account.uid), patch.object(os, "geteuid", return_value=account.uid), \
+        patch.object(r.pwd, "getpwuid", return_value=record), patch.object(os, "chdir"), \
+        patch.object(r, "lookup", return_value=account), patch.object(r, "run") as bus, \
+        patch.object(r.runpy, "run_path", return_value={"upgrade": lambda *_: print("loaded")}):
+    result = r.main()
+    if result == 0:
+        bus.assert_called_once_with(r.SYSTEMCTL, "--user", "show-environment")
+    sys.exit(result)
+"""
+
+    def start(*args, **options):
+        boundary = args.index("-i") + 1
+        child = args.index(r.PYTHON, boundary)
+        assert args[child:] == (r.PYTHON, "-IB", str(account.home / "check.py"), "--upgrade", str(account.uid))
+        env = dict(item.split("=", 1) for item in args[boundary:child])
+        return subprocess.run((sys.executable, "-IB", "-c", probe, r.__file__, *args[-2:]),
+                              env=env, input=options["data"], capture_output=True, timeout=10)
+
+    data = b" ".join(part * 64 for part in (b"a", b"b", b"c"))
+    with patch.object(r, "lookup", return_value=account), patch.object(r, "run", side_effect=start):
+        result = r.as_fixture(account, r.PYTHON, "-IB", str(account.home / "check.py"), "--upgrade", str(account.uid),
+                              mode="upgrade", data=data)
+    assert result.returncode == 0 and result.stdout == b"loaded\n", result.stdout
 
 
 def test_upgrade_entry(r):
     account = r.Account("pals0123456789ab", 28765, Path("/home/pals0123456789ab"))
     record = SimpleNamespace(pw_name=account.name, pw_dir=str(account.home))
-    env = r.fixture_env(account, "both")
+    env = r.fixture_env(account, "upgrade")
     correct = b" ".join(value * 64 for value in (b"a", b"b", b"c"))
     for fault in (None, "mode", "uid", "home", "PATH", "extra env", "bus", "short digest", "extra digest"):
         args = ["check.py", "--upgrade", str(account.uid)]
@@ -702,9 +828,15 @@ def run(r):
     test_upgrade_route(r)
     test_modes(r)
     test_linux_publication(r)
+    test_replacement_listing(r)
     test_upgrade_handoffs(r)
+    test_late_installation_paths(r)
+    test_late_manager(r)
+    test_late_payload(r)
     test_linux_transition(r)
     test_archive_dispatch(r)
     test_archive_worker(r)
+    test_archive_file_parent(r)
     test_upgrade_entry(r)
+    test_upgrade_startup(r)
     test_upgrade_retirement(r)

@@ -320,11 +320,12 @@ def provision(account: Account) -> None:
 
 def fixture_env(account, mode=None):
     path = f"{account.home}/.local/bin:{SYSTEM_PATH}"
-    if mode in ("claude", "both"):
+    if mode in ("claude", "both", "upgrade"):
         path = f"{account.home / CLAUDE_FIXTURE_BIN}:{path}"
     return {
         "HOME": str(account.home), "USER": account.name, "LOGNAME": account.name,
         "PATH": path,
+        **({"LC_ALL": "C.UTF-8"} if mode == "upgrade" else {}),
         "XDG_RUNTIME_DIR": str(account.runtime),
         "DBUS_SESSION_BUS_ADDRESS": f"unix:path={account.runtime}/bus",
     }
@@ -661,7 +662,7 @@ def prepare_claude(home):
             b'[ "$#" = 2 ] && [ "$1" = agents ] && [ "$2" = --json ] || exit 64\n'
             b'cd "$HOME/.claude" || exit 1\n'
             b'/bin/cat listing.json || exit 1\n'
-            b'printf "called\\n" >> listing-called\n')
+            b'printf "called %s\\n" "$PPID" >> listing-called\n')
     stub.write_bytes(body)
     stub.chmod(0o700)
     require(shutil.which("claude") == str(stub))
@@ -784,7 +785,7 @@ def observe(port: int, key: str, archive: Path, cases: tuple[Case, ...]) -> dict
         if case is CASES["claude"]:
             claude = home / ".claude"
             marker = claude / "listing-called"
-            require(present(marker) and marker.read_bytes().startswith(b"called\n"))
+            require(present(marker) and re.fullmatch(rb"(called [1-9][0-9]*\n)+", marker.read_bytes()))
             require((claude / "listing.json").read_bytes() == b"[]" and not any((claude / "projects").iterdir()))
             require(not any((home / ".codex").iterdir()) if both else not present(home / ".codex"))
             for path in detail_paths:
@@ -953,7 +954,7 @@ def main():
             require(re.fullmatch(r"pals[a-f0-9]{12}", record.pw_name)
                     and Path.home() == Path(record.pw_dir) == Path("/home") / record.pw_name)
             account = Account(record.pw_name, uid, Path(record.pw_dir))
-            mode = {"--mixed": "codex", "--upgrade": "both", **{flag: mode for mode, flag in FIXTURE_SWITCHES.items()}}[switch]
+            mode = {"--mixed": "codex", "--upgrade": "upgrade", **{flag: mode for mode, flag in FIXTURE_SWITCHES.items()}}[switch]
             env = fixture_env(account, mode)
             require(all(os.environ.get(name) == value for name, value in env.items()))
             command_env.update(env)

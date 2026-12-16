@@ -11,13 +11,13 @@ from tempfile import TemporaryDirectory
 UPGRADE_STAGES = ("upgrade first", "upgrade replacement", "upgrade teardown")
 
 
-def timings(r, result, labels, *, progress=False, inputs=False):
+def timings(r, result, labels, *, progress=False, inputs=False, report_failure=False):
     lines = result.stdout.split(b"\n")
     elapsed = []
     for label, line in zip(labels, lines):
         match = re.fullmatch(rb"pass " + label.encode() + rb" ([0-9]{1,3}\.[0-9]{3})s", line)
         if not match:
-            if progress and line == b"fail " + label.encode():
+            if (progress or (report_failure and result.returncode)) and line == b"fail " + label.encode():
                 print(f"fail {label}", flush=True)
             break
         elapsed.append(match[1].decode())
@@ -97,5 +97,5 @@ def upgrade(r, account, digest):
     r.require(r.manager_state(account, deadline) == b"active\n")
     r.remaining(deadline, 90)
     result = r.as_fixture(account, r.PYTHON, "-IB", str(account.home / "check.py"), "--upgrade", str(account.uid),
-                          mode="both", data=b" ".join(hashes), timeout=110, check=False)
-    timings(r, result, UPGRADE_STAGES)
+                          mode="upgrade", data=b" ".join(hashes), timeout=110, check=False)
+    timings(r, result, UPGRADE_STAGES, report_failure=True)

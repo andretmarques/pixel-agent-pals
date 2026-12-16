@@ -33,11 +33,11 @@ def pin(r, path, kind):
 def listing(r):
     path = Path.home() / ".claude/listing-called"
     entry = pin(r, path, stat.S_IFREG)
-    r.require(re.fullmatch(rb"(called\n)+", entry[4]))
+    r.require(re.fullmatch(rb"(called [1-9][0-9]*\n)+", entry[4]))
     return entry
 
 
-def health(r, port, key, deadline, baseline):
+def health(r, port, key, deadline, baseline, pid):
     cases = r.CASES["claude"], r.CASES["codex"]
     while True:
         row = r.state(port, key, deadline, cases[0])
@@ -51,7 +51,7 @@ def health(r, port, key, deadline, baseline):
     r.remaining(deadline, 25)
     current = listing(r)
     r.require(current[:4] == baseline[:4] and current[4].startswith(baseline[4])
-              and len(current[4]) > len(baseline[4]))
+              and f"called {pid}".encode() in current[4][len(baseline[4]):].splitlines())
     r.remaining(deadline, 25)
     denial_deadline = time.monotonic() + 10
     r.denials(port, key, cases, deadline=denial_deadline)
@@ -113,18 +113,37 @@ def start_time(pid):
     return int(fields[19])
 
 
-def identity(r, port, deadline):
+def service_identity(r, port, deadline):
     home = Path.home()
-    data, cli, fragment, wants = r.service_paths(home)
-    key, settings, launcher = (data / name for name in ("key", "settings.json", "run"))
-    fixed = directories(r, home, (data / "app", cli, fragment, wants))
+    data, *paths = r.service_paths(home)
+    directories(r, home, (data / "app", *paths))
     pid = r.service(port, deadline=deadline)
     started = start_time(pid)
     env = r.service_environment(home, pid, check_home=True)
     r.require(not any(entry.startswith(b"PIXEL_AGENT_PALS_HOME=") for entry in env))
     r.require(r.main_pid(deadline) == pid and start_time(pid) == started and r.listening(pid, port))
+    return pid, started
+
+
+def installed_snapshot(r, home):
+    data, cli, fragment, wants = r.service_paths(home)
+    key, settings, launcher = (data / name for name in ("key", "settings.json", "run"))
+    fixed = directories(r, home, (data / "app", cli, fragment, wants))
     fixed.update((path, pin(r, path, stat.S_IFREG)) for path in (key, settings, launcher, fragment))
     fixed.update((path, pin(r, path, stat.S_IFLNK)) for path in (cli, wants))
+    r.require(not ({path.name for path in data.iterdir()} - {"app", "key", "settings.json", "run", "history.jsonl"}))
+    history = data / "history.jsonl"
+    if r.present(history):
+        pin(r, history, stat.S_IFREG)
+    return fixed, tree(r, data / "app")
+
+
+def identity(r, port, deadline):
+    pid, started = service_identity(r, port, deadline)
+    home = Path.home()
+    data, cli, fragment, wants = r.service_paths(home)
+    key, settings, launcher = (data / name for name in ("key", "settings.json", "run"))
+    fixed, installed = installed_snapshot(r, home)
     r.require(fixed[cli][4] == str(launcher) and fixed[wants][4] == str(fragment))
     r.require(stat.S_IMODE(fixed[key][3]) == 0o600 and re.fullmatch(rb"[A-Za-z0-9_-]{22}", fixed[key][4]))
     saved = json.loads(fixed[settings][4])
@@ -133,57 +152,54 @@ def identity(r, port, deadline):
 exec '{r.PYTHON}' '{data / "app/pals.py"}' "$@"
 """
     r.require(fixed[launcher][4] == wrapper.encode() and fixed[launcher][3] & stat.S_IXUSR)
-    r.require(not ({path.name for path in data.iterdir()} - {"app", "key", "settings.json", "run", "history.jsonl"}))
-    history = data / "history.jsonl"
-    if r.present(history):
-        pin(r, history, stat.S_IFREG)
-    installed = tree(r, data / "app")
     r.remaining(deadline, 25)
     return fixed, installed, pid, started
 
 
-def immutable(live):
-    fixed, installed, pid, started = live
+def immutable(snapshot):
+    fixed, installed = snapshot
     return fixed, {name: pin for name, pin in installed.items()
-                   if name != "__pycache__" and not name.startswith("__pycache__/")}, pid, started
+                   if name != "__pycache__" and not name.startswith("__pycache__/")}
 
 
-def absent(r, home, deadline):
-    paths = r.service_paths(home)
-    directories(r, home, paths)
-    r.require(r.unit_properties("LoadState", "ActiveState", deadline=deadline) ==
-              {"LoadState": "not-found", "ActiveState": "inactive"})
-    r.require(not any(r.present(path) for path in paths))
-
-
-def live_unchanged(r, live, deadline):
-    port, expected, payload, check_app, replaced_pid = live
-    current = identity(r, port, deadline)
-    check_app(payload, current[1])
-    r.require(immutable(current) == immutable(expected))
+def live_unchanged(r, live, running):
+    _, expected, payload, check_app, replaced_pid = live
+    r.require(running == expected[2:] and start_time(running[0]) == running[1])
     if replaced_pid is not None:
         r.require(not r.present(Path(f"/proc/{replaced_pid}")))
+    snapshot = installed_snapshot(r, Path.home())
+    check_app(payload, snapshot[1])
+    r.require(immutable(snapshot) == immutable(expected[:2]))
 
 
 def guard(r, account, sources, live):
     deadline = time.monotonic() + 15
     home = account.home
-    r.require(r.lookup(account) == account and dict(os.environ) == r.command_env == r.fixture_env(account, "both")
+    r.require(r.lookup(account) == account and dict(os.environ) == r.command_env == r.fixture_env(account, "upgrade")
               and r.runtime_present(account, private=True) and r.manager_state(account, deadline) == b"active\n")
+    paths = r.service_paths(home)
+    if live is None:
+        ancestors = directories(r, home, paths)
     r.run(r.SYSTEMCTL, "--user", "show-environment", deadline=deadline)
     inputs_unchanged(r, sources)
     if live is None:
-        absent(r, home, deadline)
+        r.require(r.unit_properties("LoadState", "ActiveState", deadline=deadline) ==
+                  {"LoadState": "not-found", "ActiveState": "inactive"})
     else:
-        live_unchanged(r, live, deadline)
+        running = service_identity(r, live[0], deadline)
+    r.require(r.manager_state(account, deadline) == b"active\n" and r.lookup(account) == account)
     inputs_unchanged(r, sources)
-    data, cli, _, _ = r.service_paths(home)
+    data, cli, _, _ = paths
     r.require(not any(r.present(home / path) for path in (".claude.json", ".curlrc", ".config/curlrc"))
               and not r.present(data / "app.new"))
     for directory, allowed in ((home / r.CLAUDE_FIXTURE_BIN, {"claude"}), (cli.parent, {cli.name})):
         if r.present(directory):
             pin(r, directory, stat.S_IFDIR)
             r.require({path.name for path in directory.iterdir()} <= allowed)
+    if live is None:
+        r.require(directories(r, home, paths) == ancestors and not any(r.present(path) for path in paths))
+    else:
+        live_unchanged(r, live, running)
     r.remaining(deadline, 15)
 
 
@@ -250,14 +266,16 @@ def upgrade(r, account, receipts):
                 r.require(pid != old_pid and all(fixed[path] == previous[path] for path in (key, settings)))
             else:
                 old_pid = pid
-            health(r, port, saved_key, deadline, baseline)
+            health(r, port, saved_key, deadline, baseline, pid)
             if pid != old_pid:
                 stopped = time.monotonic() + 15
                 while r.present(Path(f"/proc/{old_pid}")):
                     r.pause(stopped)
                 r.remaining(stopped, 15)
             live = port, current, payload, checks["check_app"], old_pid if pid != old_pid else None
-            live_unchanged(r, live, time.monotonic() + 15)
+            deadline = time.monotonic() + 15
+            live_unchanged(r, live, service_identity(r, port, deadline))
+            r.remaining(deadline, 15)
             inputs_unchanged(r, sources)
     with r.stage("upgrade teardown"):
         r.uninstall(port, pid, inputs, preflight=lambda: guard(r, account, sources, live))

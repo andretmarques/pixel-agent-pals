@@ -3,6 +3,7 @@ import hashlib
 import re
 import tarfile
 import unicodedata
+from pathlib import PurePosixPath
 
 require = r.require
 
@@ -37,7 +38,7 @@ def archive_git(root, git, invoke, system, repo_name, revisions):
 
 
 def archive_payload(path):
-    entries, physical = {}, set()
+    entries, physical = {}, {}
     source = {"fileobj": path} if hasattr(path, "read") else {"name": path}
     with tarfile.open(mode="r:gz", **source) as archive:
         for member in archive:
@@ -48,8 +49,10 @@ def archive_payload(path):
                 part and part not in (".", "..") and not any(ord(char) < 32 or ord(char) == 127 for char in part)
                 for part in name.split("/"))))
             require(member.isdir() or (name != "." and member.isreg()))
-            physical.add(physical_name)
+            physical[physical_name] = member.isdir()
             entries[name] = (member.mode & 0o111, None if member.isdir() else archive.extractfile(member).read())
+    for name in physical:
+        require(all(physical.get(str(parent), True) for parent in PurePosixPath(name).parents))
     return entries
 
 

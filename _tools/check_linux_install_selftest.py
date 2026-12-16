@@ -159,7 +159,7 @@ def test_single_publication_clock_rollback(runtime):
                     claude = home / ".claude"
                     (claude / "projects").mkdir(parents=True)
                     (claude / "listing.json").write_bytes(b"[]")
-                    (claude / "listing-called").write_bytes(b"called\n")
+                    (claude / "listing-called").write_bytes(b"called 40000\n")
                 states = iter((snapshot(10), snapshot(12), snapshot(stamp, desk)))
 
                 def fetch(port, key, path, deadline, status=200):
@@ -200,7 +200,7 @@ def test_publication(runtime):
             codex.mkdir()
             (claude / "listing.json").write_bytes(b"[]" if fault != "listing" else b"[1]")
             if fault != "uncalled":
-                (claude / "listing-called").write_bytes(b"called\n")
+                (claude / "listing-called").write_bytes(b"called 40000\n")
             if fault == "projects":
                 (claude / "projects/stray").touch()
             if fault == "codex":
