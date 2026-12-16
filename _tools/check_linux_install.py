@@ -496,62 +496,28 @@ def exercise(account: Account, archive: bytes, mode: str) -> None:
             interrupt_deferred = False
 
 
-def write_fixture(account, name, content):
+def write_fixture(account, name, content, **options):
     write = ('import os,sys,pathlib; os.umask(0o077); '
              'f=(pathlib.Path.home()/sys.argv[1]).open("xb"); f.write(sys.stdin.buffer.read()); f.close()')
-    as_fixture(account, PYTHON, "-IB", "-c", write, name, data=content)
+    as_fixture(account, PYTHON, "-IB", "-c", write, name, data=content, **options)
+
+
+def workers():
+    return runpy.run_path(str(Path(__file__).with_name("check_linux_workers.py")))
 
 
 def run_fixture(account, archive, mode):
-    write_fixture(account, "check.py", Path(__file__).read_bytes())
-    write_fixture(account, "source.tar.gz", archive)
-    result = as_fixture(account, PYTHON, "-IB", str(account.home / "check.py"),
-                        FIXTURE_SWITCHES[mode], str(account.uid), mode=mode, timeout=240, check=False)
-    passed = 0
-    for line in result.stdout.splitlines():
-        if passed == len(FIXTURE_STAGES):
-            break
-        label = FIXTURE_STAGES[passed]
-        match = re.fullmatch(rb"pass " + label.encode() + rb" ([0-9]{1,3}\.[0-9]{3})s", line)
-        if match:
-            print(f"pass {label} {match[1].decode()}s", flush=True)
-            passed += 1
-        else:
-            if line == b"fail " + label.encode():
-                print(f"fail {label}", flush=True)
-            break
-    require(result.returncode == 0 and passed == len(FIXTURE_STAGES)
-            and len(result.stdout.splitlines()) == passed)
+    workers()["run_fixture"](sys.modules[__name__], account, archive, mode)
 
 
-def mixed_timings(output):
-    lines = output.splitlines()
-    require(len(lines) == 2)
-    timings = []
-    for label, line in zip(("pointer", "combined"), lines):
-        match = re.fullmatch(rb"pass " + label.encode() + rb" ([0-9]{1,3}\.[0-9]{3})s", line)
-        require(match)
-        timings.append(match[1].decode())
-    return tuple(timings)
+def run_mixed(account, archive_digest):
+    workers()["run_mixed"](sys.modules[__name__], account, archive_digest)
 
 
-def run_mixed(account: Account, archive_digest: str) -> None:
-    try:
-        cwd = Path(__file__).resolve().parents[1]
-        sha = os.environ["EXPECTED_SHA"]
-        require(run("git", "rev-parse", "HEAD", cwd=cwd).stdout == sha.encode() + b"\n")
-        script = run("git", "show", f"{sha}:_tools/check_mixed_startup.py", cwd=cwd).stdout
-        write_fixture(account, "mixed.py", script)
-        result = as_fixture(account, PYTHON, "-IB", str(account.home / "check.py"),
-                            "--mixed", str(account.uid), data=f"{sha} {archive_digest}".encode(),
-                            timeout=120, check=False)
-        require(result.returncode == 0)
-        timings = mixed_timings(result.stdout)
-    except BaseException:
-        print("fail mixed", flush=True)
-        raise
-    for label, elapsed in zip(("pointer", "combined"), timings):
-        print(f"pass {label} {elapsed}s", flush=True)
+def input_digest(inputs):
+    home = Path.home()
+    pairs = sorted((str(path.relative_to(home)), hashlib.sha256(body).hexdigest()) for path, body in inputs.items())
+    return hashlib.sha256(json.dumps(pairs, separators=(",", ":")).encode()).hexdigest()
 
 
 def archive_member(archive, name):
@@ -612,8 +578,9 @@ def listening(pid, port):
     return False
 
 
-def service(port: int) -> int:
-    deadline = time.monotonic() + 15
+def service(port: int, *, deadline=None) -> int:
+    cap = time.monotonic() + 15
+    deadline = cap if deadline is None else min(deadline, cap)
     home, uid = Path.home(), os.getuid()
     data, cli, fragment, wants = service_paths(home)
     while True:
@@ -639,6 +606,19 @@ def service(port: int) -> int:
                 except FileNotFoundError:
                     pass
         pause(deadline)
+
+
+def service_environment(home, pid, *, check_home):
+    unit_env = [line for line in service_paths(home)[2].read_bytes().splitlines()
+                if line.startswith(b"Environment=")]
+    expected_path = b"PATH=" + os.fsencode(command_env["PATH"])
+    require(unit_env == [b'Environment="' + expected_path + b'"'])
+    proc_env = Path(f"/proc/{pid}/environ").read_bytes().split(b"\0")
+    require([entry for entry in proc_env if entry.startswith(b"PATH=")] == [expected_path]
+            and not any(entry.startswith((b"CODEX_HOME=", b"CLAUDE_CONFIG_DIR=")) for entry in proc_env))
+    if check_home:
+        require([entry for entry in proc_env if entry.startswith(b"HOME=")] == [b"HOME=" + os.fsencode(home)])
+    return proc_env
 
 
 def fetch(port, key, path, deadline, status=200):
@@ -835,11 +815,16 @@ def observe(port: int, key: str, archive: Path, cases: tuple[Case, ...]) -> dict
     with stage("reply"):
         read_replies(port, key, deadline, cases)
     with stage("denials"):
-        wrong = ("B" if key[0] == "A" else "A") + key[1:]
-        deadline = time.monotonic() + 10
-        for path in ("", "scan", "state.json", *detail_paths):
-            fetch(port, wrong, path, deadline, status=404)
+        denials(port, key, cases)
     return inputs
+
+
+def denials(port, key, cases, *, deadline=None):
+    wrong = ("B" if key[0] == "A" else "A") + key[1:]
+    if deadline is None:
+        deadline = time.monotonic() + 10
+    for path in ("", "scan", "state.json", *(f"agent/{item.sid}.json" for item in cases)):
+        fetch(port, wrong, path, deadline, status=404)
 
 
 def reopen(port: int, key: str, pid: int, cases: tuple[Case, ...]) -> None:
@@ -884,10 +869,13 @@ def connect_result(port, deadline):
         return sock.connect_ex(("127.0.0.1", port))
 
 
-def uninstall(port: int, pid: int, inputs: dict[Path, bytes]) -> None:
+def uninstall(port: int, pid: int, inputs: dict[Path, bytes], *, preflight=None) -> None:
     home = Path.home()
     data, cli, fragment, wants = service_paths(home)
-    run(str(cli), "uninstall")
+    argv = (str(cli), "uninstall")
+    if preflight is not None:
+        preflight()
+    run(*argv)
     deadline = time.monotonic() + 15
     paths = (cli, fragment, wants, data / "run", data / "app", data / "key",
              data / "settings.json", Path(f"/proc/{pid}"))
@@ -903,7 +891,7 @@ def uninstall(port: int, pid: int, inputs: dict[Path, bytes]) -> None:
         pause(deadline)
 
 
-def fixture(mode) -> None:
+def fixture(mode):
     home = Path.home()
     archive = home / "source.tar.gz"
     cases = (CASES["claude"], CASES["codex"]) if mode == "both" else (CASES[mode],)
@@ -925,15 +913,7 @@ def fixture(mode) -> None:
     with stage("service"):
         pid = service(port)
         if CASES["claude"] in cases:
-            unit_env = [line for line in service_paths(home)[2].read_bytes().splitlines()
-                        if line.startswith(b"Environment=")]
-            expected_path = b"PATH=" + os.fsencode(command_env["PATH"])
-            require(unit_env == [b'Environment="' + expected_path + b'"'])
-            proc_env = Path(f"/proc/{pid}/environ").read_bytes().split(b"\0")
-            require([entry for entry in proc_env if entry.startswith(b"PATH=")] == [expected_path]
-                    and not any(entry.startswith((b"CODEX_HOME=", b"CLAUDE_CONFIG_DIR=")) for entry in proc_env))
-            if mode == "both":
-                require([entry for entry in proc_env if entry.startswith(b"HOME=")] == [b"HOME=" + os.fsencode(home)])
+            service_environment(home, pid, check_home=mode == "both")
         require(main_pid(None) == pid)
     inputs.update(observe(port, key, archive, cases))
     with stage("reopen"):
@@ -943,6 +923,7 @@ def fixture(mode) -> None:
         uninstall(port, pid, inputs)
         if mode == "claude":
             require(not present(home / ".codex"))
+    return inputs
 
 
 def request_timeout(*_):
@@ -965,14 +946,14 @@ def main():
         else:
             require(sys.platform == "linux" and len(sys.argv) == 3)
             switch = sys.argv[1]
-            require(switch in (*FIXTURE_SWITCHES.values(), "--mixed"))
+            require(switch in (*FIXTURE_SWITCHES.values(), "--mixed", "--upgrade"))
             uid = int(sys.argv[2])
             require(20000 <= uid <= 29999 and os.getuid() == os.geteuid() == uid)
             record = pwd.getpwuid(uid)
             require(re.fullmatch(r"pals[a-f0-9]{12}", record.pw_name)
                     and Path.home() == Path(record.pw_dir) == Path("/home") / record.pw_name)
             account = Account(record.pw_name, uid, Path(record.pw_dir))
-            mode = "codex" if switch == "--mixed" else next(mode for mode, flag in FIXTURE_SWITCHES.items() if flag == switch)
+            mode = {"--mixed": "codex", "--upgrade": "both", **{flag: mode for mode, flag in FIXTURE_SWITCHES.items()}}[switch]
             env = fixture_env(account, mode)
             require(all(os.environ.get(name) == value for name, value in env.items()))
             command_env.update(env)
@@ -983,8 +964,17 @@ def main():
                 script = Path.home() / "mixed.py"
                 sha, archive_digest = sys.stdin.read(106).split(" ")
                 runpy.run_path(str(script))["mixed"](sys.modules["__main__"], sha, archive_digest)
+            elif switch == "--upgrade":
+                require(dict(os.environ) == env and lookup(account) == account)
+                run(SYSTEMCTL, "--user", "show-environment")
+                receipts = sys.stdin.buffer.read(195)
+                require(re.fullmatch(rb"[a-f0-9]{64}( [a-f0-9]{64}){2}", receipts))
+                script = Path.home() / "check_linux_upgrade.py"
+                runpy.run_path(str(script))["upgrade"](sys.modules[__name__], account, receipts.split(b" "))
             else:
-                fixture(mode)
+                inputs = fixture(mode)
+                if mode == "both":
+                    print(f"inputs {input_digest(inputs)}", flush=True)
         check_interruption()
     except BaseException:
         print("fail check", flush=True)
@@ -994,6 +984,8 @@ def main():
 
 if __name__ == "__main__":
     if sys.argv[1:] == ["--self-test"]:
+        upgrade = Path(__file__).with_name("check_linux_upgrade_selftest.py")
+        runpy.run_path(str(upgrade))["run"](sys.modules[__name__])
         script = Path(__file__).with_name("check_linux_install_selftest.py")
         runpy.run_path(str(script))["run"](sys.modules[__name__])
     else:
