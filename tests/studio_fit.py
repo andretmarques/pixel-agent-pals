@@ -565,8 +565,8 @@ window.coordinatorLayout = {
     motion(id) {
         const actor = actors.get(id);
         if (!actor) return null;
-        const {zone, x, y, path, visit} = actor;
-        return {zone, x, y, path, visit};
+        const {zone, x, y, path, visit, leaving} = actor;
+        return {zone, x, y, path, visit, leaving: Boolean(leaving)};
     },
     geometry() {
         const root = parseFloat(getComputedStyle(document.documentElement).fontSize);
@@ -771,23 +771,42 @@ def check_coordinator_return(page, current, state, require):
     away = page.evaluate(move)
     require(away["visit"] == "check" and not away["path"], "coordinator-visit", f"measured {away}")
     require(page.evaluate(HOME_GEOMETRY) == before, "coordinator-home", "home geometry moved during the visit")
-    page.evaluate(ADVANCE_COORDINATORS, 58)
+    home = page.evaluate("""() => {
+        const layout = window.coordinatorLayout;
+        for (let frame = 0; frame < 100; frame++) {
+            const motion = layout.motion('0-8');
+            if (!motion.visit && !motion.path.length) return motion;
+            layout.advance(.1);
+        }
+        return layout.motion('0-8');
+    }""")
+    tag = next(t["box"] for t in before[0][1] if t["id"] == "0-8")
+    require(not home["visit"] and not home["path"] and home["zone"] == state["rooms"][0]["project"]
+            and tag[0] <= home["x"] <= tag[0] + tag[2], "coordinator-return", f"measured {home}, tag={tag}")
+    require(page.evaluate(HOME_GEOMETRY) == before, "coordinator-home", "home geometry moved on return")
     page.emulate_media(reduced_motion="reduce")
     page.evaluate("window.studioLayout.refresh()")
+    still = page.evaluate(move)
     page.evaluate(ADVANCE_COORDINATORS, 100)
-    home = page.evaluate(move)
-    require(not home["visit"] and not home["path"], "coordinator-return", f"measured {home}")
-    require(page.evaluate(HOME_GEOMETRY) == before, "coordinator-home", "home geometry moved on return")
-    page.evaluate(ADVANCE_COORDINATORS, 100)
-    require(page.evaluate(move) == home, "coordinator-reduced-motion", f"home moved from {home}")
+    require(page.evaluate(move) == still, "coordinator-reduced-motion", f"home moved from {still}")
+    page.emulate_media(reduced_motion="no-preference")
     departed = deepcopy(changed)
     del departed["rooms"][0]["agents"][5]
     current[0] = departed
+    tag_button = page.locator('.rooms [data-open="0-8"]')
     page.evaluate("window.studioLayout.refresh()")
-    require(page.evaluate(move) is None and not page.locator('.rooms [data-open="0-8"]').count(),
+    first = page.evaluate(move)
+    require(first and not first["leaving"] and tag_button.count() == 1, "coordinator-departure",
+            f"first miss: {first}")
+    page.evaluate("window.studioLayout.refresh()")
+    second = page.evaluate(move)
+    require(second and second["leaving"], "coordinator-departure", f"second miss: {second}")
+    page.evaluate(ADVANCE_COORDINATORS, 100)
+    require(page.evaluate(move) is None and not tag_button.count(),
             "coordinator-departure", "departed coordinator kept an actor or a tag")
     current[0] = state
     page.evaluate("window.studioLayout.refresh()")
+    page.evaluate(ADVANCE_COORDINATORS, 50)
 
 
 def check_coordinator_buttons(page, rows, require):
@@ -814,6 +833,8 @@ def check_coordinator_buttons(page, rows, require):
             coverage_ids = page.locator(".panel .pick").evaluate_all("nodes => nodes.map(n => n.dataset.open)")
             require(coverage_ids == row["team"], "coordinator-panel", f"{aid}: wrong thread list {coverage_ids}")
         page.keyboard.press("Escape")
+        button.wait_for(state="visible")
+        page.locator(".panel").wait_for(state="hidden")
         require(button.evaluate("node => node === document.activeElement"),
                 "coordinator-focus", f"{aid}: Escape did not restore focus")
     today = page.locator('.studio [data-open="#today"]')
