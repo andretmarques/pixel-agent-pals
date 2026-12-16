@@ -133,6 +133,8 @@ Reported Codex tokens cover responses recorded for the studio host’s local day
 
 During a Claude Code discovery outage, Today stops counting Claude Code work at the last successful observation. It resumes counting when a fresh sample sees the desk working again. Readable Codex desks continue to count.
 
+Today reads the latest 1,000,000 bytes of saved work, with one extra byte to find a complete line. Successful writes keep the local work file at or below 2,000,000 bytes. Pals saves the last registered room name for each folder path separately, so a room can keep its name after older work rolls off.
+
 An agent that has been idle for 30 minutes goes home when its helpers have finished. It returns when it starts working again. An agent stays at its desk while a helper or background command runs. Tap **Gone home** to see who left and how long each agent has been idle.
 
 ![Gone home lists two sessions and how long each has been idle](docs/home.png)

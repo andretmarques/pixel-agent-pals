@@ -56,6 +56,77 @@ def test_history_owner():
     assert not {"HISTORY", "_labels", "_known", "_loaded"}.intersection(vars(agents))
 
 
+def test_history_ceiling():
+    with tempfile.TemporaryDirectory() as tmp, mock.patch.object(common, "HISTORY_BYTES", 256):
+        root = use_root(tmp)
+        h, reference = places.HISTORY, root / "reference.jsonl"
+        seed = (json.dumps({"folder": str(root / "garden"), "project": "garden"}) + "\n").encode()
+        h.write_bytes(seed)
+        reference.write_bytes(seed)
+        agents._counted.clear()
+        for i in range(12):
+            now, sid = NOON + i * 10, str(i)
+            before = snap(row("desk", sid, "Working", now - 8), now=now - 8)
+            agents.record(h, before, snap(now=now), now, {})
+            with reference.open("ab") as stream:
+                stream.write((json.dumps({"at": now, "id": sid, "name": sid, "project": "desk",
+                                          "family": "opus", "seconds": 8}) + "\n").encode())
+            assert h.stat().st_size <= 512, h.stat().st_size
+            today = agents.recap(h, now)
+            assert today == agents.recap(reference, now), today
+        assert today["seconds"] == 16, today
+
+    for window in (256, 1_000_000):
+        tail = {"at": NOON - 5, "id": "a", "project": "desk", "name": "a", "family": "opus", "seconds": 8}
+        fields = {"at": NOON, "id": "a", "name": "a", "project": "desk", "family": "opus", "seconds": 8}
+        final = (json.dumps(fields) + "\n").encode()
+        crlf = json.dumps(tail).encode() + b"\r\n"
+        # Put the cut on the line start, on its preceding LF, or inside a UTF-8 code point.
+        for ending in (crlf + b" " * (window - len(final) - len(crlf) - 1) + b"\n",
+                       crlf + b" " * (window - len(final) - len(crlf)) + b"\n",
+                       "é".encode() + b" " * (window - len(final) - len(crlf) - 1) + b"\n" + crlf,
+                       crlf + b'{"id":"torn'):
+            for overflow in (0, 1):
+                with tempfile.TemporaryDirectory() as tmp, mock.patch.object(common, "HISTORY_BYTES", window):
+                    h, reference = Path(tmp) / "history.jsonl", Path(tmp) / "reference.jsonl"
+                    separator = b"" if ending.endswith(b"\n") else b"\n"
+                    padding = 2 * window + overflow - len(ending + separator + final)
+                    seed = b"x" * (padding - 1) + b"\n" + ending
+                    h.write_bytes(seed)
+                    reference.write_bytes(seed + separator + final)
+                    agents._counted.clear()
+                    before = snap(row("desk", "a", "Working", NOON - 8), now=NOON - 8)
+                    agents.record(h, before, snap(now=NOON), NOON, {})
+                    size = h.stat().st_size
+                    if overflow:
+                        assert size <= window + 1, size
+                    else:
+                        assert size == 2 * window, size
+                    assert agents.recap(h, NOON) == agents.recap(reference, NOON)
+                    next_fields = {**fields, "family": "codex", "at": NOON + 10}
+                    before = snap(row("desk", "a", "Working", NOON + 2, family="codex"), now=NOON + 2)
+                    agents.record(h, before, snap(now=NOON + 10), NOON + 10, {})
+                    with reference.open("ab") as stream:
+                        stream.write((json.dumps(next_fields) + "\n").encode())
+                    assert agents.recap(h, NOON + 10) == agents.recap(reference, NOON + 10)
+
+        for count in (1, 4):
+            with tempfile.TemporaryDirectory() as tmp, mock.patch.object(common, "HISTORY_BYTES", window):
+                h, reference = Path(tmp) / "history.jsonl", Path(tmp) / "reference.jsonl"
+                projects = ["x" * (2 * window)] if count == 1 else ["x" * (window * 3 // 4)] * (count - 1) + ["desk"]
+                incoming = [{**fields, "id": str(i), "name": str(i), "project": project}
+                            for i, project in enumerate(projects)]
+                reference.write_bytes("".join(json.dumps(line) + "\n" for line in incoming).encode())
+                agents._counted.clear()
+                before = snap(*(row(item["project"], item["id"], "Working", NOON - 8) for item in incoming),
+                              now=NOON - 8)
+                agents.record(h, before, snap(now=NOON), NOON, {})
+                assert h.stat().st_size <= window + 1
+                assert agents.recap(h, NOON) == agents.recap(reference, NOON)
+                if count == 1:
+                    assert h.read_bytes() == b"\n"
+
+
 def test_record_and_recap():
     with tempfile.TemporaryDirectory() as tmp:
         h = Path(tmp) / "history.jsonl"

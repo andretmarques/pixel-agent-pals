@@ -1,7 +1,7 @@
 """The history file: record writes stretches of work, recap reads the day back."""
-import json, time
+import json, os, time
 
-import places
+import common, helpers, places
 from common import _history_lines, _number, parse
 
 
@@ -78,20 +78,73 @@ def record(history, before, after, now, folders=None):
     if private:
         after.update(gap=gap, deferred=deferred)
     if lines:
-        try:
-            stream = history.open("a+b")
-        except PermissionError:
-            stream = history.open("ab")
-        with stream as f:
-            if f.seek(0, 2):
-                last = None
-                if f.readable():
-                    f.seek(-1, 2)
-                    last = f.read(1)
-                if last != b"\n":
-                    f.write(b"\n")
-            for line in lines:
-                f.write((json.dumps(line) + "\n").encode())
+        _append(history, lines)
+
+
+_bootstrap_reads = common.Reads(1)
+
+
+def _append(history, lines):
+    batch = "".join(json.dumps(line) + "\n" for line in lines).encode()
+    window = common.HISTORY_BYTES
+    while True:
+        prior = places.history_stat(history)
+        if prior is not None and prior.st_size > 2 * window and places.history_stat(places.names_path(history)) is None:
+            try:
+                _bootstrap_reads.observe(history, lambda: places._latest(history), .4)
+            except common.Pending:
+                raise OSError("room names are still loading") from None
+        with helpers.lock(history.parent):
+            places.installed(history)
+            prior = places.history_stat(history)
+            indexed = places.history_stat(places.names_path(history))
+            if prior is None:
+                if indexed:
+                    raise OSError("room names have no work history")
+                os.close(os.open(history, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600))
+            if indexed or prior is None or prior.st_size <= 2 * window:
+                _write(history, lines, batch, window)
+                return
+
+
+def _write(history, lines, batch, window):
+    try:
+        opened = history.open("a+b")
+    except PermissionError:
+        opened = history.open("ab")
+    with opened as stream:
+        old = os.fstat(stream.fileno())
+        if old.st_mode & 0o077:
+            os.fchmod(stream.fileno(), old.st_mode & 0o700)
+        size = stream.seek(0, 2)
+        if size:
+            last = None
+            if stream.readable():
+                stream.seek(-1, 2)
+                last = stream.read(1)
+            if last != b"\n":
+                batch = b"\n" + batch
+        if size + len(batch) <= 2 * window:
+            stream.write(batch)
+            return
+        if not stream.readable():
+            raise OSError("cannot trim unreadable work history")
+
+        latest, start = places.read_names(history, stream)
+        places.fold_names(stream, latest, start, size)
+        for row in lines:
+            places._remember(latest, row)
+        count = max(0, window + 1 - len(batch))
+        stream.seek(size - count)
+        tail = stream.read(count) + batch[-(window + 1):]
+        if len(tail) != window + 1:
+            raise OSError("short work history read")
+        # A guard preserves the reader's one-byte lookbehind after the next append.
+        retained = b"\n" + tail.partition(b"\n")[2]
+        with places.stage(history, retained) as (temp, staged):
+            places.save_names(history, latest, [(old.st_ino, size), (staged.st_ino, staged.st_size)])
+            os.replace(temp, history)
+            places.sync_history_dir(history)
 
 
 def recap(history, now, rooms=()):

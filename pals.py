@@ -5,6 +5,7 @@ from pathlib import Path
 import agents
 import common
 import helpers
+import places
 
 DATA = agents.DATA
 LAUNCHER = DATA / "run"           # written by install.sh
@@ -380,7 +381,7 @@ def uninstall():
     stop()
     if COMMAND.is_symlink() and COMMAND.resolve() == LAUNCHER.resolve():
         COMMAND.unlink()
-    for name in ("run", common.KEY_NAME, "history.jsonl", "settings.json", "log.txt", "plan.json"):
+    for name in ("run", common.KEY_NAME, "settings.json", "log.txt", "plan.json"):
         path = DATA / name
         if path.is_symlink() or not path.is_dir():
             path.unlink(missing_ok=True)
@@ -391,6 +392,7 @@ def uninstall():
     report = ["Removed the installed pixel-agent-pals app."]
     with helpers.lock(DATA):
         helpers.cleanup(DATA)
+        places.cleanup_history(DATA)
         shutil.rmtree(DATA / "app")
         try:
             DATA.rmdir()
