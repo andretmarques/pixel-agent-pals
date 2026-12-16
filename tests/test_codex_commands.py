@@ -363,12 +363,20 @@ def test_pull_candidates_in_details():
         "cat <<EOF\nexample \\\nEOF\ngh pr create", "cat <<EOF\n$(echo x)\nEOF\ngh pr create",
         "cat <<'EOF' <<'MORE'\nEOF\nMORE\ngh pr create",
         "cat <<\vEOF\nEOF\ngh pr create", "cat <<EOF\n EOF\ngh pr create",
+        "cat <<'EOF'#note\nEOF\ngh pr create", "cat <<EOF#note\nEOF\ngh pr create",
+        'gh pr create --title "--help" -h', 'gh pr create --title="--help" -h',
+        'gh pr create --unknown "--help"', 'gh pr create --help=true --title "-h"',
     )
     accepted = (
         "gh pr cre\\\nate", api + " -Ftitle=draft", api + " --method=POST", "gh pr create", "gh pr \\\ncreate",
         api + " -ftitle=x", "gh api --method=POST '/repos/a/b/pulls'", "gh pr create # trailing",
         "gh pr create --title 'A # title && details'", "cat <<'EOF'\ngh pr create\nEOF\ngh pr create",
         "cat <<-EOF\nexample\n\tEOF\ngh pr create",
+        "cat <<'EOF' # note\ngh pr create\nEOF\ngh pr create",
+        'cat <<-"EOF"\t# note <<NEXT\n\t$(example)\n\tEOF\ngh pr create',
+        'gh pr create --title "--help"', 'gh pr create -b "-h"',
+        'gh pr create --title="--help"', 'gh pr create -b"-h"',
+        'gh pr create --label "-h" --dry-run',
     )
     _check_pull_candidates([([(command, PULL_URL)], expected)
                             for commands, expected in ((rejected, []), (accepted, [PULL_URL]))
@@ -401,6 +409,7 @@ def test_codex_command_pulls():
         multi = api + ["--method", "POST", "-F", "title=An orchard", "--raw-field", "note=a=b"]
         creates = [
             create, multi,
+            [*CREATE, "--title", "--help"], [*CREATE, "-b-h"],
             ["bash", "-c", "gh pr create"],
             ["/usr/bin/gh", "api", "/" + endpoint, "-XPOST"],
             ["gh", "api", "--method", "POST", endpoint], api + ["--method=POST"],
@@ -415,6 +424,7 @@ def test_codex_command_pulls():
             ["gh", "api", "user", "-f", field], ["gh", "api", "user", "--field", field, "-X", "POST"],
             api + ["--flag", "-XPOST"], ["bash", "-lc", "gh api user -f 'note=repos/orchard/bench/pulls'"],
             api + ["--help", "-XPOST"], create + ["-h"], create + ["--help=true"],
+            [*CREATE, "--title", "--help", "-h"], [*CREATE, "--title=--help", "-h"],
             api + ["--method=GET", "-Ftitle=x"], api + ["-Ftitle="],
             api + [endpoint, "-XPOST"], api + ["-XPOST", "-XGET"], api + ["-XPOST", "--method=POST"],
             ["gh", "api", "-f", field], ["gh", "api", field, "-X", "POST"],
