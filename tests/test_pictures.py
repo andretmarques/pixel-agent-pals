@@ -221,8 +221,15 @@ def check_capture_failure(main, g, chromium, fault, single_process):
         "encoder": g["subprocess"].CalledProcessError(1, ["ffmpeg"]),
         "interrupt": KeyboardInterrupt(),
     }.get(fault, RuntimeError(fault))
+    launches_at_fault = None
+
+    def record_fault():
+        nonlocal launches_at_fault
+        if launches_at_fault is None:
+            launches_at_fault = len(chromium.launches)
 
     def fail(*_, **_options):
+        record_fault()
         raise error
 
     docs = g["DOCS"]
@@ -242,6 +249,7 @@ def check_capture_failure(main, g, chromium, fault, single_process):
         handlers[event](payload)
 
     def rejected_stylesheet(page, url):
+        record_fault()
         fire(page, "response", SimpleNamespace(url=url + "studio.css", status=503))
 
     final_page = None
@@ -257,16 +265,17 @@ def check_capture_failure(main, g, chromium, fault, single_process):
             fail()
         if fault == "rotation resource" or (fault == "late resource" and final_page is not None):
             page = chromium.pages[-1][1]
+            record_fault()
             fire(page, "pageerror", PlaywrightError(f"{g['DEMO_KEY']} failed during close"))
 
     chromium.on_close = close
     if fault == "launch":
         chromium.on_launch = fail
     if fault == "replacement launch":
-        def second_launch(number):
-            if number == 2:
+        def replacement_launch(_):
+            if chromium.acquired:
                 fail()
-        chromium.on_launch = second_launch
+        chromium.on_launch = replacement_launch
     if fault == "page":
         chromium.on_page = fail
     if fault == "resource":
@@ -288,11 +297,8 @@ def check_capture_failure(main, g, chromium, fault, single_process):
     else:
         assert raised.exception is error, fault
 
-    expected_launches = {
-        "rotation close": 1, "rotation resource": 1, "replacement launch": 2, "encoder": 14,
-        "final close": 15, "late resource": 15,
-    }.get(fault, 1)
-    assert len(chromium.launches) == (expected_launches if single_process else 1), fault
+    launches = len(chromium.launches)
+    assert launches == launches_at_fault, (fault, launches_at_fault, launches)
     assert [id(browser) for browser in chromium.closes] == [id(browser) for browser in chromium.acquired], fault
     assert chromium.driver == ["enter", "exit"], fault
     assert stamp.call_count == 0, fault
