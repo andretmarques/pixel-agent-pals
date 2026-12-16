@@ -254,7 +254,10 @@ def test_index_publication():
             def desk(state):
                 return next(agent for _, agent in agents.people(state) if agent["id"] == "desk")
 
-            with mock.patch.object(codex_index, "_scan", side_effect=scan) as scans, mock.patch.object(Path, "lstat", lstat):
+            reads = codex_index._reads
+            with mock.patch.object(codex_index, "_scan", side_effect=scan) as scans, \
+                    mock.patch.object(Path, "lstat", lstat), \
+                    mock.patch.object(reads, "observe", wraps=reads.observe) as observe:
                 try:
                     with refreshing(gate) as deadline:
                         first = first_state(get, deadline)
@@ -282,6 +285,53 @@ def test_index_publication():
                 assert detail["name"] == detail["title"] == expected
                 assert desk(keyed(get, "state.json", deadline))["name"] == expected
                 assert scans.call_count == (2 if blocked == "replace" else 1), scans.call_count
+
+                budgets = [call.args[2] for call in observe.call_args_list]
+                assert budgets == [0.4, 0.4, 0.4], budgets
+
+
+def test_index_publication_after_rate_reset():
+    import agents
+    import codex_index
+    from test_codex_daily import measurement
+    from test_refresh_availability import board, keyed, studio
+
+    with studio() as (_, home, _, get):
+        noon = int(time.mktime(time.localtime(x.BASE)[:3] + (12, 0, 0, 0, 0, -1)))
+        reset = noon + 10
+        with mock.patch.object(x, "BASE", noon):
+            report = x.ev("token_count", 3, rate_limits={
+                "limit_id": "codex", "primary": {
+                    "window_minutes": 300, "used_percent": 71, "resets_at": reset,
+                },
+            })
+            x.write_log(home, "desk", [measurement("desk"), report], noon)
+        (home / "session_index.jsonl").write_bytes(index_row("desk", "Saved title"))
+        before, after = reset - .2, reset + .2
+        wall, elapsed = before, 0
+        names = codex_index.names
+
+        def lookup(*args, **kwargs):
+            nonlocal wall, elapsed
+            found = names(*args, **kwargs)
+            wall, elapsed = after, .4
+            return found
+
+        deadline = time.monotonic() + 5
+        with mock.patch.object(agents, "time", mock.Mock(wraps=time)) as snapshot_clock, \
+                mock.patch.object(codex, "time", mock.Mock(wraps=time)) as reader_clock, \
+                mock.patch.object(codex, "monotonic", side_effect=lambda: elapsed), \
+                mock.patch.object(codex_index, "names", side_effect=lookup):
+            snapshot_clock.time.return_value = before
+            reader_clock.time.side_effect = lambda: wall
+            board.refresh()
+
+        state = keyed(get, "state.json", deadline)
+        usage, = (row for row in state["usage"] if row["provider"] == "codex")
+        assert usage["limits"] is None, usage["limits"]
+        assert usage["tokens"]["total"] == 9, usage
+        assert keyed(get, "agent/desk.json", deadline)["title"] == "Saved title"
+        assert reader_clock.time.call_count == 2, reader_clock.time.call_count
 
 
 def test_index_privacy():

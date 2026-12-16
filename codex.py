@@ -908,14 +908,6 @@ def _collect(now, mode, snapshot_time=None, *, home=...):
             children[sid] = (facts.parent, st.st_mtime, helper)
     if children:
         _attach(roots, children, seated_at)
-    if report_groups:
-        usage_now = clock()
-        cutoff = divmod(usage_now, 1)
-        report = max((r for group in report_groups for r in group if r[0] <= cutoff),
-                     key=lambda r: r[0], default=None)
-        if report is not None:
-            roots.limits = {name: {"used": used, "resets": resets} for name, used, resets in report[1]
-                            if resets > usage_now} or None
     if mode == "studio":
         roots.tokens = daily.reported(seated_at)
     if roots:
@@ -927,6 +919,14 @@ def _collect(now, mode, snapshot_time=None, *, home=...):
             if daily.studio:
                 first_title, request = panels[sid]
                 roots._panels[sid] = panel_text(title if name is not None else first_title, request, agent["name"])
+    if report_groups:
+        usage_now = clock()
+        cutoff = divmod(usage_now, 1)
+        report = max((r for group in report_groups for r in group if r[0] <= cutoff),
+                     key=lambda r: r[0], default=None)
+        if report is not None:
+            roots.limits = {name: {"used": used, "resets": resets} for name, used, resets in report[1]
+                            if resets > usage_now} or None
     return roots
 
 
