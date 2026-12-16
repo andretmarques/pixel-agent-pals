@@ -1,8 +1,11 @@
+import copy
 import ctypes
+import hashlib
 import json
 import os
 import stat
 import tempfile
+import time
 from contextlib import ExitStack
 from pathlib import Path
 
@@ -185,3 +188,145 @@ def publish_claude(run, pin):
         require(pin(source / "listing.json", stat.S_ISREG) == empty)
         files[staged / "listing.json"] = empty[4]
     return {path.relative_to(staged): body for path, body in files.items()}
+
+
+UPGRADE_REVISIONS = (
+    ("b98b20bf037607774d95cd2af4aa31d48f885b33", "dc310b7561ee1090afbbdd3f552f7f229c19532021a32133022c383be5781cfd"),
+    ("f2fc1eb226836f0b0a8a01c7266418c9823e2182", "00fca2a91bfdfe242ec5e1b53272259ac8a70342c5ad1b76656fad59b5bb2155"),
+)
+UPGRADE_INSTALLER = "33f7b1de391744d4b4a90349b931d71f42b0a873af58d800fa11f00dace8a812"
+
+
+def archives(run, runtime):
+    pin = runtime.pin
+    require(pin(run.home, stat.S_ISDIR) == run.home_pin and pin(run.root, stat.S_ISDIR) == run.scratch)
+    git = runtime.git
+    shallow = git("rev-parse", "--is-shallow-repository").strip()
+    require(shallow in (b"true", b"false"))
+    if shallow == b"true":
+        repo = run.root / "upgrade.git"
+        repo.mkdir(mode=0o700)
+        env = dict(runtime.SYSTEM, HOME=str(repo), GIT_CONFIG_NOSYSTEM="1", GIT_TERMINAL_PROMPT="0")
+
+        def command(*args, timeout=15):
+            result = runtime.invoke("/usr/bin/git", *args, cwd=repo, env=env, timeout=timeout)
+            require(result.returncode == 0)
+            return result
+
+        command("init", "--bare")
+        result = command("fetch", "--no-tags", "--no-recurse-submodules", "--depth=1",
+                         f"https://github.com/{runtime.REPO}.git", *(sha for sha, _ in UPGRADE_REVISIONS), timeout=60)
+        require(len(result.stdout) + len(result.stderr) <= 8192)
+
+        def git(*args):
+            return command("-C", str(repo), *args).stdout
+
+    views = []
+    for index, (sha, expected) in enumerate(UPGRADE_REVISIONS, 1):
+        require(git("rev-parse", f"{sha}^{{commit}}").strip() == sha.encode())
+        body = git("archive", "--format=tar.gz", f"--prefix={r.PREFIX}", sha)
+        require(pin(run.home, stat.S_ISDIR) == run.home_pin and pin(run.root, stat.S_ISDIR) == run.scratch)
+        view = copy.copy(run)
+        view.sha, view.digest = sha, hashlib.sha256(body).hexdigest()
+        view.archive = run.root / f"upgrade-{index}.tar.gz"
+        view.script = run.root / f"upgrade-{index}.sh"
+        with view.archive.open("xb") as file:
+            file.write(body)
+        payload = runtime.archive_payload(view.archive)
+        require("." in payload and all(payload.get(name, (0, None))[1]
+                for name in ("pals.py", "web/studio.js", "agents.py")))
+        require(hashlib.sha256(payload["agents.py"][1]).hexdigest() == expected)
+        installer = r.archive_member(view.archive, "install.sh")
+        require(hashlib.sha256(installer).hexdigest() == UPGRADE_INSTALLER)
+        with view.script.open("xb") as file:
+            file.write(installer)
+        view.installer_pins = view.archive_inputs()
+        require(view.installer_pins[0][4] == body and view.installer_pins[1][4] == installer)
+        views.append(view)
+    return tuple(views)
+
+
+def health(view, calls, deadline):
+    while True:
+        frame = view.sample(deadline, None)
+        if frame["now"] is not None:
+            require(r.desk_matches(frame, *view.cases))
+            break
+        require(not frame["rooms"])
+        r.pause(deadline)
+    view.replies(deadline, view.cases)
+    require(view.listings(view.original[2], since=calls) > 0)
+    view.denials(time.monotonic() + 10)
+
+
+def old_gone(first, deadline=None):
+    process = first.process(first.original[2], deadline)
+    if process.returncode == 1 and not process.stdout and not process.stderr:
+        return True
+    require(process.returncode == 0 and not process.stderr and
+            process.stdout.decode().strip() == first.original[3])
+    return False
+
+
+def upgrade(run, runtime):
+    with r.stage("upgrade"):
+        first, second = archives(run, runtime)
+        surviving = {path: value for path, value in run.original[0].items()
+                     if stat.S_ISDIR(value[3]) and path != run.data}
+
+        def check_inputs():
+            require(all(runtime.pin(path, stat.S_ISDIR) == value for path, value in surviving.items()))
+            require(run.inputs() == run.sources)
+            require(all(view.archive_inputs() == view.installer_pins for view in (first, second)))
+            runtime.absent(run.home, run.data / "app.new")
+
+        port = r.free_port()
+        require(port != 7257)
+        for view, (_, expected), label in zip((first, second), UPGRADE_REVISIONS, ("first", "replacement")):
+            with r.stage(f"upgrade {label}"):
+                runtime.clean_env(os.environ, run.home)
+                require(os.environ["PATH"] == run.original_path)
+                env = view.environment("install")
+                domain = runtime.domain_status(run.home)
+                runtime.absent(run.home, run.home / ".curlrc")
+                runtime.absent(run.home, run.home / ".config/curlrc")
+                calls = view.listings()
+                if view is first:
+                    require(runtime.label_absent(run.home, domain))
+                    runtime.destinations(run.home, prepared=True)
+                view.port = port
+                if view is first:
+                    args = ("--local", "--port", str(port))
+                else:
+                    require(first.identity() == first.original)
+                    args = ()
+                check_inputs()
+                health_deadline = view.install_archive(env, *args, expected_key=None if view is first else first.key)
+                check_inputs()
+                view.original = view.identity()
+                installed = hashlib.sha256(view.original[1]["agents.py"][4]).hexdigest()
+                require(installed == expected)
+                if view is first:
+                    older_digest = installed
+                else:
+                    before, after = first.original[0], second.original[0]
+                    persistent = [path for path, value in before.items() if stat.S_ISDIR(value[3])]
+                    persistent.extend((view.data / "key", view.data / "settings.json"))
+                    require(all(before[path] == after[path] for path in persistent))
+                    require(installed != older_digest and first.original[2] != second.original[2])
+                health(view, calls, health_deadline)
+                print(f"upgrade revision {view.sha} installed agents.py sha256 {installed}", flush=True)
+                require(view.identity() == view.original)
+                if view is second:
+                    deadline = time.monotonic() + 15
+                    while not old_gone(first, deadline):
+                        r.pause(deadline)
+                    require(second.identity() == second.original)
+                check_inputs()
+        with r.stage("upgrade cleanup"):
+            require(old_gone(first))
+            check_inputs()
+            second.call("uninstall", preflight=check_inputs)
+            second.cleanup()
+            require(old_gone(first))
+            check_inputs()

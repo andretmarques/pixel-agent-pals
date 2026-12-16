@@ -5,6 +5,7 @@ import io
 import json
 import os
 import plistlib
+import runpy
 import shutil
 import stat
 import subprocess
@@ -30,12 +31,14 @@ class CodexChecks(unittest.TestCase):
             with self.subTest(mode=mode), patch.dict(os.environ, env, clear=True), \
                  patch.object(runtime, "preflight", return_value=self.root), \
                  patch.object(runtime, "event", return_value="a" * 40), \
-                 patch.object(runtime, "Run") as setup, redirect_stdout(StringIO()) as output:
+                 patch.object(runtime, "Run") as setup, patch.object(runtime.fixtures, "upgrade") as upgrade, \
+                 redirect_stdout(StringIO()) as output:
                 if mode in ("claude", "codex", "both"):
                     self.assertEqual(runtime.native(), 0)
                     cases = ("claude", "codex") if mode == "both" else (mode,)
                     setup.assert_called_once_with(self.root, "a" * 40, *(runtime.r.CASES[name] for name in cases))
                     self.assertIn(f"mode {mode}", output.getvalue().splitlines())
+                    self.assertEqual(upgrade.call_count, int(mode == "both"))
                 else:
                     self.assertEqual(runtime.native(), 1)
                     setup.assert_not_called()
@@ -175,12 +178,12 @@ class CodexChecks(unittest.TestCase):
             entry.size = len(installer)
             payload.addfile(entry, io.BytesIO(installer))
         for scenario in ("clean", "label", "harbor", "existing", "link", "foreign", "extra", "replaced",
-                         "settings", "command", "fallback", "override", "codex occupied", "unsupported", "codex inode"):
+                         "settings", "command", "fallback", "override", "codex occupied", "unsupported",
+                         "codex inode", "late clean archive"):
             home = self.root / scenario
             home.mkdir()
-            source = home / ".codex"
+            source, sentinel = home / ".codex", home / "preserve"
             runner = runtime.Run(home, "a" * 40, runtime.r.CASES["codex"])
-            sentinel = home / "preserve"
             sentinel.write_bytes(b"keep")
             bin_dir = home / "bin"
             bin_dir.mkdir()
@@ -214,6 +217,8 @@ class CodexChecks(unittest.TestCase):
                     changed.append(path)
                     return self.changed_inode(value)
                 if path == source and not (source / "added").exists() and not (home / "old").exists():
+                    if scenario == "late clean archive":
+                        shutil.copy2(runner.archive.rename(home / "old"), runner.archive)
                     if scenario == "extra":
                         (source / "added").write_bytes(b"occupied")
                     if scenario == "replaced":
@@ -293,7 +298,6 @@ class CodexChecks(unittest.TestCase):
                 pins, changed, real_pin = {}, [], runtime.pin
                 staged_projects = runner.root / ".claude/projects"
                 first_failure = {"codex inode": codex, "claude inode": claude, "projects inode": projects}.get(scenario)
-
                 def pin(path, kind):
                     value = real_pin(path, kind)
                     self.record_default_pin(runner, path, value, pins)
@@ -315,7 +319,6 @@ class CodexChecks(unittest.TestCase):
                     "late script": runner.script, "late claude": claude, "late codex": codex,
                     "late projects": projects, "late listing": claude / "listing.json",
                 }
-
                 def refusal(*args, **kwargs):
                     self.assertEqual(args, (str(runner.stub), "unexpected"))
                     (runner.root / "listing-bad").write_bytes(b"refused\n")
@@ -335,7 +338,6 @@ class CodexChecks(unittest.TestCase):
                             if path == runner.stub:
                                 path.chmod(0o700)
                     return subprocess.CompletedProcess(args, 64, b"", b"")
-
                 def install(*args, env, cwd, timeout):
                     self.assertEqual(args, ("/bin/sh", str(runner.script), "--local", "--port", "7357"))
                     self.assertEqual(set(env), {"HOME", "USER", "LOGNAME", "PATH", "PIXEL_AGENT_PALS_SOURCE"})
@@ -751,7 +753,7 @@ class CodexChecks(unittest.TestCase):
             if path == "state.json":
                 now, visible = next(frames)
                 with (runner.root / "listing-called").open("ab") as marker:
-                    marker.write(b"called\n")
+                    marker.write(b"called 42\n")
                 row = dict(now=now, rooms=[{"agents": visible}] if visible else [], home=[])
                 if visible:
                     row.update({"pending": {"claudePending": True}, "error": {"error": "refresh stopped"},
@@ -990,10 +992,9 @@ class CodexChecks(unittest.TestCase):
 
 
 def run(runtime, checks):
-    CodexChecks.runtime = runtime
-    CodexChecks.setUp = checks.setUp
-    CodexChecks.installed = checks.installed
+    CodexChecks.runtime, CodexChecks.setUp, CodexChecks.installed = runtime, checks.setUp, checks.installed
     suite = unittest.defaultTestLoader.loadTestsFromTestCase(CodexChecks)
-    result = unittest.TextTestRunner().run(suite)
+    upgrade_tests = runpy.run_path(str(Path(__file__).with_name("check_macos_upgrade_selftest.py")))["upgrade_tests"]
+    result = unittest.TextTestRunner().run(unittest.TestSuite((suite, upgrade_tests(CodexChecks))))
     if not result.testsRun or not result.wasSuccessful():
         sys.exit(1)

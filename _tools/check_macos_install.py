@@ -307,7 +307,7 @@ except OSError:
     sys.exit(1)
 ' || exit 1
 fi
-printf "called\\n" >> "${0%/*}/../listing-called"
+printf "called %s\\n" "$PPID" >> "${0%/*}/../listing-called"
 """.replace(b"@FINAL_LISTING@", fixtures.FINAL_LISTING.encode())
 
 
@@ -599,70 +599,32 @@ class Run:
                 absent(self.home, self.home / "harbor")
                 require(self.archive_inputs() == self.installer_pins)
                 fixtures.prepare_defaults(self, pin)
-            result = invoke("/bin/sh", str(self.script), "--local", "--port", str(self.port),
-                            env=env, cwd=self.root, timeout=90)
-            if result.returncode and any(line.startswith(b"The studio didn't start.") for line in result.stderr.splitlines()):
-                with r.stage("bootstrap"):
-                    require(False)
-            require(result.returncode == 0)
-            banner = b"It shows your Claude Code agents and Codex sessions." if self.mixed else self.cases[0].banner
-            discovery(result.stdout, [banner])
-            pin(self.data / "settings.json", stat.S_ISREG)
-            key = pin(self.data / "key", stat.S_ISREG)
-            require(stat.S_IMODE(key[3]) == 0o600 and re.fullmatch(rb"[A-Za-z0-9_-]{22}", key[4]))
-            port, self.key = r.saved_link(result.stdout)
-            require(port == self.port)
+            self.install_archive(env, "--local", "--port", str(self.port))
         with r.stage("bootstrap"):
             self.original = self.identity()
 
+    def install_archive(self, env, *args, expected_key=None):
+        require(self.archive_inputs() == self.installer_pins)
+        result = invoke("/bin/sh", str(self.script), *args, env=env, cwd=self.root, timeout=90)
+        health_deadline = time.monotonic() + 25
+        if result.returncode and any(line.startswith(b"The studio didn't start.") for line in result.stderr.splitlines()):
+            with r.stage("bootstrap"):
+                require(False)
+        require(result.returncode == 0)
+        banner = b"It shows your Claude Code agents and Codex sessions." if self.mixed else self.cases[0].banner
+        discovery(result.stdout, [banner])
+        pin(self.data / "settings.json", stat.S_ISREG)
+        key = pin(self.data / "key", stat.S_ISREG)
+        require(stat.S_IMODE(key[3]) == 0o600 and re.fullmatch(rb"[A-Za-z0-9_-]{22}", key[4]))
+        port, saved_key = r.saved_link(result.stdout)
+        require(port == self.port and (expected_key is None or saved_key == expected_key))
+        self.key = saved_key
+        return health_deadline
+
     def identity(self):
-        # Pin the path to each resource as well as the resource itself.
-        parents = {self.home, self.root, self.data, self.data.parent, self.cli.parent, self.plist.parent}
-        parents.update(path.parent for path in tuple(parents) if path != self.home)
-        fixed = {path: pin(path, stat.S_ISDIR) for path in sorted(parents)}
-        fixed.update({path: pin(path, stat.S_ISREG) for path in (
-            self.archive, self.launcher, self.plist, self.data / "settings.json", self.data / "key")})
-        require(hashlib.sha256(fixed[self.archive][4]).hexdigest() == self.digest)
-        require(stat.S_IMODE(fixed[self.data / "key"][3]) == 0o600)
-        require(fixed[self.data / "key"][4] == self.key.encode())
-        settings = json.loads(fixed[self.data / "settings.json"][4])
-        require(settings == {"port": self.port, "wifi": False} and settings["wifi"] is False
-                and type(settings["port"]) is int)
-
         command = [str(self.launcher), "serve"]
-        quote = lambda value: "'" + value.replace("'", "'\\\\''") + "'"
-        wrapper = f'#!/bin/sh\nexec {quote(PYTHON)} {quote(str(self.app / "pals.py"))} "$@"\n'
-        require(fixed[self.launcher][4] == wrapper.encode() and fixed[self.launcher][3] & stat.S_IXUSR)
-        fixed[self.cli] = pin(self.cli, stat.S_ISLNK)
-        require(fixed[self.cli][4] == str(self.launcher))
-        payload, app = archive_payload(self.archive), tree(self.app)
-        for name, (mode, body) in payload.items():
-            value = app[name]
-            require(value[4] == body and (body is None or value[3] & 0o111 == mode))
-        for name in app.keys() - payload.keys():
-            if name == ".":
-                continue
-            if name == "__pycache__":
-                require(app[name][4] is None)
-                continue
-            cache = re.fullmatch(r"__pycache__/(.+)\.cpython-\d+\.pyc", name)
-            require(cache and cache[1] + ".py" in payload and app[name][4] is not None)
-        require(not ({path.name for path in self.data.iterdir()} -
-                     {"app", "run", "key", "settings.json", "history.jsonl", "log.txt"}))
-        for path in (self.data / "log.txt", self.data / "history.jsonl"):
-            meta = info(path)
-            if meta is not None:
-                owned(meta, stat.S_ISREG)
-                require(meta.st_nlink == 1)
-
         env = self.environment("install")
         explicit = {name: env[name] for name in ("PATH", "CLAUDE_CONFIG_DIR", "CODEX_HOME") if name in env}
-        log = str(self.data / "log.txt")
-        definition = plistlib.loads(fixed[self.plist][4])
-        require(definition == dict(
-            Label=LABEL, ProgramArguments=command, EnvironmentVariables=explicit, RunAtLoad=True,
-            KeepAlive={"SuccessfulExit": False}, StandardOutPath=log, StandardErrorPath=log)
-                and definition["RunAtLoad"] is True and definition["KeepAlive"]["SuccessfulExit"] is False)
         with r.stage("identity job"):
             target = f"{self.domain}/{LABEL}"
             loaded = launch(self.home, target)
@@ -697,20 +659,63 @@ class Run:
                     lines.pop(1)
                 require(result.returncode == 0 and not result.stderr
                         and lines == [f"p{pid}".encode(), f"n127.0.0.1:{self.port}".encode()])
+        # Pin each resource and its path after the last live probe to catch changes during it.
+        parents = {self.home, self.root, self.data, self.data.parent, self.cli.parent, self.plist.parent}
+        parents.update(path.parent for path in tuple(parents) if path != self.home)
+        fixed = {path: pin(path, stat.S_ISDIR) for path in sorted(parents)}
+        fixed.update({path: pin(path, stat.S_ISREG) for path in (
+            self.archive, self.launcher, self.plist, self.data / "settings.json", self.data / "key")})
+        require(hashlib.sha256(fixed[self.archive][4]).hexdigest() == self.digest)
+        require(stat.S_IMODE(fixed[self.data / "key"][3]) == 0o600)
+        require(fixed[self.data / "key"][4] == self.key.encode())
+        settings = json.loads(fixed[self.data / "settings.json"][4])
+        require(settings == {"port": self.port, "wifi": False} and settings["wifi"] is False
+                and type(settings["port"]) is int)
+
+        quote = lambda value: "'" + value.replace("'", "'\\\\''") + "'"
+        wrapper = f'#!/bin/sh\nexec {quote(PYTHON)} {quote(str(self.app / "pals.py"))} "$@"\n'
+        require(fixed[self.launcher][4] == wrapper.encode() and fixed[self.launcher][3] & stat.S_IXUSR)
+        fixed[self.cli] = pin(self.cli, stat.S_ISLNK)
+        require(fixed[self.cli][4] == str(self.launcher))
+        payload, app = archive_payload(self.archive), tree(self.app)
+        for name, (mode, body) in payload.items():
+            value = app[name]
+            require(value[4] == body and (body is None or value[3] & 0o111 == mode))
+        for name in app.keys() - payload.keys():
+            if name == ".":
+                continue
+            if name == "__pycache__":
+                require(app[name][4] is None)
+                continue
+            cache = re.fullmatch(r"__pycache__/(.+)\.cpython-\d+\.pyc", name)
+            require(cache and cache[1] + ".py" in payload and app[name][4] is not None)
+        require(not ({path.name for path in self.data.iterdir()} -
+                     {"app", "run", "key", "settings.json", "history.jsonl", "log.txt"}))
+        for path in (self.data / "log.txt", self.data / "history.jsonl"):
+            meta = info(path)
+            if meta is not None:
+                owned(meta, stat.S_ISREG)
+                require(meta.st_nlink == 1)
+
+        log = str(self.data / "log.txt")
+        definition = plistlib.loads(fixed[self.plist][4])
+        require(definition == dict(
+            Label=LABEL, ProgramArguments=command, EnvironmentVariables=explicit, RunAtLoad=True,
+            KeepAlive={"SuccessfulExit": False}, StandardOutPath=log, StandardErrorPath=log)
+                and definition["RunAtLoad"] is True and definition["KeepAlive"]["SuccessfulExit"] is False)
         return fixed, app, pid, line
 
     def process(self, pid, deadline=None):
         return probe("/bin/ps", "-ww", "-p", pid, "-o", "lstart=", "-o", "uid=", "-o", "command=",
                      env=child_env(self.home), cwd=self.root, timeout=r.remaining(deadline, 6))
 
-    def listings(self):
+    def listings(self, pid=None, *, since=0):
         absent(self.home, self.root / "listing-bad")
         marker = self.root / "listing-called"
-        if info(marker) is None:
-            return 0
-        body = pin(marker, stat.S_ISREG)[4]
-        require(re.fullmatch(rb"(called\n)*", body))
-        return len(body.splitlines())
+        body = b"" if info(marker) is None else pin(marker, stat.S_ISREG)[4]
+        require(re.fullmatch(rb"(called [1-9][0-9]*\n)*", body))
+        rows = body.splitlines()[since:]
+        return len(rows) if pid is None else rows.count(f"called {pid}".encode())
 
     def archive_inputs(self):
         return tuple(pin(path, stat.S_ISREG) for path in (self.archive, self.script))
@@ -729,10 +734,8 @@ class Run:
     def inputs(self, cases=None):
         require(pin(self.root, stat.S_ISDIR) == self.scratch)
         self.input_absences()
-        claude, codex = r.CASES["claude"], r.CASES["codex"]
-        archive = self.archive_inputs()
-        if codex in self.cases:
-            require(archive == self.installer_pins)
+        claude = r.CASES["claude"]
+        require(self.archive_inputs() == self.installer_pins)
         inputs = {}
         for case in self.cases if cases is None else cases:
             if case is claude:
@@ -741,11 +744,11 @@ class Run:
                 stub = self.claude_stub()
                 if self.mixed:
                     require(stub == self.stub_pins and all(source.get(name) == value for name, value in self.claude_empty.items()))
-                inputs[case] = source, tree(self.claude_root.parent / "garden"), archive, stub
+                inputs[case] = source, tree(self.claude_root.parent / "garden"), stub
             else:
                 source, harbor = tree(self.home / ".codex"), tree(self.home / "harbor")
                 require(source["."] == self.empty["."] and harbor.keys() == {"."})
-                inputs[case] = source, harbor, archive
+                inputs[case] = source, harbor
         return inputs
 
     def sample(self, deadline, previous, *, populated=False):
@@ -854,7 +857,7 @@ class Run:
             self.denials(time.monotonic() + 10)
         return now
 
-    def call(self, *args):
+    def call(self, *args, preflight=None):
         require(args in ((), ("uninstall",)))
         phase = "uninstall" if args else "reopen"
         env = self.environment(phase)
@@ -866,6 +869,8 @@ class Run:
             require(self.identity() == self.original)
         if r.CASES["codex"] in self.cases:
             require(self.inputs() == self.sources)
+        if preflight is not None:
+            preflight()
         result = invoke(str(self.cli), *args, env=env, cwd=self.root, timeout=15)
         require(result.returncode == 0)
         self.environment(phase)
@@ -950,11 +955,13 @@ def native():
         with r.stage("uninstall"):
             run.call("uninstall")
         run.cleanup()
+        print(f"cleanup duration {time.monotonic() - started:.3f}s", flush=True)
+        if mode == "both":
+            fixtures.upgrade(run, sys.modules[__name__])
     except (Exception, KeyboardInterrupt):
         print("fail native", flush=True)
         print("fail cleanup" if cleaning else "skipped cleanup", flush=True)
         return 1
-    print(f"cleanup duration {time.monotonic() - started:.3f}s", flush=True)
     print("pass cleanup", flush=True)
     print("pass native", flush=True)
     return 0
@@ -983,17 +990,11 @@ if __name__ == "__main__":
         sys.exit(native_main())
     if sys.argv[1:] != ["--self-test"]:
         sys.exit(2)
-    tests_spec = importlib.util.spec_from_file_location(
-        "macos_install_selftest", Path(__file__).with_name("check_macos_install_selftest.py")
-    )
-    tests = importlib.util.module_from_spec(tests_spec)
-    sys.modules[tests_spec.name] = tests
-    tests_spec.loader.exec_module(tests)
-    codex_spec = importlib.util.spec_from_file_location(
-        "macos_codex_selftest", Path(__file__).with_name("check_macos_codex_selftest.py")
-    )
-    codex_tests = importlib.util.module_from_spec(codex_spec)
-    sys.modules[codex_spec.name] = codex_tests
-    codex_spec.loader.exec_module(codex_tests)
-    codex_tests.run(sys.modules[__name__], tests.Checks)
+    for name in ("macos_install_selftest", "macos_codex_selftest"):
+        tests_spec = importlib.util.spec_from_file_location(name, Path(__file__).with_name(f"check_{name}.py"))
+        module = importlib.util.module_from_spec(tests_spec)
+        sys.modules[name] = module
+        tests_spec.loader.exec_module(module)
+    tests = sys.modules["macos_install_selftest"]
+    sys.modules["macos_codex_selftest"].run(sys.modules[__name__], tests.Checks)
     tests.run(sys.modules[__name__])
