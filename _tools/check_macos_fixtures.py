@@ -63,7 +63,8 @@ if (!identifier || ObjC.unwrap(bundle.objectForInfoDictionaryKey('LSUIElement'))
 const apps = $.NSRunningApplication.runningApplicationsWithBundleIdentifier(identifier)
 let regular = false
 for (let i = 0; i < apps.count; i++) {
-    if (apps.objectAtIndex(i).activationPolicy === 0) regular = true
+    const policy = apps.objectAtIndex(i).activationPolicy
+    if (policy === 0 || policy === "0") regular = true
 }
 if (!regular) throw Error()
 """

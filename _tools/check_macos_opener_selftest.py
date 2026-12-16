@@ -8,7 +8,9 @@ import tempfile
 import unittest
 from contextlib import ExitStack, contextmanager, nullcontext, redirect_stderr, redirect_stdout
 from io import BytesIO, StringIO
+from os import kill as real_kill, waitpid as real_waitpid
 from pathlib import Path
+from subprocess import Popen as real_popen, run as real_run
 from types import SimpleNamespace
 from unittest.mock import MagicMock, Mock, patch
 
@@ -76,7 +78,35 @@ class OpenerChecks(unittest.TestCase):
                         with self.assertRaises(RuntimeError):
                             runtime.fixtures.graphical_app(run, runtime, running=scenario == "nonregular")
                         if scenario == "nonregular":
-                            self.assertIn("activationPolicy", probe.call_args.args[-1])
+                            script = probe.call_args.args[-1]
+                            self.assertIn("activationPolicy", script)
+                            if sys.platform == "darwin":
+                                self.check_activation_policy(script, run)
+
+    def check_activation_policy(self, script, run):
+        end = "if (!regular) throw Error()"
+        policy_block = script[script.index("let regular"):script.index(end) + len(end)]
+        synthetic = """
+[0, "0", 1, "1", 2, "2", undefined, null, false, "", "00", " 0"].map(value => {
+    const app = value === undefined ? {} : {activationPolicy: value}
+    const apps = {count: 1, objectAtIndex: () => app}
+    try {
+""" + policy_block + """
+        return "T"
+    } catch (error) {
+        return "F"
+    }
+}).join("")
+"""
+        # Allow only the synthetic JXA process and its own timeout cleanup through the guards.
+        with patch.object(subprocess, "Popen", real_popen), \
+             patch.multiple(os, kill=real_kill, waitpid=real_waitpid):
+            result = real_run(("/usr/bin/osascript", "-l", "JavaScript", "-e", synthetic),
+                              env=self.runtime.child_env(run.home), cwd=run.root,
+                              stdin=subprocess.DEVNULL, capture_output=True, timeout=6)
+        self.assertEqual(result.returncode, 0)
+        self.assertEqual(result.stderr, b"")
+        self.assertEqual(result.stdout, b"TTFFFFFFFFFF\n")
 
     def test_terminal_install(self):
         runtime = self.runtime
