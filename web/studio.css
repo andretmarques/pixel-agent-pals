@@ -105,8 +105,9 @@ canvas { display: block; image-rendering: pixelated; }
 .panel::backdrop { background: var(--veil); }
 .inside { display: flex; flex-direction: column; gap: var(--s4); padding: max(var(--s4), env(safe-area-inset-top)) max(var(--s6), env(safe-area-inset-right)) max(var(--s6), env(safe-area-inset-bottom)) var(--s6); }
 .close { align-self: flex-end; min-height: var(--tap); padding: 0 var(--s4); background: var(--wood); color: var(--sign-text); font-weight: 700; }
-.who { display: flex; align-items: flex-end; gap: var(--s4); }
-.who canvas { flex: none; width: 7.875rem; height: 7.875rem; margin: calc(-1 * var(--s6)) 0 0 calc(-1 * var(--s3)); }
+.who { display: flex; flex-wrap: wrap; align-items: flex-end; gap: var(--s4); }
+.who canvas { flex: none; pointer-events: none; width: 7.875rem; height: 7.875rem; margin: calc(-1 * var(--s6)) 0 0 calc(-1 * var(--s3)); }
+.who > div { flex: 1 1 50%; overflow-wrap: anywhere; }
 .who p { color: var(--ink-soft); }
 .panel h2 { font-size: var(--text-title); line-height: 1.15; overflow-wrap: anywhere; }
 .panel h3 { margin-bottom: var(--s1); font-size: 1rem; }

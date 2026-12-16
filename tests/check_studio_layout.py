@@ -874,8 +874,7 @@ def check_visit_matrix(bubbles, base, observations):
              [tag for tag, count in EXTRA_COUNTS.items() for _ in range(count)], "visit phase tags")
     witness = [r for r in observations if r[0] in (WIDE, TALL, *EXTRA_COUNTS)]
     fallback = sum(r[4] for r in witness)
-    require((len(witness) - fallback, fallback) == (41, 4), "coverage",
-            f"witness visible={len(witness) - fallback} fallback={fallback}")
+    require((len(witness) - fallback, fallback) == (41, 4), "coverage", f"witness visible={len(witness) - fallback} fallback={fallback}")
     return len(original), {tag: sum(row[0] == tag for row in actual) for tag in EXTRA_COUNTS}, fallback
 
 
@@ -892,6 +891,7 @@ def run_engine(browser, url: str, suite: str = "plates") -> None:
             base = json.load(response)
     if suite == "fit":
         from studio_fit import check_coordinators, check_fit, check_matrix, check_panel_reopen, fit_cases
+        from studio_panel import check_panel_header
         cases = list(fit_cases())
         ids = case_ids(engine, cases, 40, "fit")
     elif suite == "bubbles":
@@ -939,6 +939,7 @@ def run_engine(browser, url: str, suite: str = "plates") -> None:
     if suite == "fit":
         check_coordinators(browser, url, base, scene, require, measure, coverage)
         check_panel_reopen(browser, url, base, scene, require, measure, coverage)
+        check_panel_header(browser, url, base, scene, require, measure, coverage)
     with measure("matrix"):
         coverage(measured, [case["id"] for case in cases], "matrix cases")
         if suite == "fit" and not faults:
@@ -962,8 +963,7 @@ def main() -> int:
     parser.add_argument("engine", nargs="?", choices=ENGINES)
     parser.set_defaults(suite="plates")
     modes = parser.add_mutually_exclusive_group()
-    modes.add_argument("--plates-only", dest="suite", action="store_const", const="plates",
-                       help="Run the plate matrix (default)")
+    modes.add_argument("--plates-only", dest="suite", action="store_const", const="plates", help="Run the plate matrix (default)")
     modes.add_argument("--bubbles-only", dest="suite", action="store_const", const="bubbles",
                        help="Run the activity and visit matrices")
     modes.add_argument("--fit-only", dest="suite", action="store_const", const="fit",
