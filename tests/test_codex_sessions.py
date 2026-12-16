@@ -887,6 +887,24 @@ def test_pull_ownership():
         assert (child_panel["title"], child_panel["request"]) == (title, request)
 
 
+def test_codex_row_boundaries():
+    now = time.time()
+    with tempfile.TemporaryDirectory() as tmp, codex_home(tmp) as home:
+        use_root(tmp)
+        path = write_log(home, "desk", running(), now)
+        agent, _, _, _, _ = codex.read(now, studio=True)["desk"]
+        gallery = {"desk": (agent, None, [], ["Editing units.py"], "Gallery reply.")}
+        assert codex.detail("desk", gallery) == {
+            **agent, "steps": ["Editing units.py"], "message": "Gallery reply.", "link": None}
+        rows = codex._StudioRows({"desk": (agent, "/x/app", [], ["Running checks"], "Studio reply.")}, limits=None)
+        rows._panels["desk"] = {"title": "Review recipes"}
+        path.unlink()
+        with mock.patch.object(agents, "listing", return_value=[]), mock.patch.object(codex, "read", return_value=rows):
+            assert agents.people(agents.snapshot()) == [("app", agent)]
+            assert agents.detail("desk") == {
+                **agent, "steps": ["Running checks"], "message": "Studio reply.", "link": None, "title": "Review recipes"}
+
+
 def test_codex_panel_text():
     now = time.time()
     with tempfile.TemporaryDirectory() as tmp, codex_home(tmp) as home:

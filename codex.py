@@ -60,6 +60,7 @@ JS_REGEX = re.compile(r"/(?![/*])(?:[^/\\[\r\n\u2028\u2029]|\\[^\r\n\u2028\u2029
 JS_CLOSE = {"(": ")", "[": "]", "{": "}"}
 WAITING = "Waiting for your answer"
 RootFacts = namedtuple("RootFacts", "sid ctx cwd asked life doing ask steps studio_steps message context pulls studio_pulls calls reports trouble measurements first_title latest_request")
+_Session = namedtuple("_Session", "agent cwd projects steps message", defaults=(None, None, None))
 HelperFacts = namedtuple("HelperFacts", "sid ctx parent nickname measurements")
 
 
@@ -70,8 +71,12 @@ class _StudioRows(dict):
         self.tokens = None
         self._panels = {}
 
+    def named_items(self):
+        for sid, value in self.items():
+            yield sid, _Session._make(value)
+
     def for_detail(self, rows):
-        accepted = _StudioRows(rows, limits=None)
+        accepted = _StudioRows(((sid, tuple(row)) for sid, row in rows), limits=None)
         accepted._panels = {sid: self._panels[sid] for sid in accepted if sid in self._panels}
         return accepted
 
@@ -892,15 +897,16 @@ def _collect(now, mode, snapshot_time=None, *, home=...):
             cwd = cwd if isinstance(cwd, str) else None
             if mode == "full":
                 agent.update(model=model_name(facts.ctx.get("model")), context=facts.context, pulls=list(facts.pulls))
-                roots[sid] = (agent, cwd, _projects(facts.calls, cwd, home), list(facts.steps), facts.message)
+                roots[sid] = _Session(agent=agent, cwd=cwd, projects=_projects(facts.calls, cwd, home),
+                                      steps=list(facts.steps), message=facts.message)
             elif mode == "studio":
                 agent.update(model=model_name(facts.ctx.get("model")), context=facts.context, pulls=list(facts.studio_pulls))
-                roots[sid] = (agent, cwd, [], list(facts.studio_steps), facts.message)
+                roots[sid] = _Session(agent=agent, cwd=cwd, projects=[], steps=list(facts.studio_steps), message=facts.message)
                 panels[sid] = facts.first_title, facts.latest_request
                 if facts.reports:
                     report_groups.append(facts.reports)
             else:
-                roots[sid] = (agent, cwd)
+                roots[sid] = _Session(agent=agent, cwd=cwd)
         elif mode != "sessions":
             model = facts.ctx.get("model")
             helper = {"id": sid, "name": facts.nickname or "Subagent", "family": family(model), "model": model_name(model),
@@ -912,13 +918,13 @@ def _collect(now, mode, snapshot_time=None, *, home=...):
         roots.tokens = daily.reported(seated_at)
     if roots:
         names = codex_index.names(home, frozenset(roots), studio=daily.studio)
-        for sid, (agent, *_) in roots.items():
+        for sid, row in roots.items():
             name, title = names.get(sid, (None, None))
             if name is not None:
-                agent["name"] = name
+                row.agent["name"] = name
             if daily.studio:
                 first_title, request = panels[sid]
-                roots._panels[sid] = panel_text(title if name is not None else first_title, request, agent["name"])
+                roots._panels[sid] = panel_text(title if name is not None else first_title, request, row.agent["name"])
     if report_groups:
         usage_now = clock()
         cutoff = divmod(usage_now, 1)
@@ -942,19 +948,22 @@ def _attach(roots, children, now):
         root = resolved.get(current)
         resolved.update(dict.fromkeys(chain, root))
         if root is not None:
-            roots[root][0]["subagents"].append(agent)
-    for agent, *_ in roots.values():
-        agent["subagents"].sort(key=lambda helper: helper["name"])
+            roots[root].agent["subagents"].append(agent)
+    for row in roots.values():
+        row.agent["subagents"].sort(key=lambda helper: helper["name"])
 
 
 def sessions(now=None):
     """(agent, folder) pairs for recent Codex sessions, newest log first."""
-    return list(_collect(now, "sessions").values())
+    return [(row.agent, row.cwd) for row in _collect(now, "sessions").values()]
 
 
 def read(now=None, *, studio=False, snapshot_time=None, home=...):
     """Rows for a snapshot, newest root first. Explicit now pins reader clocks."""
-    return _collect(now, "studio" if studio else "full", snapshot_time, home=home)
+    rows = _collect(now, "studio" if studio else "full", snapshot_time, home=home)
+    for sid, row in rows.items():
+        rows[sid] = tuple(row)
+    return rows
 
 
 def _thread_link(sid):
@@ -966,8 +975,8 @@ def _thread_link(sid):
 def detail(session_id, rows):
     row = rows.get(session_id)
     if row is not None:
-        agent, _, _, steps, message = row
-        if session_id == agent["id"]:
+        row = _Session._make(row)
+        if session_id == row.agent["id"]:
             fields = rows._panels.get(session_id, {}) if isinstance(rows, _StudioRows) else {}
-            return {**agent, "steps": steps, "message": message, "link": _thread_link(session_id), **fields}
+            return {**row.agent, "steps": row.steps, "message": row.message, "link": _thread_link(session_id), **fields}
     return None

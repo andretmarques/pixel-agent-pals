@@ -888,20 +888,20 @@ def build_snapshot():
     codex_limits, codex_totals = codex_rows.limits, codex_rows.tokens
     if interrupted and not codex_rows:
         raise interrupted
-    for sid, (base, cwd, *detail) in codex_rows.items():
+    for sid, row in codex_rows.named_items():
         if sid in shown:
             continue  # Claude takes precedence when both readers report the same id.
-        a = {**base, "subagents": base["subagents"].copy()}
+        a = {**row.agent, "subagents": row.agent["subagents"].copy()}
         try:
-            where = _codex_project(cwd, codex_home)
+            where = _codex_project(row.cwd, codex_home)
         except Pending:
             where = UNPLACED[0]
-        if codex_totals is not None and cwd in codex_totals:
-            codex_names[cwd] = where
+        if codex_totals is not None and row.cwd in codex_totals:
+            codex_names[row.cwd] = where
         sign = a["since"] if a["state"] == "Idle" and not a["subagents"] and now - a["since"] > HOME_SECONDS else None
         seats.append(("codex:" + sid, a, where, sign))
-        found[sid] = (a, cwd, *detail)
-    roots = {"codex:" + sid: row[0] for sid, row in found.items()}
+        found[sid] = row._replace(agent=a)
+    roots = {"codex:" + sid: row.agent for sid, row in found.items()}
     for key, entry in claude_roots.items():
         if entry is not None and entry[0]["id"] not in codex_rows:
             roots[key] = entry[0]
