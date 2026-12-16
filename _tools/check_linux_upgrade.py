@@ -113,15 +113,22 @@ def start_time(pid):
     return int(fields[19])
 
 
+def require_live_unit(r, fragment, pid, started, deadline):
+    expected = {"ActiveState": "active", "FragmentPath": str(fragment), "MainPID": str(pid)}
+    r.require(pid > 0 and r.unit_properties(*expected, deadline=deadline) == expected
+              and start_time(pid) == started)
+
+
 def service_identity(r, port, deadline):
     home = Path.home()
-    data, *paths = r.service_paths(home)
-    directories(r, home, (data / "app", *paths))
+    data, cli, fragment, wants = r.service_paths(home)
+    directories(r, home, (data / "app", cli, fragment, wants))
     pid = r.service(port, deadline=deadline)
     started = start_time(pid)
     env = r.service_environment(home, pid, check_home=True)
     r.require(not any(entry.startswith(b"PIXEL_AGENT_PALS_HOME=") for entry in env))
-    r.require(r.main_pid(deadline) == pid and start_time(pid) == started and r.listening(pid, port))
+    require_live_unit(r, fragment, pid, started, deadline)
+    r.require(r.listening(pid, port))
     return pid, started
 
 
@@ -192,7 +199,7 @@ def guard(r, account, sources, live):
     else:
         running = service_identity(r, live[0], deadline)
     inputs_unchanged(r, sources)
-    data, cli, _, _ = paths
+    data, cli, fragment, _ = paths
     r.require(not any(r.present(home / path) for path in (".claude.json", ".curlrc", ".config/curlrc"))
               and not r.present(data / "app.new"))
     for directory, allowed in ((home / r.CLAUDE_FIXTURE_BIN, {"claude"}), (cli.parent, {cli.name})):
@@ -205,8 +212,7 @@ def guard(r, account, sources, live):
     else:
         live_unchanged(r, live, running)
         pid, started = live[1][2:]
-        unit = r.unit_properties("ActiveState", "MainPID", deadline=deadline)
-        r.require(unit == {"ActiveState": "active", "MainPID": str(pid)} and start_time(pid) == started)
+        require_live_unit(r, fragment, pid, started, deadline)
     for path in (home, account.runtime, account.runtime / "bus"):
         saved = sources[path]
         r.require(pin(r, path, stat.S_IFMT(saved[3])) == saved)

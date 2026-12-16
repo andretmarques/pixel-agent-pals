@@ -475,10 +475,11 @@ def upgrade_scenario(r, phase=None, probe=None, fault=None):
             main_pid = pid if processes else 0
             if fired and fault == "unit":
                 main_pid += 1
+            loaded = fragment.with_name("other.service") if fired and fault == "fragment" else fragment
             active = main_pid and not (fired and fault == "inactive unit")
             return CompletedProcess(args, 0, "".join(f"{name}={value}\n" for name, value in {
                 "LoadState": "loaded" if main_pid else "not-found", "ActiveState": "active" if active else "inactive",
-                "FragmentPath": str(fragment), "MainPID": main_pid,
+                "FragmentPath": str(loaded), "MainPID": main_pid,
             }.items() if f"--property={name}" in args).encode())
 
         real_present, real_stat, real_bytes = r.present, Path.stat, Path.read_bytes
@@ -598,6 +599,8 @@ def test_late_manager(r):
     for phase in range(3):
         check_late_handoff(r, phase, "guard unit", "manager")
         for probe in ("final source scan", "after destination"):
+            if phase:
+                check_late_handoff(r, phase, probe, "fragment")
             for fault in ("manager", "lookup"):
                 check_late_handoff(r, phase, probe, fault)
         for fault in ("unit", "runtime"):
