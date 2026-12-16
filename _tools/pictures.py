@@ -8,25 +8,21 @@ the still gallery, including all four recipe PNGs, without changing the GIFs, op
 social image or manifest. The `hero` argument remakes only the three opening assets.
 """
 import shutil, subprocess, sys, tempfile, threading
+from contextlib import ExitStack, closing, contextmanager
 from pathlib import Path
+from unittest import mock
+from urllib.parse import urlsplit
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "_tools"))
-import stamp
-work = Path(tempfile.mkdtemp())
-import agents
-agents.DATA = work
-import codex, demo, server
-from playwright.sync_api import sync_playwright
+import agents, codex, demo, server, stamp
+from playwright.sync_api import Error, sync_playwright
 
-server.KEY_FILE, server.source = work / "key", demo
-server.KEY_FILE.write_text("not-a-real-key-just-a-demo")
-server.address = lambda wifi: "my-mac.local"
-BASE, DOCS, OUT = 1_790_000_000 // demo.LOOP * demo.LOOP, ROOT / "docs", work / "docs"
-web = server.make_server("localhost", 7257)  # still this computer only, but the scan page shows its Wi-Fi version
-threading.Thread(target=web.serve_forever, daemon=True).start()
-URL = f"http://localhost:7257/{server.key()}/"
+DOCS = ROOT / "docs"
+DEMO_KEY = "not-a-real-key-just-a-demo"
+work = OUT = URL = BASE = None
+resource_failures = []
 
 # Two more agents for the picture of a full studio.
 CROWD = [
@@ -34,7 +30,6 @@ CROWD = [
     ("tiny-library", "Speed up the search", "fable", "xhigh", 5, 6, 64, [(0, "Working", "Measure the slowest searches")]),
 ]
 
-agents.lead_names["chan_01DemoLibrary"] = "Library app"
 # Two threads a Claude project's coordinator started, for the picture of a team: it stands with the one that waits for you.
 TEAM = [
     ("tiny-library", "Scan book covers", "opus", "high", 1, 3, 28, [(0, "Needs you", "Two editions share this cover. Keep both?")], "chan_01DemoLibrary"),
@@ -54,6 +49,74 @@ FROZEN = """
 })()"""
 
 
+@contextmanager
+def demo_server():
+    global work, OUT, URL, BASE, resource_failures
+    with tempfile.TemporaryDirectory() as directory, ExitStack() as cleanup:
+        cleanup.callback(globals().update, work=work, OUT=OUT, URL=URL, BASE=BASE,
+                         resource_failures=resource_failures)
+        work = Path(directory)
+        OUT = work / "docs"
+        BASE = 1_790_000_000 // demo.LOOP * demo.LOOP
+        resource_failures = []
+        cleanup.enter_context(mock.patch.object(agents, "DATA", work))
+        cleanup.enter_context(mock.patch.dict(agents.lead_names, {"chan_01DemoLibrary": "Library app"}))
+        cleanup.enter_context(mock.patch.multiple(demo, clock=demo.clock, CAST=demo.CAST))
+        shared = {"state": {"now": None, "rooms": [], "home": [], "today": None, "tokens": None, "plan": None},
+                  "previous": None}
+        cleanup.enter_context(mock.patch.multiple(server, KEY_FILE=work / "key", source=demo,
+                                                  address=lambda wifi: "my-mac.local", shared=shared))
+        server.KEY_FILE.write_text(DEMO_KEY)
+        # Loopback only, with the Wi-Fi version of the demo scan page.
+        with server.make_server("localhost", 7257) as web:
+            web.daemon_threads = False
+            web.RequestHandlerClass.timeout = 1
+            URL = f"http://localhost:7257/{server.key()}/"
+            thread = threading.Thread(target=web.serve_forever)
+            thread.start()
+            try:
+                yield
+            finally:
+                web.shutdown()
+                thread.join()
+
+
+def new_page(browser, **options):
+    page = browser.new_page(**options)
+    origin = urlsplit(URL).netloc
+
+    def resource_name(url):
+        return urlsplit(url).path.removeprefix(f"/{DEMO_KEY}/").replace(DEMO_KEY, "[demo key]") or "studio"
+
+    def response(received):
+        if received.status >= 400 and urlsplit(received.url).netloc == origin:
+            resource_failures.append(f"HTTP {received.status} for {resource_name(received.url)}")
+
+    page.on("response", response)
+    page.on("requestfailed", lambda request: resource_failures.append(f"Request failed for {resource_name(request.url)}"))
+    page.on("pageerror", lambda error: resource_failures.append(str(error).replace(DEMO_KEY, "[demo key]")))
+    return page
+
+
+def check_resources():
+    if resource_failures:
+        raise RuntimeError(f"Gallery resource failure: {resource_failures[0]}")
+
+
+def check_stylesheet(frame):
+    check_resources()
+    if not frame.evaluate("""() => Array.from(document.styleSheets).some(sheet => sheet.href &&
+        new URL(sheet.href).pathname === new URL('studio.css', location.href).pathname && sheet.cssRules.length)"""):
+        raise RuntimeError("Gallery studio.css has no parsed rules")
+
+
+def check_studio(frame):
+    check_stylesheet(frame)
+    if not frame.evaluate("""() => document.querySelector('.rooms .plate[data-open]') &&
+        document.querySelector('.lost')?.textContent.trim() === ''"""):
+        raise RuntimeError("Gallery studio has no desks or reports stale state")
+
+
 def at(second):
     demo.clock = lambda: BASE + second
     server.refresh()
@@ -70,21 +133,32 @@ def settle(page, seconds=0.0, hour=10):
 
 def studio(browser, width, height, second, hour=10, scale=2, **options):
     """A studio where everyone already is where they belong at that second."""
-    page = browser.new_page(viewport={"width": width, "height": height}, device_scale_factor=scale, **options)
+    page = new_page(browser, viewport={"width": width, "height": height}, device_scale_factor=scale, **options)
     page.add_init_script(FROZEN)
     at(second)
     page.goto(URL)
     settle(page, 14, hour)
+    check_studio(page.main_frame)
     return page
 
 
 def scene(browser, name, scale=1.5):
-    page = browser.new_page(viewport={"width": 1280, "height": 900}, device_scale_factor=scale)
+    page = new_page(browser, viewport={"width": 1280, "height": 900}, device_scale_factor=scale)
     page.add_init_script(FROZEN)
     page.route("**/pictures.html", lambda r: r.fulfill(path=ROOT / "_tools/pictures.html", content_type="text/html"))
     page.route("**/shot-*.png", lambda r: r.fulfill(path=work / r.request.url.rsplit("/", 1)[1]))
     page.goto(f"{URL}pictures.html#{name}")
     page.wait_for_timeout(400)
+    check_stylesheet(page.main_frame)
+    if name in ("light", "phones") and not page.evaluate("""async () => {
+        const images = Array.from(document.images);
+        if (images.length !== 3) return false;
+        try {
+            await Promise.all(images.map(image => image.decode()));
+            return images.every(image => image.complete && image.naturalWidth);
+        } catch { return false; }
+    }"""):
+        raise RuntimeError(f"Gallery {name} has missing or broken shot images")
     return page
 
 
@@ -92,6 +166,10 @@ def hero(browser):
     at(8)
     page = scene(browser, "hero")
     settle(page, 12)
+    if len(page.frames) != 3:
+        raise RuntimeError("Gallery hero needs both studio frames")
+    for frame in page.frames[1:]:
+        check_studio(frame)
     frames, fps = work / "hero", 12
     frames.mkdir()
     for n in range(16 * fps):
@@ -99,6 +177,8 @@ def hero(browser):
         if n in (1 * fps, 10 * fps):  # it walks to the front desk, then back to work
             at(13 if n == fps else 43)
             settle(page)
+            for frame in page.frames[1:]:
+                check_studio(frame)
         for f in page.frames:
             f.evaluate("ms => window.step(ms)", 1000 / fps)
         page.evaluate("t => paint(t)", second)
@@ -332,8 +412,9 @@ def recipe_gallery(browser, animate):
 def main():
     OUT.mkdir()
     only = sys.argv[1:]
-    with sync_playwright() as p:
-        browser = p.chromium.launch()
+    with sync_playwright() as p, closing(p.chromium.launch(
+        channel="chromium", args=["--disable-gpu", "--disable-lcd-text"]
+    )) as browser:
         save = lambda page, name, **k: page.screenshot(path=OUT / f"{name}.png", **k)
         if not only or "stills" in only:
             for name, hour in (("day", 10), ("evening", 20), ("night", 23)):
@@ -380,9 +461,10 @@ def main():
             for name in ("light", "cast", "phones"):
                 page = scene(browser, name)
                 page.locator(f"#{name}").screenshot(path=OUT / f"{name}.png")
-            page = browser.new_page(viewport={"width": 1180, "height": 820}, device_scale_factor=1.5)
+            page = new_page(browser, viewport={"width": 1180, "height": 820}, device_scale_factor=1.5)
             page.add_init_script(FROZEN)
             page.goto(URL + "scan")
+            check_stylesheet(page.main_frame)
             page.wait_for_timeout(500)
             page.evaluate("for (let i = 0; i < 20; i++) step(100)")
             save(page, "scan")
@@ -390,7 +472,7 @@ def main():
             hero(browser)
         if not only or "stills" in only:
             recipe_gallery(browser, animate=not only)
-        browser.close()
+        check_resources()
     DOCS.mkdir(exist_ok=True)
     for made in sorted(OUT.iterdir()):
         if not (DOCS / made.name).exists() or (DOCS / made.name).read_bytes() != made.read_bytes():
@@ -398,7 +480,13 @@ def main():
             print("changed", made.name)
     if not only:
         stamp.write(ROOT, OUT)
-    shutil.rmtree(work, ignore_errors=True)
 
 
-main()
+if __name__ == "__main__":
+    try:
+        with demo_server():
+            main()
+    except Error as error:
+        if DEMO_KEY in str(error):
+            raise RuntimeError(str(error).replace(DEMO_KEY, "[demo key]")) from None
+        raise
