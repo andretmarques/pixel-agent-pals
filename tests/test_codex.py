@@ -734,7 +734,7 @@ def test_codex_folders():
 
 
 @contextlib.contextmanager
-def count_reads():
+def count_reads(index=None):
     counts, real = {}, io.open
 
     @contextlib.contextmanager
@@ -747,7 +747,10 @@ def count_reads():
                 assert size >= 0, "Codex read needs an explicit size"
                 data = original(size)
                 counts[path] += len(data)
-                assert counts[path] <= agents.CAP, "Codex read exceeded CAP"
+                if index is not None and path == index:
+                    assert size <= 65536, "Index read exceeded the block size"
+                else:
+                    assert counts[path] <= agents.CAP, "Codex read exceeded CAP"
                 return data
 
             with mock.patch.object(f, "read", read):
@@ -794,16 +797,18 @@ def test_codex_read_budget():
                 gone.unlink(missing_ok=True)
             return real(path, *args)
 
-        with count_reads() as counts, mock.patch.object(codex, "_read", remove):
+        with count_reads(index) as counts, mock.patch.object(codex, "_read", remove):
             found = by_id(codex.sessions(now))
         assert set(found) == {"big", "good"}
         assert set(counts) == {big, good, index}
-        assert all(0 < n <= agents.CAP for n in counts.values())
+        assert all(0 < counts[p] <= agents.CAP for p in (big, good))
+        assert counts[index] == index.stat().st_size, counts
         assert (found["big"]["done"], found["big"]["name"]) == (True, "Done")
 
-        with count_reads() as warm:
+        with count_reads(index) as warm:
             rows = codex.read(now)
         assert set(warm) == {index}
+        assert warm[index] == index.stat().st_size, warm
         assert codex.detail("big", rows)["steps"] == []
 
     with tempfile.TemporaryDirectory() as tmp, codex_home(tmp) as home:

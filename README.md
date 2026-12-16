@@ -99,6 +99,8 @@ Claude Code and Codex use **Home folder** when the working folder is your home d
 
 A session keeps the name you gave it, falling back to the tool’s session title or its first request. For example, Pals shortens `a Supercalifragilisticexpialidocious breaks` to `a Supercalifragilistice…` and `================ERROR: fix the login page` to `ERROR: fix the login…`. A web address in those names usually shows just the site. `Open example.com./guide now` becomes `Open example.com now`. In a desk name, `see [::1]/a/b/c` becomes `see [::1]/c`. [Which addresses can keep the path](SECURITY.md#what-is-exposed) In a custom title, `See **one.example/demo** now` becomes `See **one.example** now`. A first request gives `See one.example now`.
 
+Codex desks use saved titles even when their entries are near the start of a large session index. If the index is slow or unavailable, the studio temporarily uses the first readable request when available. A later refresh can show the saved title.
+
 If the session has no saved title and your first request is `Hi there. Can you fix the login?`, Pals names the desk `Fix the login`. The panel heading stays `Hi there.`
 
 Pals can keep a full-width colon in a long request or title with no spaces, as in `修复：检查所有按钮和链接是否正…`, when the cleaned text is at most 8,000 characters.
