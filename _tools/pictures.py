@@ -175,7 +175,7 @@ def hero(browser):
         for f in page.frames:
             f.evaluate("ms => window.step(ms)", 1000 / fps)
         page.evaluate("t => paint(t)", second)
-        page.locator("#hero").screenshot(animations="disabled", path=frames / f"{n:04}.png")
+        page.locator("#hero").screenshot(path=frames / f"{n:04}.png")
     subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-framerate", str(fps), "-i", frames / "%04d.png", "-filter_complex",
                     "split[a][b];[a]palettegen=max_colors=256:stats_mode=full[p];[b][p]paletteuse=dither=none:diff_mode=rectangle", OUT / "hero.gif"], check=True)
     subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-i", frames / "0084.png", "-vf", "scale=1280:-1", OUT / "hero.png"], check=True)
@@ -296,7 +296,7 @@ def recipe_panel(browser, scene, agent_id, model, helper_model, name):
     inside = panel.locator(".inside").bounding_box()
     assert box["x"] <= inside["x"] and inside["x"] + inside["width"] <= box["x"] + box["width"]
     assert box["y"] <= inside["y"] and inside["y"] + inside["height"] <= box["y"] + height
-    page.screenshot(animations="disabled", path=OUT / name, clip={"x": box["x"], "y": box["y"], "width": box["width"], "height": height})
+    page.screenshot(path=OUT / name, clip={"x": box["x"], "y": box["y"], "width": box["width"], "height": height})
     page.close()
 
 
@@ -313,7 +313,7 @@ def reciprocal_room(browser):
         box = helper.bounding_box()
         bottoms.append(box["y"] + box["height"])
     # The room's artwork is on the stage canvas and its labels are absolutely positioned.
-    page.screenshot(animations="disabled", path=OUT / "mixed.png",
+    page.screenshot(path=OUT / "mixed.png",
                     clip={"x": 0, "y": 0, "width": 550, "height": round(max(bottoms)) + 30})
     page.close()
 
@@ -332,7 +332,7 @@ def approval_clip(browser, animate):
 
     def capture():
         nonlocal n
-        page.screenshot(animations="disabled", path=frames / f"{n:04}.png")
+        page.screenshot(path=frames / f"{n:04}.png")
         n += 1
 
     def step():
@@ -386,7 +386,7 @@ def approval_clip(browser, animate):
                         "[b][p]paletteuse=dither=none:diff_mode=rectangle", OUT / "mixed-room.gif"], check=True)
         print(f"mixed-room: {n} frames at {fps} fps, still from frame {held}, Sol seated from frame {seated}")
     else:
-        page.screenshot(animations="disabled", path=OUT / "mixed-room.png")
+        page.screenshot(path=OUT / "mixed-room.png")
     page.close()
 
 
@@ -406,12 +406,12 @@ def main():
     OUT.mkdir()
     only = sys.argv[1:]
     with sync_playwright() as p, closing(p.chromium.launch(
-        channel="chromium", args=["--disable-gpu", "--disable-lcd-text", "--font-render-hinting=none"]
+        channel="chromium", args=["--disable-gpu"]
     )) as browser:
-        save = lambda page, name, **k: page.screenshot(animations="disabled", path=OUT / f"{name}.png", **k)
+        save = lambda page, name, **k: page.screenshot(path=OUT / f"{name}.png", **k)
         if not only or "stills" in only:
             for name, hour in (("day", 10), ("evening", 20), ("night", 23)):
-                studio(browser, 1180, 820, 6, hour).screenshot(animations="disabled", path=work / f"shot-{name}.png")
+                studio(browser, 1180, 820, 6, hour).screenshot(path=work / f"shot-{name}.png")
             page = studio(browser, 1180, 820, 25)
             save(page, "question")
             few = demo.CAST
@@ -444,16 +444,16 @@ def main():
             page.wait_for_timeout(500)
             save(page, "today")
             phone = studio(browser, 390, 844, 25)
-            phone.screenshot(animations="disabled", path=work / "shot-front.png")
+            phone.screenshot(path=work / "shot-front.png")
             phone.evaluate("scrollTo(0, document.querySelector('.rooms section').getBoundingClientRect().top + scrollY + 660)")
-            phone.screenshot(animations="disabled", path=work / "shot-room.png")
+            phone.screenshot(path=work / "shot-room.png")
             phone.evaluate("scrollTo(0, 0)")
             phone.click(".call")
             phone.wait_for_timeout(500)
-            phone.screenshot(animations="disabled", path=work / "shot-panel.png")
+            phone.screenshot(path=work / "shot-panel.png")
             for name in ("light", "cast", "phones"):
                 page = scene(browser, name)
-                page.locator(f"#{name}").screenshot(animations="disabled", path=OUT / f"{name}.png")
+                page.locator(f"#{name}").screenshot(path=OUT / f"{name}.png")
             page = new_page(browser, viewport={"width": 1180, "height": 820}, device_scale_factor=1.5)
             page.add_init_script(FROZEN)
             page.goto(URL + "scan")
