@@ -65,6 +65,41 @@ def test_repository_and_project_see_through_worktrees():
             origin.assert_called_once_with(main / ".git")
 
 
+def test_repository_probes_unresolved_identity_once():
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp).resolve()
+        home = root / "home"
+        home.mkdir()
+        garden = make_repo(root, "garden")
+        leaf, owner = garden / "missing", root / "tool"
+        bare = root / "fix"
+        bare.mkdir()
+        (bare / ".git").write_text(f"gitdir: {owner}.git/worktrees/fix\n")
+        stat, counts = os.stat, {}
+        for start, target, missing, not_directory in (
+                (leaf, leaf, (garden, None), (garden, None)),
+                (bare, owner, (owner, None), None)):
+            for error, expected in ((FileNotFoundError, missing), (NotADirectoryError, not_directory),
+                                    (PermissionError, None), (ValueError, None)):
+                case = (target.name, error.__name__)
+                counts[case] = 0
+
+                def probe(path, *args, **kwargs):
+                    assert Path(path) != target / ".git", "unresolved Git metadata was probed"
+                    if Path(path) == target:
+                        counts[case] += 1
+                        raise error(str(path))
+                    return stat(path, *args, **kwargs)
+
+                # Room naming runs after the walk and has its own identity checks.
+                with mock.patch.dict(os.environ, HOME=str(home)), mock.patch.object(os, "stat", probe), \
+                        mock.patch.object(places, "origin", wraps=places.origin) as origin:
+                    assert places._repository(start) == expected, case
+                    assert origin.call_args_list == ([mock.call(garden / ".git")] if expected == (garden, None) else []), case
+        duplicates = {case: count for case, count in counts.items() if count != 1}
+        assert not duplicates, f"expected one stat per visit, got {duplicates}"
+
+
 def linked_home(root):
     real = make_repo(root, "fixture-home")
     linked = root / "linked"

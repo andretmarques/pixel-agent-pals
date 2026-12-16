@@ -100,10 +100,14 @@ def _home_match(path, home_key):
     return None if key is None else key == home_key
 
 
+def _stat_identity(folder):
+    st = os.stat(folder)
+    return st.st_dev, st.st_ino
+
+
 def _identity(folder):
     try:
-        st = os.stat(folder)
-        return st.st_dev, st.st_ino
+        return _stat_identity(folder)
     except (OSError, ValueError):
         return None
 
@@ -276,15 +280,12 @@ def _repository(folder):
         for d in (folder, *folder.parents):
             if d == home:  # people keep their settings in a repository there
                 return None
-            match = _home_match(d, home_key)
-            if match is None:
+            try:
+                key = _stat_identity(d)
+            except (FileNotFoundError, NotADirectoryError):
                 # A missing leaf can still vote for an existing parent.
-                try:
-                    os.stat(d)
-                except (FileNotFoundError, NotADirectoryError):
-                    continue
-                return None
-            if match:
+                continue
+            if key == home_key:
                 return None
             git = d / ".git"
             if git.is_dir() or git.is_file():
@@ -294,14 +295,11 @@ def _repository(folder):
                 if not name or name.startswith(".") or main == home:
                     return None
                 if tree:
-                    match = _home_match(main, home_key)
-                    if match is None:
-                        try:
-                            os.stat(main)
-                        except FileNotFoundError:
-                            return main, None
-                        return None
-                    if match:
+                    try:
+                        key = _stat_identity(main)
+                    except FileNotFoundError:
+                        return main, None
+                    if key == home_key:
                         return None
                 return main, origin(main / ".git")
     except (OSError, ValueError):
