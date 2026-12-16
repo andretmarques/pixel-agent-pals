@@ -19,10 +19,10 @@ def test_clones_share_a_room_after_a_restart():
             return d
         first, second = clone("work"), clone("tmp")
         assert agents.repository(first) == "pals"
-        agents.HISTORY.write_text(json.dumps({"at": time.time(), "id": "a", "name": "A", "project": "pals", "family": "opus", "seconds": 5, "folder": str(first)}) + "\n")
-        agents._labels.clear()
-        agents._known.clear()
-        agents._loaded[0] = False
+        places.HISTORY.write_text(json.dumps({"at": time.time(), "id": "a", "name": "A", "project": "pals", "family": "opus", "seconds": 5, "folder": str(first)}) + "\n")
+        places._labels.clear()
+        places._known.clear()
+        places._loaded[0] = False
         assert agents.repository(second) == "pals", "the second clone, looked up first, shares the first one's room"
 
 
@@ -314,7 +314,7 @@ def test_home_identity_timeout():
                         time.sleep(.01)
                     assert key not in reads.live
             lookup.assert_not_called()
-            assert not agents._known and not agents._labels
+            assert not places._known and not places._labels
             assert project(str(real)) == "Home folder"
             lookup.assert_not_called()
 
@@ -348,9 +348,9 @@ def test_a_slow_first_load_lets_others_on_and_keeps_the_names_it_reads():
         tmp = Path(tmp)
         use_root(tmp)
         kept, other = make_repo(tmp / "client-a", "web"), make_repo(tmp / "client-b", "web")
-        agents.HISTORY.write_text(json.dumps({"at": time.time(), "id": "a", "name": "A", "project": "web", "family": "opus", "seconds": 5, "folder": str(kept)}) + "\n")
+        places.HISTORY.write_text(json.dumps({"at": time.time(), "id": "a", "name": "A", "project": "web", "family": "opus", "seconds": 5, "folder": str(kept)}) + "\n")
         # Both callers start cold. The second publishes before the first reads the rewritten history.
-        patch, inside, go = hold(places, "_history_lines", agents.HISTORY)
+        patch, inside, go = hold(places, "_history_lines", places.HISTORY)
         got, done = [], []
         with patch:
             first = threading.Thread(target=lambda: got.append(agents.label(kept)), daemon=True)
@@ -361,11 +361,11 @@ def test_a_slow_first_load_lets_others_on_and_keeps_the_names_it_reads():
                 later.start()
                 later.join(30)
                 assert done == ["client-b/web"] and not got, "another lookup loads for itself and leaves the history's name alone"
-                agents.HISTORY.write_text(json.dumps({"at": time.time(), "id": "b", "name": "B", "project": "web", "family": "opus", "seconds": 5, "folder": str(other)}) + "\n")
+                places.HISTORY.write_text(json.dumps({"at": time.time(), "id": "b", "name": "B", "project": "web", "family": "opus", "seconds": 5, "folder": str(other)}) + "\n")
             finally:
                 go.set()
                 first.join(30)
-        assert got == ["web"] and agents.label(other) == "client-b/web" and agents._labels["web"] == str(kept), "the slower load, reading a newer history, changes nothing"
+        assert got == ["web"] and agents.label(other) == "client-b/web" and places._labels["web"] == str(kept), "the slower load, reading a newer history, changes nothing"
 
 
 def race(first, then, at, remote=None):
@@ -402,7 +402,7 @@ def test_two_lookups_of_one_new_folder_agree_on_its_name():
         old.rmdir()  # its inode now belongs to the new folder, which the alias links to
         with mock.patch.object(places, "_identity", lambda f: key if str(f) in (str(new), str(alias)) else None):
             assert race(new, alias, old) == ["alias", "alias"], "a name another lookup gave this folder meanwhile is taken, not a second one"
-        assert [n for n, p in agents._labels.items() if p in (str(web), str(alias), str(new))] == ["web", "alias"]
+        assert [n for n, p in places._labels.items() if p in (str(web), str(alias), str(new))] == ["web", "alias"]
         api, real = tmp / "z" / "api", places._identity
         api.mkdir(parents=True)
         with mock.patch.object(places, "_identity", lambda f: None if threading.current_thread().name == "first" else real(f)):
@@ -418,7 +418,7 @@ def test_no_disk_is_read_while_the_name_lock_is_held():
         a, b = make_repo(tmp / "work", "pals"), make_repo(tmp / "tmp", "pals")
         for d in (a, b):
             (d / ".git" / "config").write_text('[remote "origin"]\n\turl = https://github.com/acme/pals.git\n')
-        agents.HISTORY.write_text("".join(json.dumps({"at": time.time(), "id": "a", "name": "A", "project": n, "family": "opus", "seconds": 5, "folder": str(f)}) + "\n"
+        places.HISTORY.write_text("".join(json.dumps({"at": time.time(), "id": "a", "name": "A", "project": n, "family": "opus", "seconds": 5, "folder": str(f)}) + "\n"
                                           for n, f in (("pals", a), ("lib", tmp / "gone" / "lib"))))
         (tmp / "link").symlink_to(a)
         fresh = tmp / "fresh"
@@ -443,7 +443,7 @@ def saved_name(folder, name):
 
 def saved_workspaces(tmp):
     a, b, c = (make_repo(Path(tmp) / team, "workspace") for team in ("team-a", "team-b", "team-c"))
-    agents.HISTORY.write_text(saved_name(a, "team-a/workspace") + saved_name(b, "workspace"))
+    places.HISTORY.write_text(saved_name(a, "team-a/workspace") + saved_name(b, "workspace"))
     return a, b, c
 
 
@@ -451,7 +451,7 @@ def history_open(visit):
     real_open = Path.open
 
     def open_path(path, mode="r", *args, **kwargs):
-        if path == agents.HISTORY and mode == "rb":
+        if path == places.HISTORY and mode == "rb":
             return visit(lambda: real_open(path, mode, *args, **kwargs))
         return real_open(path, mode, *args, **kwargs)
 
@@ -490,7 +490,7 @@ def test_saved_room_name_retries_after_io_error():
         with tempfile.TemporaryDirectory() as tmp:
             use_root(tmp)
             a, b, c = saved_workspaces(tmp)
-            with agents.HISTORY.open("a") as history:
+            with places.HISTORY.open("a") as history:
                 history.write("invalid JSON\n")
             attempts = []
             remote = "example.com/team-a/workspace"
@@ -512,7 +512,7 @@ def test_first_history_outcomes():
             use_root(tmp)
             a = make_repo(Path(tmp) / "team-a", "workspace")
             if contents != "absent":
-                agents.HISTORY.write_text(saved_name(a, "team-a/workspace") + "invalid JSON\n" if contents == "saved" else "")
+                places.HISTORY.write_text(saved_name(a, "team-a/workspace") + "invalid JSON\n" if contents == "saved" else "")
             name = "team-a/workspace" if contents == "saved" else "workspace"
             attempts = []
             with fail_history(attempts, failures=0):
@@ -522,7 +522,7 @@ def test_first_history_outcomes():
     for operation in (None, "end seek", "start seek", "read", "missing stream"):
         with tempfile.TemporaryDirectory() as tmp:
             use_root(tmp)
-            history = agents.HISTORY
+            history = places.HISTORY
             history.write_text(json.dumps({"at": NOON, "seconds": 10, "project": "workspace"}) + "\n")
             with fail_history([], operation):
                 assert common._history_lines(history) == []
@@ -537,7 +537,7 @@ def test_saved_names_use_only_the_history_tail():
             a, b, c = saved_workspaces(tmp)
             padding = "x" * 1_000_002 + "\n"
             row = saved_name(b, "workspace")
-            agents.HISTORY.write_text((padding + row if inside else row + padding) + saved_name(a, "Saved override"))
+            places.HISTORY.write_text((padding + row if inside else row + padding) + saved_name(a, "Saved override"))
             assert places.label(c) == ("team-c/workspace" if inside else "workspace")
             assert (str(b) in places._known) == inside
             assert places.label(a) == "Saved override"
@@ -709,12 +709,12 @@ def test_refresh_after_name_read_error():
             assert state["tokens"] == {"total": 100, "projects": [{"project": where, "tokens": 100}]}
             if fail_tokens:
                 assert not places._labels and not places._known and not places._loaded[0]
-            assert not [row for row in lines_of(agents.HISTORY) if row.get("id") == "desk"]
+            assert not [row for row in lines_of(places.HISTORY) if row.get("id") == "desk"]
 
             clock.return_value += 10
             server.refresh()
             state = server.shared["state"]
             assert [(r["project"], [d["id"] for d in r["agents"]]) for r in state["rooms"]] == [("team-a/workspace", ["desk"])]
             assert state["tokens"] == {"total": 100, "projects": [{"project": "team-a/workspace", "tokens": 100}]}
-            ended = [row for row in lines_of(agents.HISTORY) if row.get("id") == "desk"]
+            ended = [row for row in lines_of(places.HISTORY) if row.get("id") == "desk"]
             assert len(ended) == 1 and ended[0]["project"] == "No project" and "folder" not in ended[0]

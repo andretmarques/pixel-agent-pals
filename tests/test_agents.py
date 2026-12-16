@@ -124,16 +124,16 @@ def test_within_scales_processor_time():
 def use_root(tmp):
     """Point agents and server at a temporary ~/.claude and history file."""
     root = Path(tmp)
-    agents._labels.clear()
-    agents._known.clear()
-    agents._loaded[0] = False
+    places._labels.clear()
+    places._known.clear()
+    places._loaded[0] = False
     agents._lookup = None
     agents.PROJECTS = root / "projects"
     agents.SESSIONS = root / "sessions"
     agents.DATA = root
     agents.HOME = root
     agents.claude = lambda: "/x/claude"  # tests start with Claude Code installed; one that tests its absence says otherwise
-    agents.HISTORY = places.HISTORY = root / "history.jsonl"  # places reads it to name rooms after a restart, server reads agents.HISTORY
+    places.HISTORY = root / "history.jsonl"
     agents.PROJECTS.mkdir(exist_ok=True)
     agents.SESSIONS.mkdir(exist_ok=True)
     board.WEB = root
@@ -587,7 +587,7 @@ def test_with_claude_code_the_listing_reaches_the_snapshot():
             real = agents.snapshot()
         assert run.call_count == 1
         agents.listing = lambda: rows
-        agents._labels.clear(), agents._known.clear()
+        places._labels.clear(), places._known.clear()
         expected = agents.snapshot()
         assert {k: v for k, v in real.items() if k != "now"} == {k: v for k, v in expected.items() if k != "now"} and real["rooms"][0]["agents"][0]["name"] == "Alpha"
 
@@ -738,7 +738,7 @@ def test_demo_matches_the_real_shape():
         ]
         today = made_up["today"]
         assert made_up["home"] and made_up["home"][0].keys() == {**real_home(), "project": 0}.keys(), "an agent at home has the same fields"
-        assert real.keys() == made_up.keys() and agents.recap(agents.HISTORY, 0).keys() == today.keys()
+        assert real.keys() == made_up.keys() and agents.recap(places.HISTORY, 0).keys() == today.keys()
         assert today["seconds"] == sum(p["seconds"] for p in today["projects"])
         assert all(p["seconds"] == sum(a["seconds"] for a in p["agents"]) and p["agents"][0].keys() == {"name", "family", "seconds", "spans"} for p in today["projects"])
         assert [p["seconds"] for p in today["projects"]] == sorted((p["seconds"] for p in today["projects"]), reverse=True)
@@ -840,9 +840,9 @@ def test_files_nested_too_deeply_count_as_damaged():
         folder = root / "shop"
         folder.mkdir()
         line = json.dumps({"at": NOON, "id": "a", "name": "A", "project": "pals", "family": "opus", "seconds": 5, "folder": str(folder)})
-        agents.HISTORY.write_text(f"{DEEP}\n{line}\n{DEEP}\n")
+        places.HISTORY.write_text(f"{DEEP}\n{line}\n{DEEP}\n")
         assert agents.label(folder) == "pals", "the good line still names the room"
-        assert agents.recap(agents.HISTORY, NOON)["seconds"] == 5
+        assert agents.recap(places.HISTORY, NOON)["seconds"] == 5
 
 
 def test_a_tool_call_nested_deeper_than_a_function_can_call_itself():
@@ -962,9 +962,10 @@ if __name__ == "__main__":
     others = [__import__(p.stem) for p in sorted(Path(__file__).parent.glob("test_*.py")) if p.stem != "test_agents"]
     for name, fn in [*globals().items(), *(item for m in others for item in vars(m).items())]:
         if name.startswith("test_") and callable(fn):
-            agents._labels.clear(), agents._known.clear()  # room names outlive a test's folders
-            agents._loaded[0], agents._lookup = False, None
+            places._labels.clear(), places._known.clear()  # room names outlive a test's folders
+            places._loaded[0], agents._lookup = False, None
             agents.DATA = Path(no_data.name) / "missing"
+            places.HISTORY = agents.DATA / "history.jsonl"
             try:
                 fn()
             except SystemExit:

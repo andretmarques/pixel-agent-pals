@@ -29,21 +29,11 @@ def studio():
         root = Path(tmp).resolve()
         stack.enter_context(mock.patch.multiple(agents, **{
             name: copy.copy(getattr(agents, name)) for name in (
-                "PROJECTS", "SESSIONS", "DATA", "HOME", "claude", "HISTORY", "_lookup")
+                "PROJECTS", "SESSIONS", "DATA", "HOME", "claude", "_lookup")
         }))
-        for name in ("_labels", "_known", "_loaded", "_rooms", "_digests", "_places",
-                     "_usage", "_followed", "_counted", "_leads", "lead_names", "_names"):
-            cache = getattr(agents, name)
-            saved = cache.copy()
-            cache.clear()
-            if isinstance(cache, list):
-                stack.callback(cache.extend, saved)
-            else:
-                stack.callback(cache.update, saved)
-            stack.callback(cache.clear)
-            if isinstance(cache, list):
-                cache.append(False)
-        stack.enter_context(mock.patch.multiple(places, HISTORY=places.HISTORY))
+        stack.enter_context(mock.patch.multiple(places, HISTORY=places.HISTORY, _labels={}, _known={}, _loaded=[False]))
+        for name in ("_rooms", "_digests", "_places", "_usage", "_followed", "_counted", "_leads", "lead_names", "_names"):
+            stack.enter_context(mock.patch.dict(getattr(agents, name), clear=True))
         stack.enter_context(mock.patch.multiple(board, WEB=board.WEB, KEY_FILE=board.KEY_FILE,
                                                source=agents, shared={"state": {
                                                    "now": None, "rooms": [], "home": [], "today": None,
@@ -248,7 +238,7 @@ def test_history_neighbour():
         old = test_agents.make_repo(root / "old", "orchard")
         new = test_agents.make_repo(root / "new", "orchard")
         garden = test_agents.make_repo(root, "garden")
-        agents.HISTORY.write_text(json.dumps({"folder": str(old), "project": "orchard"}) + "\n")
+        places.HISTORY.write_text(json.dumps({"folder": str(old), "project": "orchard"}) + "\n")
         test_codex.write_log(home, "desk", [
             test_codex.ev("task_started", 0),
             test_codex.rec("turn_context", 1, cwd=str(garden), model="gpt-6"),
@@ -269,17 +259,17 @@ def test_history_neighbour():
                 assert not thread.is_alive()
                 log(home, "desk", garden)
                 board.refresh()
-                lines = [row for row in test_agents.lines_of(agents.HISTORY) if row.get("id") == "desk"]
+                lines = [row for row in test_agents.lines_of(places.HISTORY) if row.get("id") == "desk"]
                 assert len(lines) == 1 and lines[0]["project"] == "garden" and "folder" not in lines[0]
-                assert not agents._loaded[0] and not agents._labels and not agents._known
+                assert not places._loaded[0] and not places._labels and not places._known
                 assert not agents._rooms and not agents._places and not agents._digests
             finally:
                 gate.release.set()
                 thread.join(5)
                 assert not thread.is_alive()
-        assert not agents._loaded[0] and not agents._labels
+        assert not places._loaded[0] and not places._labels
         board.refresh()
-        assert agents._labels["orchard"] == str(old)
+        assert places._labels["orchard"] == str(old)
         assert rooms(board.shared["state"]) == rooms(state)
 
 
@@ -311,7 +301,7 @@ def test_history_named_rooms():
                     assert detail["id"] == desk["id"]
                     replies.append(detail)
                 for _, name, _, folder in expected:
-                    assert agents._labels.get(name) == folder
+                    assert places._labels.get(name) == folder
                 for path in logs:
                     path.unlink()
                 clock.return_value = start + 20
@@ -320,7 +310,7 @@ def test_history_named_rooms():
                 payload = json.dumps(replies)
                 assert root.name not in payload and '"folder"' not in payload and '"previous_folders"' not in payload
 
-            rows = test_agents.lines_of(agents.HISTORY)
+            rows = test_agents.lines_of(places.HISTORY)
             actual = sorted((r["id"], r["project"], r["seconds"], r.get("folder")) for r in rows)
             assert actual == sorted(expected), actual
             if not registered:
@@ -337,7 +327,7 @@ def test_history_recovery():
             orchard = test_agents.make_repo(root / "old", "orchard")
             alpha = test_agents.make_repo(root / "alpha", "garden")
             beta = test_agents.make_repo(root / "beta", "garden")
-            agents.HISTORY.write_text(json.dumps({"folder": str(orchard), "project": "orchard"}) + "\n")
+            places.HISTORY.write_text(json.dumps({"folder": str(orchard), "project": "orchard"}) + "\n")
 
             def working_log(sid, cwd, offset):
                 return test_codex.write_log(home, sid, [
@@ -370,7 +360,7 @@ def test_history_recovery():
                     board.refresh()
                     assert gate.entered.is_set() and not gate.release.is_set()
                     state = check_page("alpha")
-                    assert rooms(state) == {"alpha": "garden"} and not agents._labels
+                    assert rooms(state) == {"alpha": "garden"} and not places._labels
                     desk, = state["rooms"][0]["agents"]
                     assert (desk["state"], desk["since"]) == ("Working", start)
                     alpha_folders = board.shared.get("previous_folders")
@@ -382,8 +372,8 @@ def test_history_recovery():
                                        side_effect=RuntimeError("recap failed") if fail_recap else None), \
                         mock.patch.object(agents, "record", wraps=agents.record) as record:
                     board.refresh()
-                assert agents._labels["garden"] == str(beta)
-                rows = [row for row in test_agents.lines_of(agents.HISTORY) if "id" in row]
+                assert places._labels["garden"] == str(beta)
+                rows = [row for row in test_agents.lines_of(places.HISTORY) if "id" in row]
                 first, = rows
                 assert (first["id"], first["project"], first["seconds"]) == ("alpha", "garden", 20)
                 assert "folder" not in first, f"alpha's provisional history points to beta: {first['folder'] == str(beta)}"
@@ -399,7 +389,7 @@ def test_history_recovery():
                 beta_log.unlink()
                 clock.return_value = start + 30
                 board.refresh()
-                first_after, second = [row for row in test_agents.lines_of(agents.HISTORY) if "id" in row]
+                first_after, second = [row for row in test_agents.lines_of(places.HISTORY) if "id" in row]
                 assert first_after == first
                 assert (second["id"], second["seconds"], second.get("folder")) == ("beta", 20, str(beta)), second
                 assert alpha_folders == {}
@@ -451,12 +441,12 @@ def test_late_reads():
                     assert all(len(gate.threads) == 1 for gate in extra_gates.values())
                     for sid in set(saturated) - {"desk", "new"}:
                         next(home.rglob(f"*T10-00-00-{sid}.jsonl")).unlink()
-                before = copy.deepcopy((board.shared, agents._labels, agents._known, agents._rooms,
-                                        agents._counted, test_agents.lines_of(agents.HISTORY)))
+                before = copy.deepcopy((board.shared, places._labels, places._known, agents._rooms,
+                                        agents._counted, test_agents.lines_of(places.HISTORY)))
                 directory.finish()
                 origin.finish()
-                assert before == (board.shared, agents._labels, agents._known, agents._rooms,
-                                  agents._counted, test_agents.lines_of(agents.HISTORY))
+                assert before == (board.shared, places._labels, places._known, agents._rooms,
+                                  agents._counted, test_agents.lines_of(places.HISTORY))
             finally:
                 directory.release.set()
                 origin.release.set()
@@ -465,7 +455,7 @@ def test_late_reads():
         board.refresh()
         assert rooms(board.shared["state"]) == {"new": "new"}
         assert "claudePending" not in board.shared["state"]
-        assert "old" not in agents._labels
+        assert "old" not in places._labels
 
 
 def test_join_expiry():

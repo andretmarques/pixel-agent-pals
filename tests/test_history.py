@@ -3,7 +3,7 @@ import json, tempfile, time
 from pathlib import Path
 from unittest import mock
 
-import agents, common
+import agents, common, places
 import server as board
 from test_agents import NOON, aged, lines_of, row, snap, text, transcript, use_root
 
@@ -31,6 +31,31 @@ def run(span, state, step=10):
     return out
 
 
+def test_history_owner():
+    with tempfile.TemporaryDirectory() as tmp, mock.patch.multiple(
+        places, HISTORY=Path(tmp) / "unused", _labels={}, _known={}, _loaded=[False]
+    ):
+        root = use_root(tmp)
+        assert places.HISTORY == root / "history.jsonl", places.HISTORY
+        folder = root / "app"
+        folder.mkdir()
+        places.HISTORY.write_text(json.dumps({"folder": str(folder), "project": "Saved"}) + "\n")
+        assert places.label(folder) == "Saved"
+
+        with mock.patch.object(places, "_labels", {"desk": str(folder)}), mock.patch.dict(agents._counted, clear=True):
+            for sid, arguments, expected in (("default", (), str(folder)), ("empty", ({},), None)):
+                h = root / f"{sid}.jsonl"
+                before = snap(row("desk", sid, "Working", NOON), now=NOON)
+                agents.record(h, before, snap(now=NOON + 10), NOON + 10, *arguments)
+                saved = lines_of(h)
+                assert len(saved) == 1, saved
+                assert saved[0].get("folder") == expected, saved
+                assert ("folder" in saved[0]) == (expected is not None), saved
+                assert agents.recap(h, NOON + 10)["seconds"] == 10
+
+    assert not {"HISTORY", "_labels", "_known", "_loaded"}.intersection(vars(agents))
+
+
 def test_record_and_recap():
     with tempfile.TemporaryDirectory() as tmp:
         h = Path(tmp) / "history.jsonl"
@@ -52,7 +77,7 @@ def test_record_and_recap():
 def test_record_separates_history_tail():
     with tempfile.TemporaryDirectory() as tmp:
         use_root(tmp)
-        h = agents.HISTORY
+        h = places.HISTORY
         good = json.dumps({"at": NOON - 10, "id": "a", "name": "A", "project": "App", "family": "opus", "seconds": 5}).encode()
         before = snap(row("App", "b", "Working", since=NOON - 30), now=NOON - 10)
         expected = {"at": NOON, "id": "b", "name": "b", "project": "App", "family": "opus", "seconds": 30}
@@ -76,7 +101,7 @@ def test_record_separates_history_tail():
 def test_record_appends_to_write_only_history():
     with tempfile.TemporaryDirectory() as tmp:
         use_root(tmp)
-        h = agents.HISTORY
+        h = places.HISTORY
         good = json.dumps({"at": NOON - 10, "id": "a", "name": "A", "project": "App", "family": "opus", "seconds": 5}).encode()
         before = snap(row("App", "b", "Working", since=NOON - 30), now=NOON - 10)
         expected = {"at": NOON, "id": "b", "name": "b", "project": "App", "family": "opus", "seconds": 30}
@@ -207,7 +232,7 @@ def test_recap_skips_overflowing_ranges():
 def test_history_uses_physical_lines():
     with tempfile.TemporaryDirectory() as tmp:
         root = use_root(tmp)
-        h = agents.HISTORY
+        h = places.HISTORY
         assert common._history_lines(h) == []
         assert agents.recap(h, NOON) == {"seconds": 0, "projects": []}
         h.write_bytes(b"")
@@ -280,7 +305,7 @@ def test_total_does_not_drop_when_an_agent_stops():
         (root / "sessions" / "1.json").write_text(json.dumps({"sessionId": "s1", "statusUpdatedAt": (NOON + 10) * 1000}))
         board.refresh()
         assert board.shared["state"]["today"]["seconds"] >= running
-        assert len(lines_of(agents.HISTORY)) == 1
+        assert len(lines_of(places.HISTORY)) == 1
 
 
 def test_an_agent_at_home_is_idle_for_the_record():
@@ -302,12 +327,12 @@ def test_a_missing_status_time_changes_no_time_worked():
         row = {"sessionId": "s1", "cwd": "/x/app", "name": "s1", "status": "busy"}
         agents.listing = lambda: [row]
         first = agents.snapshot()
-        agents.record(agents.HISTORY, None, first, first["now"])
+        agents.record(places.HISTORY, None, first, first["now"])
         row["status"] = "idle"
         aged(root / "projects" / "-x-app" / "s1.jsonl", 0)
         second = {**agents.snapshot(), "now": first["now"] + 20}
-        agents.record(agents.HISTORY, first, second, second["now"])
-        assert [x["seconds"] for x in lines_of(agents.HISTORY)] == [20], "the transcript's change time does not end the stretch"
+        agents.record(places.HISTORY, first, second, second["now"])
+        assert [x["seconds"] for x in lines_of(places.HISTORY)] == [20], "the transcript's change time does not end the stretch"
 
 
 def test_time_worked_follows_the_agent_between_projects():
