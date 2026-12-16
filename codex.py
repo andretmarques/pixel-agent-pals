@@ -537,12 +537,6 @@ def _call_paths(kind, item, command):
     return tuple(p for p in islice(paths, agents.PATHS) if len(p) < agents.LONGEST)
 
 
-def _pull_made(command):
-    if isinstance(command, str):
-        return bool(agents.PULL_MADE.search(command))
-    return shell._direct_pull(command)
-
-
 def _receipt(item):
     codes = [item[key] for key in ("exit_code", "exitCode") if key in item]
     if not codes or any(type(code) is not int or code != 0 for code in codes):
@@ -692,7 +686,7 @@ def _parse(path, size, now, daily):
                     studio_pulls.append(receipt)
             if what == "CommandExecution" and len(pulls) < agents.PULLS:
                 output = _text(item.get("aggregated_output")) or _text(item.get("aggregatedOutput"))
-                if output and _pull_made(command):
+                if output and shell._pull_made(command):
                     link = agents.PULL.search(output[:PULL_OUTPUT])
                     if link and link[0] not in pulls:
                         pulls.append(link[0])
