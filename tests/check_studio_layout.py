@@ -133,37 +133,34 @@ READINESS_SNAPSHOT = """expected => {
     }
     return snapshot;
 }"""
-STABLE = """async () => {
+STABILIZE = """async (geometry, {beforeFonts, afterFonts, message = 'Studio geometry did not stabilize'} = {}) => {
     let timer;
-    function frame() {
-        return new Promise(resolve => window.layoutFrame(resolve));
-    }
-    function geometry() {
-        return JSON.stringify([...document.querySelectorAll('.rooms *, .queue *')].map(e => {
-            const r = e.getBoundingClientRect();
-            return [r.x, r.y, r.width, r.height];
-        }));
-    }
     try {
         await Promise.race([
             (async () => {
+                if (beforeFonts) await beforeFonts();
                 await document.fonts.ready;
+                if (afterFonts) await afterFonts();
                 let before;
                 for (;;) {
-                    await frame();
-                    const after = geometry();
+                    await new Promise(resolve => window.layoutFrame(resolve));
+                    const after = JSON.stringify(geometry());
                     if (after === before) return;
                     before = after;
                 }
             })(),
             new Promise((_, reject) => {
-                timer = setTimeout(() => reject(new Error('Studio geometry did not stabilize')), 10000);
+                timer = setTimeout(() => reject(new Error(message)), 10000);
             })
         ]);
     } finally {
         clearTimeout(timer);
     }
 }"""
+STABLE = f"""() => ({STABILIZE})(() => [...document.querySelectorAll('.rooms *, .queue *')].map(e => {{
+    const r = e.getBoundingClientRect();
+    return [r.x, r.y, r.width, r.height];
+}}))"""
 
 
 REFRESH = """async () => {
@@ -939,7 +936,7 @@ def run_engine(browser, url: str, suite: str = "plates") -> None:
     if suite == "fit":
         check_coordinators(browser, url, base, scene, require, measure, coverage)
         check_panel_reopen(browser, url, base, scene, require, measure, coverage)
-        check_panel_header(browser, url, base, scene, require, measure, coverage)
+        check_panel_header(browser, url, base, scene, require, measure, coverage, STABILIZE)
     with measure("matrix"):
         coverage(measured, [case["id"] for case in cases], "matrix cases")
         if suite == "fit" and not faults:

@@ -8,32 +8,6 @@ SIZES = ((390, 844, 200), (390, 844, 100), (820, 900, 100),
          (820, 900, 200), (1180, 820, 100), (1180, 820, 200))
 CASES = [(*size, "ordinary") for size in SIZES] + [(*SIZES[0], "unbroken")]
 
-SETTLE = """async dialog => {
-    let timer;
-    try {
-        await Promise.race([
-            (async () => {
-                await window.panelFixture.shows[0];
-                await document.fonts.ready;
-                await Promise.all(dialog.getAnimations().map(animation => animation.finished));
-                let before;
-                for (;;) {
-                    await new Promise(resolve => window.layoutFrame(resolve));
-                    const after = JSON.stringify([dialog.getBoundingClientRect(),
-                        dialog.querySelector('.who').getBoundingClientRect(), dialog.scrollTop]);
-                    if (after === before) return;
-                    before = after;
-                }
-            })(),
-            new Promise((_, reject) => {
-                timer = setTimeout(() => reject(new Error('Panel header did not settle')), 10000);
-            })
-        ]);
-    } finally {
-        clearTimeout(timer);
-    }
-}"""
-
 HEADER = """dialog => {
     const header = dialog.querySelector('.who'), portrait = header.querySelector('canvas');
     const close = dialog.querySelector('.close'), control = close.getBoundingClientRect();
@@ -118,19 +92,28 @@ def check_header(record, title, project, percent, mode, require):
             require(len(lines) > 1, "panel-header-wrap", f"{name}: expected multiple lines, saw {len(lines)}")
 
 
-def check_panel_header(browser, url, base, scene, require, measure, coverage):
+def check_panel_header(browser, url, base, scene, require, measure, coverage, stabilize):
+    from playwright.sync_api import TimeoutError as PlaywrightTimeout
+
+    settle = f"""dialog => ({stabilize})(() => [dialog.getBoundingClientRect(),
+        dialog.querySelector('.who').getBoundingClientRect(), dialog.scrollTop], {{
+        beforeFonts: () => window.panelFixture.shows[0],
+        afterFonts: () => Promise.all(dialog.getAnimations().map(animation => animation.finished)),
+        message: 'Panel header did not settle'
+    }})"""
     measured = []
     for width, height, percent, mode in CASES:
         case = dict(width=width, height=height, percent=percent, accessor=PANEL_ACCESSOR)
         state, detail = header_fixture(base, mode)
         project = state["rooms"][0]["project"]
-        with measure(f"panel-header-{width}x{height}-{percent}-{mode}"), scene(browser, url, case, state) as (page, _, _errors):
+        tag = f"panel-header-{width}x{height}-{percent}-{mode}"
+        with measure(tag), scene(browser, url, case, state) as (page, _, _errors):
             plate = page.locator('.plate[data-open="0-0"]')
             panel_response(page, url, detail, plate.click, require)
             dialog = page.locator("dialog.panel")
             close = dialog.get_by_role("button", name="Close", exact=True)
-            try:
-                dialog.evaluate(SETTLE)
+            with measure(tag):
+                dialog.evaluate(settle)
                 record = dialog.evaluate(HEADER)
                 check_header(record, detail["title"], project, percent, mode, require)
                 avatar, column = record["avatar"], record["column"]
@@ -149,9 +132,12 @@ def check_panel_header(browser, url, base, scene, require, measure, coverage):
                             f"text starts at {column['top']:.2f} above avatar bottom {avatar['bottom']:.2f}")
                 require(record["focused"] and record["hitsClose"], "panel-header-close",
                         f"focused={record['focused']}, corners hit Close={record['hitsClose']}")
-            finally:
-                close.click()
-                page.wait_for_function("() => panelFixture.closes.length === 1", polling=25)
+            with measure(tag):
+                try:
+                    close.click()
+                    page.wait_for_function("() => panelFixture.closes.length === 1", polling=25)
+                except PlaywrightTimeout as error:
+                    require(False, "panel-header-focus", f"trusted Close timed out: {error}")
                 require(page.evaluate("""() => panelFixture.closes[0][0] &&
                     !document.querySelector('dialog.panel').open &&
                     document.activeElement === panelFixture.plate('0-0')"""),
