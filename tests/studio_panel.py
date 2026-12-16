@@ -112,35 +112,48 @@ def check_panel_header(browser, url, base, scene, require, measure, coverage, st
             panel_response(page, url, detail, plate.click, require)
             dialog = page.locator("dialog.panel")
             close = dialog.get_by_role("button", name="Close", exact=True)
-            with measure(tag):
-                dialog.evaluate(settle)
-                record = dialog.evaluate(HEADER)
-                check_header(record, detail["title"], project, percent, mode, require)
-                avatar, column = record["avatar"], record["column"]
-                side = 7.875 * record["root"]
-                require(record["painted"] and avatar["width"] == avatar["height"] == side,
-                        "panel-header-avatar", f"expected painted {side}px square, saw {avatar}")
-                for edges in (("left", "right"), ("top", "bottom")):
-                    check_bounds(require, "panel-header-avatar", "avatar", avatar, (record["client"],), edges)
-                    check_bounds(require, "panel-header-close", "Close", record["close"], (record["viewport"],), edges)
-                if (width, height, percent) != SIZES[0]:
-                    gap, bottom = column["left"] - avatar["right"], column["bottom"] - avatar["bottom"]
-                    require(abs(gap - 16) <= 1 and abs(bottom) <= 1, "panel-header-row",
-                            f"gap={gap:.2f}, bottom difference={bottom:.2f}")
-                else:
-                    require(column["top"] >= avatar["bottom"] - 1, "panel-header-wrap",
-                            f"text starts at {column['top']:.2f} above avatar bottom {avatar['bottom']:.2f}")
-                require(record["focused"] and record["hitsClose"], "panel-header-close",
-                        f"focused={record['focused']}, corners hit Close={record['hitsClose']}")
-            with measure(tag):
-                try:
-                    close.click()
-                    page.wait_for_function("() => panelFixture.closes.length === 1", polling=25)
-                except PlaywrightTimeout as error:
-                    require(False, "panel-header-focus", f"trusted Close timed out: {error}")
-                require(page.evaluate("""() => panelFixture.closes[0][0] &&
-                    !document.querySelector('dialog.panel').open &&
-                    document.activeElement === panelFixture.plate('0-0')"""),
-                        "panel-header-focus", "trusted Close did not restore focus to the plate")
+            geometry_error = None
+            try:
+                with measure(tag):
+                    dialog.evaluate(settle)
+                    record = dialog.evaluate(HEADER)
+                    check_header(record, detail["title"], project, percent, mode, require)
+                    avatar, column = record["avatar"], record["column"]
+                    side = 7.875 * record["root"]
+                    require(record["painted"] and avatar["width"] == avatar["height"] == side,
+                            "panel-header-avatar", f"expected painted {side}px square, saw {avatar}")
+                    for edges in (("left", "right"), ("top", "bottom")):
+                        check_bounds(require, "panel-header-avatar", "avatar", avatar, (record["client"],), edges)
+                    if (width, height, percent) != SIZES[0]:
+                        gap, bottom = column["left"] - avatar["right"], column["bottom"] - avatar["bottom"]
+                        require(abs(gap - 16) <= 1 and abs(bottom) <= 1, "panel-header-row",
+                                f"gap={gap:.2f}, bottom difference={bottom:.2f}")
+                    else:
+                        require(column["top"] >= avatar["bottom"] - 1, "panel-header-wrap",
+                                f"text starts at {column['top']:.2f} above avatar bottom {avatar['bottom']:.2f}")
+                with measure(tag):
+                    for edges in (("left", "right"), ("top", "bottom")):
+                        check_bounds(require, "panel-header-close", "Close", record["close"], (record["viewport"],), edges)
+                    require(record["focused"] and record["hitsClose"], "panel-header-close",
+                            f"focused={record['focused']}, corners hit Close={record['hitsClose']}")
+            except Exception as error:
+                geometry_error = error
+            try:
+                with measure(tag):
+                    try:
+                        close.click()
+                        page.wait_for_function("() => panelFixture.closes.length === 1", polling=25)
+                    except PlaywrightTimeout as error:
+                        require(False, "panel-header-focus", f"trusted Close timed out: {error}")
+                    require(page.evaluate("""() => panelFixture.closes[0][0] &&
+                        !document.querySelector('dialog.panel').open &&
+                        document.activeElement === panelFixture.plate('0-0')"""),
+                            "panel-header-focus", "trusted Close did not restore focus to the plate")
+            except Exception as error:
+                if geometry_error is None:
+                    raise
+                raise RuntimeError(f"{geometry_error} | Close: {error}") from geometry_error
+            if geometry_error is not None:
+                raise geometry_error
         measured.append((width, height, percent, mode))
     coverage(measured, CASES, "panel header cases")
