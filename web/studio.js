@@ -245,7 +245,6 @@ function layout() {
 }
 
 /* ---------- The line at the front desk ---------- */
-
 function callSpots() {
   const { lobby, phone, board, from } = plan, line = queue().slice(0, plan.calls), visited = new Set([...visits.values()].map((v) => v.id));
   // A thread its coordinator stands with moves over, so the coordinator fits in front of it.
@@ -262,7 +261,6 @@ function callSpots() {
 }
 
 /* ---------- Where a coordinator walks ---------- */
-
 /**
  * A coordinator stands at the thread of its own that has waited longest for you, holding up a question mark.
  * Otherwise it hands a ticket to a thread that just started, or looks in on one whose state just changed, and goes back to its spot.
@@ -294,11 +292,13 @@ function visitSpot(lead, line, spots) {
     if (i < 0) continue;
     if (k >= 0) return { zone: 'lobby', x: spots[k].x - BESIDE, y: spots[k].y };
     const { x, y } = z.seats[i], sideRoom = z.shared && !z.below;
-    const bounds = sideRoom ? { w: Math.floor(z.cols * z.slot) } : z;
+    const visitY = y + 1, span = 2 * art.HALF;
+    const overlapsHome = sideRoom && z.seats.some((s) => s.width && visitY > s.y + 3 - span && visitY < s.y + 4 + span);
+    const bounds = overlapsHome ? { w: Math.floor(z.cols * z.slot) } : z;
     const offset = x < z.w / 2 ? BESIDE : -BESIDE;
     let beside = keep(bounds, x + offset);
     if (sideRoom && Math.abs(beside - x) < art.HALF) beside = keep(bounds, x - offset);
-    return Math.abs(beside - x) < art.HALF ? null : { zone: z.project, x: beside, y: y + 1 };
+    return Math.abs(beside - x) < art.HALF ? null : { zone: z.project, x: beside, y: visitY };
   }
   return null;
 }

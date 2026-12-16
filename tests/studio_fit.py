@@ -578,7 +578,7 @@ window.coordinatorLayout = {
                 const r = nodes.get(a.id).getBoundingClientRect();
                 const box = [(r.left - stageBox.left) / plan.scale, (r.top - stageBox.top) / plan.scale,
                     r.width / plan.scale, r.height / plan.scale];
-                (a.team ? tags : plates).push({id: a.id, box, width: r.width});
+                (a.team ? tags : plates).push({id: a.id, box, width: r.width, seat: z.seats[i]});
                 if (!a.team && i % z.cols && !z.agents[i - 1].team)
                     pitches.push(box[0] - plates.at(-2).box[0]);
             });
@@ -711,6 +711,9 @@ def check_coordinators(browser, url, base, scene, require, measure, coverage):
         rows = [a for room in state["rooms"] for a in room["agents"]]
         ids = [[a["id"] for a in rows if bool(a.get("team")) is lead] for lead in (False, True)]
         case = dict(width=w, height=h, percent=100, accessor=COORDINATOR_ACCESS, input=COORDINATOR_INPUT)
+        if size == (390, 844) and shape[0] == (5, 4):
+            with measure(f"{label}-phone-return"), scene(browser, url, case, state) as (page, current, _):
+                check_coordinator_return(page, current, state, require, phone=True)
         with scene(browser, url, case, state) as (page, current, _):
             actual = page.evaluate("window.coordinatorLayout.geometry()")
             with measure(f"{label}-geometry"):
@@ -741,6 +744,15 @@ ADVANCE_COORDINATORS = """frames => {
     for (let frame = 0; frame < frames; frame++) window.coordinatorLayout.advance(.1);
 }"""
 HOME_GEOMETRY = """() => window.coordinatorLayout.geometry().zones.map(z => [z.plates, z.tags])"""
+SETTLE_COORDINATOR = """visit => {
+    const layout = window.coordinatorLayout;
+    for (let frame = 0; frame < 200; frame++) {
+        const motion = layout.motion('0-8');
+        if (motion.visit === visit && !motion.path.length) return motion;
+        layout.advance(.1);
+    }
+    return layout.motion('0-8');
+}"""
 
 
 def check_coordinator_resize(page, require):
@@ -761,29 +773,33 @@ def check_coordinator_resize(page, require):
             "coordinator-refresh", f"resized={resized}, refreshed={refreshed}")
 
 
-def check_coordinator_return(page, current, state, require):
+def check_coordinator_return(page, current, state, require, *, phone=False):
     before = page.evaluate(HOME_GEOMETRY)
+    if phone:
+        plates, tags = before[0]
+        require(len(plates) == 5 and len(tags) == 4, "coordinator-visit", "expected five desks and four tags")
+        seat = next(p["seat"] for p in plates if p["id"] == "0-4")
+        require((seat["x"], seat["y"]) == (33, 452), "coordinator-visit", f"bottom desk: {seat}")
+    move = "() => window.coordinatorLayout.motion('0-8')"
+    prior = page.evaluate(move)
     changed = deepcopy(state)
     changed["rooms"][0]["agents"][4]["state"] = "Waiting"
     current[0] = changed
     page.evaluate("window.studioLayout.refresh()")
-    page.evaluate(ADVANCE_COORDINATORS, 45)
-    move = "() => window.coordinatorLayout.motion('0-8')"
-    away = page.evaluate(move)
-    require(away["visit"] == "check" and not away["path"], "coordinator-visit", f"measured {away}")
+    started = page.evaluate(move)
+    require(started["visit"] == "check", "coordinator-visit", f"after refresh: {started}")
+    away = page.evaluate(SETTLE_COORDINATOR, "check")
+    project = state["rooms"][0]["project"]
+    require(away["visit"] == "check" and not away["path"] and away["zone"] == project,
+            "coordinator-visit", f"measured {away}")
+    if phone:
+        require((away["x"], away["y"]) == (57, 453), "coordinator-visit", f"bottom desk visit: {away}")
     require(page.evaluate(HOME_GEOMETRY) == before, "coordinator-home", "home geometry moved during the visit")
-    home = page.evaluate("""() => {
-        const layout = window.coordinatorLayout;
-        for (let frame = 0; frame < 100; frame++) {
-            const motion = layout.motion('0-8');
-            if (!motion.visit && !motion.path.length) return motion;
-            layout.advance(.1);
-        }
-        return layout.motion('0-8');
-    }""")
+    home = page.evaluate(SETTLE_COORDINATOR, None)
     tag = next(t["box"] for t in before[0][1] if t["id"] == "0-8")
-    require(not home["visit"] and not home["path"] and home["zone"] == state["rooms"][0]["project"]
-            and tag[0] <= home["x"] <= tag[0] + tag[2], "coordinator-return", f"measured {home}, tag={tag}")
+    require(not home["visit"] and not home["path"] and home["zone"] == project
+            and tag[0] <= home["x"] <= tag[0] + tag[2] and home["y"] == prior["y"],
+            "coordinator-return", f"measured {home}, tag={tag}, expected y={prior['y']}")
     require(page.evaluate(HOME_GEOMETRY) == before, "coordinator-home", "home geometry moved on return")
     motion_mode = "reduced => window.coordinatorLayout.reducedMotion === reduced"
     page.emulate_media(reduced_motion="reduce")
