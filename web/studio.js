@@ -435,6 +435,7 @@ function labels() {
         item.append(ask);
         if (zone !== plan.lobby) roomAsks.push([ask, zone, where]);
       } else if (!a.team && (a.state === 'Working' || a.state === 'Waiting') && a.activity && !stand?.visit) {
+        // Each layout rebuilds this paragraph, so an omitted bubble can drop its visual classes and keep its text for screen readers.
         const bubble = put(el('p', tight ? 'bubble one' : 'bubble', el('span', 'clip', a.activity)), z, seat.x, seat.y - art.height(spriteLook(a)) - (low ? 2 : 4));
         bubble.style.maxWidth = `${z.slot * s - 12}px`;
         bubble.dataset.for = a.id;

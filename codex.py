@@ -15,9 +15,10 @@ from pathlib import Path
 from time import monotonic
 
 import agents  # looked up at call time: agents.py will import this module
+import codex_index
 import helpers
 import shell
-from clean import INVISIBLE, PREFIX, _shorten, _title, panel_text, title_pair
+from clean import INVISIBLE, PREFIX, _shorten, _title, panel_text
 from common import codex_folder, parse
 from turns import EDIT_FILES, RUN_COMMAND, STEP_LIMIT, codex_head, codex_request, describe_tool, safe_step
 
@@ -31,7 +32,6 @@ PANEL_MARKS = re.compile(r"\*\*|`|^#+(?: |$)", re.M)
 WANT = re.compile(rb'"(?:task_started|task_complete|turn_aborted|turn_context|item_completed|token_count|custom_tool_call|output_text)')
 CONTEXT_RECORD = re.compile(rb'"turn_context"')
 DAILY_RECORD = re.compile(rb'"(?:token_usage_record|turn_context|task_started|task_complete|turn_aborted)"')
-INDEX_NAME = re.compile(rb'"thread_name"')
 REPORT_TIME = re.compile(
     r"([0-9]{4}-[0-9]{2}-[0-9]{2}[T ][0-9]{2}:[0-9]{2}:[0-9]{2})(?:\.([0-9]+))?"
     r"(Z|[+-](?:[01][0-9]|2[0-3]):[0-5][0-9](?::[0-5][0-9])?)"
@@ -120,23 +120,6 @@ def _scan(tail, ordinary, daily=None):
                 continue
             if isinstance(rec, dict):
                 yield rec, bool(wanted), bool(admitted)
-
-
-def _names(home):
-    """Thread id -> the name Codex gave it, the newest line first."""
-    names, index = {}, home / "session_index.jsonl"
-    try:
-        st = index.lstat()
-        if not stat.S_ISREG(st.st_mode):
-            return names
-        _, tail, _ = _parts(index, st.st_size, 0)
-    except OSError:
-        return names
-    # shortcut: only the last agents.CAP bytes of the index are read, so a name written before them is not found; upgrade if an index grows that big
-    for rec, _, _ in _scan(tail, lambda line: bool(INDEX_NAME.search(line))):
-        if isinstance(rec.get("id"), str) and isinstance(rec.get("thread_name"), str):
-            names.setdefault(rec["id"], rec["thread_name"])
-    return names
 
 
 def _dict(value):
@@ -797,7 +780,7 @@ def _read(path, st, now, daily):
     return facts
 
 
-def _root_agent(facts, size, mtime, now, name):
+def _root_agent(facts, size, mtime, now):
     sid, ctx, life, ask = facts.sid, facts.ctx, facts.life, facts.ask
     model = ctx.get("model")
     ended = life is not None and life[0] in ENDS
@@ -805,7 +788,7 @@ def _root_agent(facts, size, mtime, now, name):
     working = started and now - mtime <= agents.HOME_SECONDS  # shortcut: no pid in the logs, so a killed Codex shows Working up to HOME_SECONDS; upgrade if Codex writes its process
     state = ("Needs you" if ask else "Working") if working else "Idle"
     stamps = [ask[0] if state == "Needs you" else None, life[1] if life else None, mtime]
-    return {"id": sid, "name": name or facts.asked or "Unnamed agent", "family": family(model), "model": (_title(model) if model else None) or "Unknown model",
+    return {"id": sid, "name": facts.asked or "Unnamed agent", "family": family(model), "model": (_title(model) if model else None) or "Unknown model",
              "effort": ctx.get("effort"), "state": state,
              "activity": "" if state == "Idle" else ask[1] if state == "Needs you" else facts.doing or "Thinking",
              "done": state == "Idle" and ended and life[0] == "task_complete", "context": None, "trouble": state != "Needs you" and facts.trouble, "pulls": [],
@@ -882,8 +865,7 @@ def _collect(now, mode, snapshot_time=None, *, home=...):
     for path in list(_cache):
         if versions.get(path) != _cache[path][0]:
             del _cache[path]
-    names = _names(home) if logs else {}
-    children, report_groups = {}, []
+    children, report_groups, panels = {}, [], {}
     daily = _Daily(mode == "studio")
     daily.available = intake
     seen = daily.seen
@@ -905,11 +887,7 @@ def _collect(now, mode, snapshot_time=None, *, home=...):
             elif facts.measurements:
                 daily.groups.append((sid, facts.measurements))
         if isinstance(facts, RootFacts):
-            indexed = names.get(sid)
-            name, title = title_pair(indexed, True) if isinstance(indexed, str) else (None, None)
-            if name is None:
-                title = facts.first_title
-            agent = _root_agent(facts, st.st_size, st.st_mtime, seated_at, name)
+            agent = _root_agent(facts, st.st_size, st.st_mtime, seated_at)
             cwd = facts.ctx.get("cwd", facts.cwd)
             cwd = cwd if isinstance(cwd, str) else None
             if mode == "full":
@@ -918,7 +896,7 @@ def _collect(now, mode, snapshot_time=None, *, home=...):
             elif mode == "studio":
                 agent.update(model=model_name(facts.ctx.get("model")), context=facts.context, pulls=list(facts.studio_pulls))
                 roots[sid] = (agent, cwd, [], list(facts.studio_steps), facts.message)
-                roots._panels[sid] = panel_text(title, facts.latest_request, agent["name"])
+                panels[sid] = facts.first_title, facts.latest_request
                 if facts.reports:
                     report_groups.append(facts.reports)
             else:
@@ -930,6 +908,17 @@ def _collect(now, mode, snapshot_time=None, *, home=...):
             children[sid] = (facts.parent, st.st_mtime, helper)
     if children:
         _attach(roots, children, seated_at)
+    if mode == "studio":
+        roots.tokens = daily.reported(seated_at)
+    if roots:
+        names = codex_index.names(home, frozenset(roots), studio=daily.studio)
+        for sid, (agent, *_) in roots.items():
+            name, title = names.get(sid, (None, None))
+            if name is not None:
+                agent["name"] = name
+            if daily.studio:
+                first_title, request = panels[sid]
+                roots._panels[sid] = panel_text(title if name is not None else first_title, request, agent["name"])
     if report_groups:
         usage_now = clock()
         cutoff = divmod(usage_now, 1)
@@ -938,8 +927,6 @@ def _collect(now, mode, snapshot_time=None, *, home=...):
         if report is not None:
             roots.limits = {name: {"used": used, "resets": resets} for name, used, resets in report[1]
                             if resets > usage_now} or None
-    if mode == "studio":
-        roots.tokens = daily.reported(seated_at)
     return roots
 
 

@@ -214,6 +214,8 @@ def test_reported_local_day():
 
 
 def test_reported_short_reads():
+    import codex_index
+
     for part in ("whole", "head", "tail", "index"):
         with daily_home() as home:
             cap = 4096 if part in ("head", "tail") else 8192
@@ -230,7 +232,7 @@ def test_reported_short_reads():
                                          x.ri("reasoning", 5, data="discard me")], x.BASE)
             index = home / "session_index.jsonl"
             index.write_text('{"id":"a","thread_name":"Known name"}\n{"padding":"xxx"}\n')
-            attempts = []
+            attempts, index_short_reads = [], []
 
             def short_open(target, *args, **kwargs):
                 f = open(target, *args, **kwargs)
@@ -244,19 +246,25 @@ def test_reported_short_reads():
                         nonlocal call
                         call += 1
                         data = read(n)
-                        return data[:-10] if call == (2 if part == "tail" else 1) else data
+                        if call == (2 if part == "tail" else 1):
+                            if target == index:
+                                index_short_reads.append(len(data) - len(data[:-10]))
+                            return data[:-10]
+                        return data
 
                     f.read = short_read
                 return f
 
             with mock.patch.object(agents, "CAP", cap):
-                with mock.patch.object(codex, "open", create=True, side_effect=short_open):
+                with mock.patch.object(codex, "open", create=True, side_effect=short_open), \
+                        mock.patch.object(codex_index, "open", create=True, side_effect=short_open):
                     rows = studio()
                     assert rows.tokens == ({None: 9} if part == "index" else None)
                     assert attempts == [path]
                     assert rows.limits["week"]["used"] == 0
                     detail = codex.detail("a", rows)
                     assert (detail["name"], detail["message"]) == ("Known name", "Fresh reply.")
+                    assert index_short_reads == ([10] if part == "index" else [])
                 with x.count_reads() as retry:
                     assert studio().tokens == {None: 9}
                     assert (path in retry) == (part != "index")

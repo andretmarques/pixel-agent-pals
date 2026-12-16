@@ -95,7 +95,9 @@ Native Codex helpers follow their recorded parent, including through another hel
 
 Pick the project you want to check, then open a desk for details that may be hidden in a crowded room. If you switch among folders, Claude Code uses the project its recent tool calls touched and Codex uses the working folder in its newest log. Clones of the same Git repository share a room. If two projects have the same folder name, the second also shows its parent folder.
 
-A session keeps the name you gave it, falling back to the tool’s session title or its first request. For example, Pals shortens `a Supercalifragilisticexpialidocious breaks` to `a Supercalifragilistice…` and `================ERROR: fix the login page` to `ERROR: fix the login…`. A web address in those names usually shows just the site. `Open example.com./guide now` becomes `Open example.com now`. [Which addresses can keep the path](SECURITY.md#what-is-exposed) In a custom title, `See **one.example/demo** now` becomes `See **one.example** now`. A first request gives `See one.example now`.
+A session keeps the name you gave it, falling back to the tool’s session title or its first request. For example, Pals shortens `a Supercalifragilisticexpialidocious breaks` to `a Supercalifragilistice…` and `================ERROR: fix the login page` to `ERROR: fix the login…`. A web address in those names usually shows just the site. `Open example.com./guide now` becomes `Open example.com now`. In a desk name, `see [::1]/a/b/c` becomes `see [::1]/c`. [Which addresses can keep the path](SECURITY.md#what-is-exposed) In a custom title, `See **one.example/demo** now` becomes `See **one.example** now`. A first request gives `See one.example now`.
+
+Codex desks use saved titles even when their entries are near the start of a large session index. If the index is slow or unavailable, the studio temporarily uses the first readable request when available. A later refresh can show the saved title.
 
 If the session has no saved title and your first request is `Hi there. Can you fix the login?`, Pals names the desk `Fix the login`. The panel heading stays `Hi there.`
 
@@ -161,7 +163,7 @@ On a spare screen, the lamps come on at 19:00 and the rooms dim further at 21:00
 | Numbered squares | Progress through the session's task list when reported by Claude Code. |
 | Hat or robot topper | The model family. See [the cast](#whos-who). |
 | Bars beside the model | Effort for this agent or helper, when recorded. |
-| Speech bubble | What an agent is working on or waiting for at its desk. |
+| Speech bubble | What an agent is working on or waiting for at its desk. If the bubble would cross the top of the room or overlap the sign or its shadow, it shrinks to one line. If it still won't fit, Studio hides it from view and keeps the full text for screen readers. |
 | Small pals or a helper count | The helpers at that desk. A count can stand in for helpers that do not fit. Open the panel for names and models. |
 | Green flag | The agent finished its turn with a result. |
 | Typing hands and bright laptop | The seated agent is working. |
