@@ -562,6 +562,7 @@ const leadInk = new Map([...leadImages].map(source => {
 
 window.coordinatorLayout = {
     advance,
+    get reducedMotion() { return still.matches; },
     motion(id) {
         const actor = actors.get(id);
         if (!actor) return null;
@@ -784,29 +785,34 @@ def check_coordinator_return(page, current, state, require):
     require(not home["visit"] and not home["path"] and home["zone"] == state["rooms"][0]["project"]
             and tag[0] <= home["x"] <= tag[0] + tag[2], "coordinator-return", f"measured {home}, tag={tag}")
     require(page.evaluate(HOME_GEOMETRY) == before, "coordinator-home", "home geometry moved on return")
+    motion_mode = "reduced => window.coordinatorLayout.reducedMotion === reduced"
     page.emulate_media(reduced_motion="reduce")
+    page.wait_for_function(motion_mode, arg=True, polling=50)
     page.evaluate("window.studioLayout.refresh()")
     still = page.evaluate(move)
     page.evaluate(ADVANCE_COORDINATORS, 100)
     require(page.evaluate(move) == still, "coordinator-reduced-motion", f"home moved from {still}")
     page.emulate_media(reduced_motion="no-preference")
+    page.wait_for_function(motion_mode, arg=False, polling=50)
     departed = deepcopy(changed)
     del departed["rooms"][0]["agents"][5]
-    current[0] = departed
     tag_button = page.locator('.rooms [data-open="0-8"]')
-    page.evaluate("window.studioLayout.refresh()")
-    first = page.evaluate(move)
-    require(first and not first["leaving"] and tag_button.count() == 1, "coordinator-departure",
-            f"first miss: {first}")
-    page.evaluate("window.studioLayout.refresh()")
-    second = page.evaluate(move)
-    require(second and second["leaving"], "coordinator-departure", f"second miss: {second}")
-    page.evaluate(ADVANCE_COORDINATORS, 100)
-    require(page.evaluate(move) is None and not tag_button.count(),
-            "coordinator-departure", "departed coordinator kept an actor or a tag")
-    current[0] = state
-    page.evaluate("window.studioLayout.refresh()")
-    page.evaluate(ADVANCE_COORDINATORS, 50)
+    try:
+        current[0] = departed
+        page.evaluate("window.studioLayout.refresh()")
+        first = page.evaluate(move)
+        require(first and not first["leaving"] and tag_button.count() == 1, "coordinator-departure",
+                f"first miss: {first}")
+        page.evaluate("window.studioLayout.refresh()")
+        second = page.evaluate(move)
+        require(second and second["leaving"], "coordinator-departure", f"second miss: {second}")
+        page.evaluate(ADVANCE_COORDINATORS, 100)
+        require(page.evaluate(move) is None and not tag_button.count(),
+                "coordinator-departure", "departed coordinator kept an actor or a tag")
+    finally:
+        current[0] = state
+        page.evaluate("window.studioLayout.refresh()")
+        page.evaluate(ADVANCE_COORDINATORS, 50)
 
 
 def check_coordinator_buttons(page, rows, require):
