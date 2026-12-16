@@ -561,13 +561,14 @@ def test_codex_snapshot_reads_only_its_files():
         assert "MARKER" not in json.dumps(state)
         assert "MARKER" not in json.dumps(detail)
 
+        use_root(tmp)  # The separate HOME scenario starts with fresh room names.
         opened.clear()
         with mock.patch("builtins.open", spy), mock.patch("io.open", spy), mock.patch.object(agents, "listing", return_value=[]):
             with mock.patch.dict(os.environ, {"HOME": str(real_root / "person-link")}):
                 state = agents.snapshot()
         assert os.path.realpath(person / ".git" / "config") not in opened, opened
-        unplaced = {a["id"] for project, a in agents.people(state) if project == "No project"}
-        assert {"person", "person-notes", "person-link"} <= unplaced, unplaced
+        seated = {a["id"]: project for project, a in agents.people(state)}
+        assert [seated[sid] for sid in ("person", "person-link", "person-notes")] == ["Home folder", "Home folder", "notes"], seated
 
 
 def test_codex_work_reaches_the_day_recap():

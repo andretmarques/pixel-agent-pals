@@ -7,6 +7,7 @@ import test_codex as x
 import test_refresh_availability as f
 from test_codex_daily import measurement, turn
 from test_agents import NOON, text
+from test_places import linked_home
 
 
 def _limit_window(minutes, used, **extra):
@@ -345,6 +346,35 @@ def test_reported_projects():
 
     _check_reported_label_budget()
     _check_reported_cold_labels()
+
+
+@contextlib.contextmanager
+def reported_home_desks(root, home, run):
+    real, linked = linked_home(root)
+    garden = f.test_agents.make_repo(real, "garden")
+    notes = real / "notes"
+    notes.mkdir()
+    (real / ".git" / "config").write_text('[remote "origin"]\n    url = https://example.invalid/MARKER-ORIGIN.git\n')
+    with mock.patch.dict(os.environ, HOME=str(linked)):
+        log = f.claude_log(root, run, real, [text("Ready")])
+        os.utime(log, (NOON, NOON))
+        x.write_log(home, "house", _reported_turn("house", str(linked), "Ready"), NOON)
+        past = _reported_turn("repo", str(real), "Earlier", turn_id="earlier", at=-6)
+        x.write_log(home, "repo", [*past, *_reported_turn("repo", str(garden), "Ready")], NOON)
+        x.write_log(home, "plain", _reported_turn("plain", str(notes), "Ready"), NOON)
+        yield
+
+
+def test_reported_home_identity():
+    with mock.patch.object(time, "time", return_value=NOON), f.studio() as (root, home, run, get), \
+            reported_home_desks(root, home, run):
+        deadline = time.monotonic() + 5
+        f.board.refresh()
+        state = f.keyed(get, "state.json", deadline)
+        assert f.rooms(state) == {"claude-desk": "Home folder", "house": "Home folder", "repo": "garden", "plain": "notes"}, f.rooms(state)
+        assert state["usage"][-1] == _reported_usage(None, ("Home folder", 18), ("garden", 9), ("notes", 9)), state["usage"]
+        exposed = json.dumps(state)
+        assert str(root) not in exposed and "MARKER-ORIGIN" not in exposed
 
 
 def _check_historical_directory(change):

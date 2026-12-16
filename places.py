@@ -73,10 +73,12 @@ def project(cwd):
     """Folder name of the project, seen through worktrees and generated task folders."""
     if "/scratch-workspaces/" in cwd:
         return "No project"
-    if cwd == str(Path.home()):
+    home = Path.home()
+    if cwd == str(home):
         return "Home folder"
-    if observe(os.path.ismount, cwd):  # a session a Claude project started at the top of a disk
-        return "No project"
+    placement = observe(_placement, cwd, home)
+    if placement is not None:
+        return placement
     found = repository(cwd)
     if found:
         return found
@@ -85,10 +87,27 @@ def project(cwd):
     return label(cwd[:worktree.end(1)] if worktree else cwd)
 
 
+def _placement(cwd, home):
+    if _home_match(cwd, _identity(home)):
+        return "Home folder"
+    if os.path.ismount(cwd):  # a session a Claude project started at the top of a disk
+        return "No project"
+    return None
+
+
+def _home_match(path, home_key):
+    key = _identity(path) if home_key is not None else None
+    return None if key is None else key == home_key
+
+
+def _stat_identity(folder):
+    st = os.stat(folder)
+    return st.st_dev, st.st_ino
+
+
 def _identity(folder):
     try:
-        st = os.stat(folder)
-        return st.st_dev, st.st_ino
+        return _stat_identity(folder)
     except (OSError, ValueError):
         return None
 
@@ -253,15 +272,36 @@ def repository(folder):
 def _repository(folder):
     try:
         folder, home = Path(folder), Path.home()
+        if folder == home:
+            return None
+        home_key = _identity(home)
+        if home_key is None:
+            return None
         for d in (folder, *folder.parents):
             if d == home:  # people keep their settings in a repository there
+                return None
+            try:
+                key = _stat_identity(d)
+            except (FileNotFoundError, NotADirectoryError):
+                # A missing leaf can still vote for an existing parent.
+                continue
+            if key == home_key:
                 return None
             git = d / ".git"
             if git.is_dir() or git.is_file():
                 tree = git.is_file() and re.search(r"^gitdir: (.*?)(?:/\.git|\.git)/worktrees/", git.read_text(), re.M)
                 name = Path(tree[1]).name if tree else d.name
                 main = Path(tree[1]) if tree else d
-                return None if not name or name.startswith(".") else (main, origin(main / ".git"))
+                if not name or name.startswith(".") or main == home:
+                    return None
+                if tree:
+                    try:
+                        key = _stat_identity(main)
+                    except FileNotFoundError:
+                        return main, None
+                    if key == home_key:
+                        return None
+                return main, origin(main / ".git")
     except (OSError, ValueError):
         pass
     return None
