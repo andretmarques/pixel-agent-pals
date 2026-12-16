@@ -3,22 +3,22 @@
 Codex's files under $CODEX_HOME are undocumented, so every read tolerates missing or half-written data. Only the logs under
 sessions/ and session_index.jsonl are opened, and only a few fields of them reach the result.
 """
-import os, re, stat, time
+import os, re, time
 from bisect import bisect_left
 from collections import namedtuple
 from contextlib import suppress
 from datetime import datetime
 from decimal import Decimal
-from fnmatch import fnmatchcase
 from itertools import chain, islice
-from pathlib import Path
 from time import monotonic
 
 import agents  # looked up at call time: agents.py will import this module
+import codex_discovery
 import codex_index
 import helpers
 import shell
 from clean import PREFIX, _title, panel_text, shorten_log_text
+from codex_discovery import rollouts as _rollouts
 from common import codex_folder, parse
 from turns import EDIT_FILES, RUN_COMMAND, STEP_LIMIT, codex_head, codex_request, describe_tool, safe_step
 
@@ -804,48 +804,6 @@ def _root_agent(facts, size, mtime, now):
              "progress": None, "since": float(next(s for s in stamps if s is not None)), "link": None, "action": "codex", "subagents": [], "lead": None, "team": None}
 
 
-def _rollouts(folder, inside) -> tuple[list[Path], bool]:
-    try:
-        mode = folder.lstat().st_mode
-    except (FileNotFoundError, NotADirectoryError):
-        return [], True
-    except OSError:
-        return [], False
-    if not stat.S_ISDIR(mode):
-        return [], True
-
-    paths, complete = [], True
-
-    def visit(directory, depth):
-        nonlocal complete
-        try:
-            with os.scandir(directory) as scan:
-                entries = list(scan)
-        except OSError:
-            complete = False
-            return
-        for entry in entries:
-            path = directory / entry.name
-            if depth == 3:
-                if fnmatchcase(entry.name, "rollout-*.jsonl"):
-                    paths.append(path)
-                continue
-            try:
-                mode = entry.stat(follow_symlinks=False).st_mode
-                if stat.S_ISLNK(mode):
-                    if not (os.path.realpath(path) + os.sep).startswith(inside):
-                        continue
-                    mode = entry.stat().st_mode
-            except OSError:
-                complete = False
-                continue
-            if stat.S_ISDIR(mode):
-                visit(path, depth + 1)
-
-    visit(folder, 0)
-    return paths, complete
-
-
 def _collect(now, mode, snapshot_time=None, *, home=...):
     clock = time.time if now is None else lambda: now
     seated_at = clock() if snapshot_time is None else snapshot_time
@@ -853,23 +811,12 @@ def _collect(now, mode, snapshot_time=None, *, home=...):
     roots = result.rows if mode == "studio" else result
     if home is ...:
         home = codex_folder()
-    if home is None:
+    folder = home / "sessions" if home is not None else None
+    logs, intake, reset = codex_discovery.discover(folder, seated_at, agents.KEEP_SECONDS, _rollouts)
+    if reset:
         _cache.clear()
+    if home is None:
         return result
-    folder = home / "sessions"
-    inside = os.path.realpath(folder) + os.sep
-    paths, intake = _rollouts(folder, inside)
-    logs = []
-    for p in paths:
-        if not os.path.realpath(p).startswith(inside):
-            continue
-        try:
-            st = p.stat()
-        except OSError:
-            intake = False
-            continue  # removed after the listing
-        if stat.S_ISREG(st.st_mode) and seated_at - st.st_mtime <= agents.KEEP_SECONDS:
-            logs.append((p, st))
     # Free stale batches before any new version competes with the warm cache.
     versions = {p: _version(st, now) for p, st in logs}
     for path in list(_cache):
