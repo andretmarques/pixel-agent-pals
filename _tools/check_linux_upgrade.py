@@ -227,7 +227,15 @@ def install(r, account, sources, live, port, archive, script):
     baseline = listing(r)
     guard(r, account, sources, live)
     result = r.run(*argv, env=env, timeout=90)
-    deadline = time.monotonic() + 25
+    exited = time.monotonic()
+    deadline = exited + 25
+    if live is not None:
+        old_pid = live[1][2]
+        stopped = exited + 15
+        while r.present(Path(f"/proc/{old_pid}")):
+            r.pause(stopped)
+        if time.monotonic() > stopped:
+            raise TimeoutError
     inputs_unchanged(r, sources)
     discovery = [line for line in result.stdout.splitlines()
                  if line.startswith((b"It shows your ", b"Neither Claude Code nor Codex"))]
@@ -284,11 +292,6 @@ def upgrade(r, account, receipts):
             else:
                 old_pid = pid
             health(r, port, saved_key, deadline, baseline, pid)
-            if pid != old_pid:
-                stopped = time.monotonic() + 15
-                while r.present(Path(f"/proc/{old_pid}")):
-                    r.pause(stopped)
-                r.remaining(stopped, 15)
             live = port, current, payload, checks["check_app"], old_pid if pid != old_pid else None
             deadline = time.monotonic() + 15
             live_unchanged(r, live, service_identity(r, port, deadline))

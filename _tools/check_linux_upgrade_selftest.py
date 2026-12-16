@@ -270,7 +270,7 @@ def test_linux_publication(r):
 
 
 @contextmanager
-def upgrade_scenario(r, phase=None, probe=None, fault=None):
+def upgrade_scenario(r, phase=None, probe=None, fault=None, *, old_pid_exit=None):
     sibling = Path(r.__file__).with_name
     worker = runpy.run_path(str(sibling("check_linux_upgrade.py")))
     upgrade = worker["upgrade"]
@@ -345,6 +345,7 @@ def upgrade_scenario(r, phase=None, probe=None, fault=None):
         in_guard = unit_checked = False
         processes = set()
         clock = [0]
+        replacement_exit = None
         pid = 0
 
         def inject(at):
@@ -417,7 +418,7 @@ def upgrade_scenario(r, phase=None, probe=None, fault=None):
             return wrapped
 
         def command(*args, **kwargs):
-            nonlocal pid, unit_checked
+            nonlocal pid, unit_checked, replacement_exit
             if args[0] == "/bin/sh":
                 index = len(calls) + 1
                 calls.append(index)
@@ -445,12 +446,15 @@ def upgrade_scenario(r, phase=None, probe=None, fault=None):
                 if index == 1:
                     cli.symlink_to(launcher)
                     wants.symlink_to(fragment)
-                if fault != "old pid":
+                if fault != "old pid" and (index == 1 or old_pid_exit is None):
                     processes.clear()
                 if fault != "same pid" or index == 1:
                     pid = 40000 + index
                 processes.add(pid)
                 inject("installer exit")
+                if index == 2 and old_pid_exit is not None:
+                    clock[0] += 90
+                    replacement_exit = clock[0]
                 banner = b"wrong banner" if fired and fault == "banner" else b"It shows your Claude Code agents and Codex sessions."
                 return CompletedProcess(args, 0, banner + b"\nThe studio: http://localhost:23456/" + b"A" * 22 + b"/\n")
             if args == (str(cli), "uninstall"):
@@ -486,6 +490,8 @@ def upgrade_scenario(r, phase=None, probe=None, fault=None):
 
         def present(path):
             if path.parent == Path("/proc") and path.name.isdigit():
+                if replacement_exit is not None and clock[0] >= replacement_exit + old_pid_exit:
+                    processes.discard(40001)
                 return int(path.name) in processes
             result = real_present(path)
             if in_guard and not calls and path == wants:
@@ -519,6 +525,9 @@ def upgrade_scenario(r, phase=None, probe=None, fault=None):
             if status == 404:
                 return "", b""
             if path == "state.json":
+                if replacement_exit is not None:
+                    assert deadline == replacement_exit + 25
+                    clock[0] = max(clock[0], replacement_exit + 24)
                 if fault != "old listing" or pid == 40001:
                     with marker.open("ab") as output:
                         output.write(f"called {pid}\n".encode())
@@ -545,7 +554,13 @@ def upgrade_scenario(r, phase=None, probe=None, fault=None):
                 (r, "free_port", lambda: port), (time, "monotonic", lambda: clock[0])):
             stack.enter_context(patch.object(obj, name, side_effect=callback) if obj is not Path
                                 else patch.object(obj, name, callback))
-        stack.enter_context(patch.object(r, "pause", side_effect=TimeoutError))
+        if old_pid_exit is None:
+            stack.enter_context(patch.object(r, "pause", side_effect=TimeoutError))
+        else:
+            def sleep(seconds):
+                clock[0] += seconds
+
+            stack.enter_context(patch.object(time, "sleep", side_effect=sleep))
         stack.enter_context(patch.dict(namespace, load_checks=lambda _: checks))
         for name in ("guard", "identity"):
             stack.enter_context(patch.dict(namespace, {name: track(name, namespace[name])}))
@@ -616,7 +631,24 @@ def test_late_payload(r):
         check_late_handoff(r, phase, "final source scan", "app")
 
 
+def check_departure_deadline(r, seconds, *, allowed):
+    with upgrade_scenario(r, old_pid_exit=seconds) as (action, calls, _):
+        if allowed:
+            action()
+            assert calls == [1, 2, "uninstall"]
+        else:
+            try:
+                action()
+            except TimeoutError:
+                assert calls == [1, 2]
+            else:
+                raise AssertionError(f"accepted old PID departure at {seconds} s after installer exit: {calls}")
+
+
 def test_linux_transition(r):
+    for seconds in (21, 15.5):
+        check_departure_deadline(r, seconds, allowed=False)
+    check_departure_deadline(r, 15, allowed=True)
     for phase, probe, faults in (
         (1, "installer exit", ("app", "mode", "port", "banner")),
         (2, "installer exit", ("app", "mode", "key", "settings", "port", "banner", "same pid", "old pid")),
