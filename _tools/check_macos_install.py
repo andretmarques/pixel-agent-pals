@@ -837,15 +837,17 @@ class Run:
         phase = "uninstall" if args else "reopen"
         env = self.environment(phase)
         require(self.inputs() == self.sources)
-        require(self.identity() == self.original)
-        if not args:
-            ready = probe(PYTHON, "-IB", "-c", READINESS, str(self.app), str(self.port), env=env, cwd=self.root)
-            require(ready.returncode == 0 and not ready.stdout and not ready.stderr)
-            require(self.identity() == self.original)
-        if r.CASES["codex"] in self.cases:
-            require(self.inputs() == self.sources)
         if preflight is not None:
-            preflight()
+            require(args == ("uninstall",))
+            preflight(self)
+        else:
+            require(self.identity() == self.original)
+            if not args:
+                ready = probe(PYTHON, "-IB", "-c", READINESS, str(self.app), str(self.port), env=env, cwd=self.root)
+                require(ready.returncode == 0 and not ready.stdout and not ready.stderr)
+                require(self.identity() == self.original)
+            if r.CASES["codex"] in self.cases:
+                require(self.inputs() == self.sources)
         result = invoke(str(self.cli), *args, env=env, cwd=self.root, timeout=15)
         require(result.returncode == 0)
         self.environment(phase)

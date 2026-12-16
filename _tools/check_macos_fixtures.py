@@ -256,6 +256,12 @@ def upgrade(run, runtime):
             require(all(view.archive_inputs() == view.installer_pins for view in (first, second)))
             runtime.absent(run.home, run.data / "app.new")
 
+        def handoff(active):
+            require(active.identity() == active.original)
+            if active is second:
+                require(active.inputs() == active.sources)
+            check_inputs()
+
         port = r.free_port()
         require(port != 7257)
         for view, (_, expected), label in zip((first, second), UPGRADE_REVISIONS, ("first", "replacement")):
@@ -272,12 +278,11 @@ def upgrade(run, runtime):
                     runtime.destinations(run.home, prepared=True)
                 view.port = port
                 if view is first:
-                    args = ("--local", "--port", str(port))
+                    check_inputs()
+                    health_deadline = view.install_archive(env, "--local", "--port", str(port))
                 else:
-                    require(first.identity() == first.original)
-                    args = ()
-                check_inputs()
-                health_deadline = view.install_archive(env, *args, expected_key=None if view is first else first.key)
+                    handoff(first)
+                    health_deadline = view.install_archive(env, expected_key=first.key)
                 check_inputs()
                 view.original = view.identity()
                 installed = hashlib.sha256(view.original[1]["agents.py"][4]).hexdigest()
@@ -302,7 +307,7 @@ def upgrade(run, runtime):
         with r.stage("upgrade cleanup"):
             require(old_gone(first))
             check_inputs()
-            second.call("uninstall", preflight=check_inputs)
+            second.call("uninstall", preflight=handoff)
             second.cleanup()
             require(old_gone(first))
             check_inputs()
