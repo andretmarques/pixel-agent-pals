@@ -2,6 +2,7 @@ import copy
 import ctypes
 import hashlib
 import os
+import runpy
 import stat
 import tempfile
 import time
@@ -189,37 +190,17 @@ def publish_claude(run, pin):
     return {path.relative_to(staged): body for path, body in files.items()}
 
 
-UPGRADE_REVISIONS = (
-    ("b98b20bf037607774d95cd2af4aa31d48f885b33", "dc310b7561ee1090afbbdd3f552f7f229c19532021a32133022c383be5781cfd"),
-    ("f2fc1eb226836f0b0a8a01c7266418c9823e2182", "00fca2a91bfdfe242ec5e1b53272259ac8a70342c5ad1b76656fad59b5bb2155"),
-)
-UPGRADE_INSTALLER = "33f7b1de391744d4b4a90349b931d71f42b0a873af58d800fa11f00dace8a812"
+archive_checks = runpy.run_path(str(Path(__file__).with_name("check_install_archives.py")),
+                                init_globals={"r": r})
+UPGRADE_REVISIONS = archive_checks["UPGRADE_REVISIONS"]
+UPGRADE_INSTALLER = archive_checks["UPGRADE_INSTALLER"]
 
 
 def archives(run, runtime):
     pin = runtime.pin
     require(pin(run.home, stat.S_ISDIR) == run.home_pin and pin(run.root, stat.S_ISDIR) == run.scratch)
-    git = runtime.git
-    shallow = git("rev-parse", "--is-shallow-repository").strip()
-    require(shallow in (b"true", b"false"))
-    if shallow == b"true":
-        repo = run.root / "upgrade.git"
-        repo.mkdir(mode=0o700)
-        env = dict(runtime.SYSTEM, HOME=str(repo), GIT_CONFIG_NOSYSTEM="1", GIT_TERMINAL_PROMPT="0")
-
-        def command(*args, timeout=15):
-            result = runtime.invoke("/usr/bin/git", *args, cwd=repo, env=env, timeout=timeout)
-            require(result.returncode == 0)
-            return result
-
-        command("init", "--bare")
-        result = command("fetch", "--no-tags", "--no-recurse-submodules", "--depth=1",
-                         f"https://github.com/{runtime.REPO}.git", *(sha for sha, _ in UPGRADE_REVISIONS), timeout=60)
-        require(len(result.stdout) + len(result.stderr) <= 8192)
-
-        def git(*args):
-            return command("-C", str(repo), *args).stdout
-
+    git = archive_checks["archive_git"](run.root, runtime.git, runtime.invoke, runtime.SYSTEM,
+                                        runtime.REPO, UPGRADE_REVISIONS)
     views = []
     for index, (sha, expected) in enumerate(UPGRADE_REVISIONS, 1):
         require(git("rev-parse", f"{sha}^{{commit}}").strip() == sha.encode())
@@ -231,12 +212,8 @@ def archives(run, runtime):
         view.script = run.root / f"upgrade-{index}.sh"
         with view.archive.open("xb") as file:
             file.write(body)
-        payload = runtime.archive_payload(view.archive)
-        require("." in payload and all(payload.get(name, (0, None))[1]
-                for name in ("pals.py", "web/studio.js", "agents.py")))
-        require(hashlib.sha256(payload["agents.py"][1]).hexdigest() == expected)
-        installer = r.archive_member(view.archive, "install.sh")
-        require(hashlib.sha256(installer).hexdigest() == UPGRADE_INSTALLER)
+        payload = archive_checks["validated_payload"](view.archive, expected, UPGRADE_INSTALLER)
+        installer = payload["install.sh"][1]
         with view.script.open("xb") as file:
             file.write(installer)
         view.installer_pins = view.archive_inputs()

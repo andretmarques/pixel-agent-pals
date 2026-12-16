@@ -12,10 +12,8 @@ import signal
 import stat
 import subprocess
 import sys
-import tarfile
 import tempfile
 import time
-import unicodedata
 from contextlib import ExitStack
 from pathlib import Path
 from types import SimpleNamespace
@@ -336,20 +334,7 @@ def tree(root):
     return entries
 
 
-def archive_payload(path):
-    entries, physical = {}, set()
-    with tarfile.open(path, "r:gz") as archive:
-        for member in archive:
-            require(member.name == r.PREFIX[:-1] or member.name.startswith(r.PREFIX))
-            name = "." if member.name == r.PREFIX[:-1] else member.name[len(r.PREFIX):]
-            physical_name = unicodedata.normalize("NFD", name).casefold()
-            require(physical_name not in physical and (member.name == r.PREFIX[:-1] or all(
-                part and part not in (".", "..") and not any(ord(char) < 32 or ord(char) == 127 for char in part)
-                for part in name.split("/"))))
-            require(member.isdir() or (name != "." and member.isreg()))
-            physical.add(physical_name)
-            entries[name] = (member.mode & 0o111, None if member.isdir() else archive.extractfile(member).read())
-    return entries
+archive_payload = fixtures.archive_checks["archive_payload"]
 
 
 def discovery(output, expected):
@@ -678,17 +663,7 @@ class Run:
         fixed[self.cli] = pin(self.cli, stat.S_ISLNK)
         require(fixed[self.cli][4] == str(self.launcher))
         payload, app = archive_payload(self.archive), tree(self.app)
-        for name, (mode, body) in payload.items():
-            value = app[name]
-            require(value[4] == body and (body is None or value[3] & 0o111 == mode))
-        for name in app.keys() - payload.keys():
-            if name == ".":
-                continue
-            if name == "__pycache__":
-                require(app[name][4] is None)
-                continue
-            cache = re.fullmatch(r"__pycache__/(.+)\.cpython-\d+\.pyc", name)
-            require(cache and cache[1] + ".py" in payload and app[name][4] is not None)
+        fixtures.archive_checks["check_app"](payload, app)
         require(not ({path.name for path in self.data.iterdir()} -
                      {"app", "run", "key", "settings.json", "history.jsonl", "log.txt"}))
         for path in (self.data / "log.txt", self.data / "history.jsonl"):

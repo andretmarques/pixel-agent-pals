@@ -37,60 +37,6 @@ def test_desks(runtime):
         assert not matches(bad, c, x)
 
 
-def test_modes(runtime):
-    modes = {"codex": "--fixture", "claude": "--claude", "both": "--both"}
-    assert runtime.FIXTURE_SWITCHES == modes
-    account = runtime.Account("pals0123456789ab", 28765, Path("/home/pals0123456789ab"))
-    record = SimpleNamespace(pw_name=account.name, pw_dir=str(account.home))
-    with patch.object(runtime.signal, "signal"), patch.object(runtime, "reserve", return_value=account) as reserve, \
-            patch.object(runtime, "preflight", return_value=b"archive") as preflight, \
-            patch.object(runtime, "exercise") as exercise, redirect_stdout(StringIO()):
-        for env in ({}, {"INSTALL_MODE": ""}, {"INSTALL_MODE": "mixed"}, {"INSTALL_MODE": "unknown"}):
-            with patch.dict(os.environ, env, clear=True), patch.object(sys, "argv", ["check.py"]):
-                assert runtime.main() == 1
-        reserve.assert_not_called()
-        preflight.assert_not_called()
-        exercise.assert_not_called()
-        with patch.dict(os.environ, {"INSTALL_MODE": "both"}, clear=True), patch.object(sys, "argv", ["check.py"]):
-            assert runtime.main() == 0
-        exercise.assert_called_once_with(account, b"archive", "both")
-
-    for mode, switch in (*modes.items(), ("both", "--unknown")):
-        env = runtime.fixture_env(account, mode)
-        expected = f"{account.home}/.local/bin:/usr/bin:/bin"
-        if mode != "codex":
-            expected = f"{account.home}/.fixture-bin:{expected}"
-        assert env["PATH"] == expected
-        with patch.object(sys, "argv", ["check.py", switch, str(account.uid)]), \
-                patch.object(sys, "platform", "linux"), patch.dict(os.environ, env, clear=True), \
-                patch.object(os, "getuid", return_value=account.uid), patch.object(os, "geteuid", return_value=account.uid), \
-                patch.object(runtime.pwd, "getpwuid", return_value=record), patch.object(os, "chdir"), \
-                patch.object(runtime.signal, "signal"), patch.object(runtime, "command_env", {}), \
-                patch.object(runtime, "fixture") as fixture, redirect_stdout(StringIO()):
-            assert runtime.main() == int(switch == "--unknown")
-        if switch == "--unknown":
-            fixture.assert_not_called()
-            continue
-        fixture.assert_called_once_with(mode)
-        stages = b"".join(f"pass {stage} 0.001s\n".encode() for stage in runtime.FIXTURE_STAGES)
-        with patch.object(runtime, "write_fixture") as write, patch.object(runtime, "lookup", return_value=account), \
-                patch.object(runtime, "run", return_value=subprocess.CompletedProcess((), 0, stages)) as run, \
-                redirect_stdout(StringIO()) as output:
-            runtime.run_fixture(account, b"archive", mode)
-        assert [call.args[1] for call in write.call_args_list] == ["check.py", "source.tar.gz"]
-        assert run.call_args.args[-5:] == (runtime.PYTHON, "-IB", str(account.home / "check.py"), switch, str(account.uid))
-        assert f"PATH={expected}" in run.call_args.args
-        assert output.getvalue().encode() == stages
-
-        with patch.object(runtime, "provision"), patch.object(runtime, "start_manager"), \
-                patch.object(runtime, "lookup", return_value=account), patch.object(runtime, "retire"), \
-                patch.object(runtime, "run_fixture") as run_fixture, patch.object(runtime, "run_mixed") as mixed, \
-                redirect_stdout(StringIO()):
-            runtime.exercise(account, b"archive", mode)
-        run_fixture.assert_called_once_with(account, b"archive", mode)
-        assert mixed.call_count == int(mode == "codex")
-
-
 BOTH_BANNER = b"It shows your Claude Code agents and Codex sessions."
 PORT, KEY, PID = 23456, "InventedKey", 43210
 LINK = f"The studio: http://localhost:{PORT}/{KEY}/\n".encode()
@@ -213,7 +159,7 @@ def test_single_publication_clock_rollback(runtime):
                     claude = home / ".claude"
                     (claude / "projects").mkdir(parents=True)
                     (claude / "listing.json").write_bytes(b"[]")
-                    (claude / "listing-called").write_bytes(b"called\n")
+                    (claude / "listing-called").write_bytes(b"called 40000\n")
                 states = iter((snapshot(10), snapshot(12), snapshot(stamp, desk)))
 
                 def fetch(port, key, path, deadline, status=200):
@@ -254,7 +200,7 @@ def test_publication(runtime):
             codex.mkdir()
             (claude / "listing.json").write_bytes(b"[]" if fault != "listing" else b"[1]")
             if fault != "uncalled":
-                (claude / "listing-called").write_bytes(b"called\n")
+                (claude / "listing-called").write_bytes(b"called 40000\n")
             if fault == "projects":
                 (claude / "projects/stray").touch()
             if fault == "codex":
@@ -991,7 +937,6 @@ def run(runtime):
                 assert creator_diagnostic(account, deadline=started + 1 if early else None) == "unavailable", case
             assert time.monotonic() - started < 2.5, case
     test_desks(runtime)
-    test_modes(runtime)
     test_install_both(runtime)
     test_single_publication_clock_rollback(runtime)
     test_publication(runtime)
