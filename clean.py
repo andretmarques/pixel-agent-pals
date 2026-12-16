@@ -10,16 +10,58 @@ PATH = re.compile(r"(?<![\w.~/-])(?:~(?:%s)+|(?:%s){2,})" % (SEG, SEG))  # unquo
 QUOTED = re.compile(r"[\"'](~?/[^\"'\n]+)[\"']")  # quoted, so a folder name may hold spaces
 
 
+TITLE_NUMERIC = re.compile(r"&#(?:[0-9]+|[xX][0-9a-fA-F]+);?")
+
+
+def _prefix(said, *, decode):
+    """Collect enough cleaned characters to decide the display cut."""
+    remaining = 2 * PREFIX + 1
+    start, size, parts = 0, len(said), []
+    while start < size and remaining:
+        end = min(start + remaining, size)
+        if decode and end < size:
+            amp = said.rfind("&", start, end)
+            if amp > start:
+                end = amp
+            elif amp == start:
+                numeric = TITLE_NUMERIC.match(said, start)
+                if numeric:
+                    end = max(end, numeric.end())
+                elif remaining < 34:
+                    # Named references use at most 32 characters between & and ;.
+                    end = min(start + 34, size)
+                    following = said.find("&", start + 1, end)
+                    if following >= 0:
+                        end = following
+        block = said[start:end]
+        text = INVISIBLE.sub("", html.unescape(block) if decode else block)
+        if not parts:
+            text = text.lstrip()
+        if text:
+            parts.append(text[:remaining])
+            remaining -= min(len(text), remaining)
+        elif "&" not in block:
+            # Skip exact copies of a block that contributed no text.
+            while said.startswith(block, end):
+                end += len(block)
+        start = end
+    return "".join(parts)
+
+
 def _title(value, derived=False):
     """A title as the page shows it, cleaned as a request is and condensed when Claude Code wrote it, or None when it has nothing to read in it."""
-    title = _fit(_shorten(_head(html.unescape(value))))
+    try:
+        head = _head(value, decode=True)
+    except ValueError:
+        return None  # The interpreter rejected a numeric reference needed for the title.
+    title = _fit(_shorten(head))
     title = _condense(title) if derived else title
     return title if any(c.isalnum() for c in title) else None
 
 
-def _head(said):
+def _head(said, *, decode=False):
     """The first PREFIX characters without hidden marks or leading whitespace, and without the word the cut splits: half a login shows half a password."""
-    said = INVISIBLE.sub("", said).lstrip()
+    said = _prefix(said, decode=decode)
     if len(said) <= PREFIX:
         return said
     keep = re.match(r"(?s).*\s", said[:PREFIX + 1])  # back to the last space: a wide mark can sit inside a login or a link
