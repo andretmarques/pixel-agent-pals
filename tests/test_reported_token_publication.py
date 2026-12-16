@@ -99,6 +99,53 @@ def test_reported_publication():
     _check_reported_intake_failures()
 
 
+def test_studio_result_publication():
+    with mock.patch.object(time, "time", return_value=NOON), f.studio() as (root, home, _, get):
+        cwd = str(f.test_agents.make_repo(root, "garden"))
+        sid = "desk"
+        records = _reported_turn(sid, cwd, "Latest reply.", counts=(10, 10, 0))
+        records[-1:-1] = [
+            x.ri("message", 3, role="assistant", content=[{"type": "output_text", "text": "Earlier update."}]),
+            x.item("CommandExecution", 4, command=["pytest", "-q"]),
+        ]
+        records.append(_limit_reading(7, _limit_window(10080, 0)))
+        log = x.write_log(home, sid, records, NOON)
+        week = {"week": {"used": 0, "resets": x.BASE + 20}}
+
+        pairs = codex.sessions(NOON)
+        pair, = pairs
+        full = codex.read(NOON)
+        result = codex.read(NOON, studio=True)
+        assert type(pairs) is list and type(pair) is tuple and len(pair) == 2
+        assert (pair[0]["id"], pair[1]) == (sid, cwd)
+        assert type(full) is dict and type(full[sid]) is type(result[sid]) is tuple
+        assert full[sid][1:] == (cwd, [], ["pytest -q"], "Latest reply.")
+        assert result[sid][1:] == (cwd, [], ["Running checks"], "Latest reply.")
+        assert result.limits == week and result.tokens == {cwd: 0}
+
+        with mock.patch.object(agents, "claude", return_value=None), mock.patch.object(codex, "read", wraps=codex.read) as read:
+            f.board.refresh()
+        read.assert_called_once_with(studio=True, snapshot_time=NOON, home=home)
+        log.unlink()
+        deadline = time.monotonic() + 5
+        state = f.keyed(get, "state.json", deadline)
+        panel = f.keyed(get, f"agent/{sid}.json", deadline)
+        assert state["usage"] == [_reported_usage(week, ("garden", 0))]
+        assert (state["plan"], state["tokens"]) == (None, {"total": 0, "projects": []})
+        assert agents.people(state) == [("garden", result[sid][0])]
+        assert panel == {**result[sid][0], "steps": ["Running checks"], "message": "Latest reply.", "link": None}, panel
+        serialized = json.dumps(state)
+        assert "Latest reply." not in serialized and "Running checks" not in serialized
+
+        assert type(result.rows) is dict and result.rows[sid] is result[sid]
+        assert not isinstance(result, dict)
+        copied = result.copy()
+        assert copied.rows == result.rows and copied.rows is not result.rows
+        assert (copied.limits, copied.tokens) == (week, {cwd: 0})
+        plain = dict(result)
+        assert type(plain) is dict and plain == result.rows
+
+
 def _check_reported_intake_failures(only=None):
     for fault in ("short", "cap", "decode", "fold", "deadline", "discovery"):
         if only is not None and fault != only:

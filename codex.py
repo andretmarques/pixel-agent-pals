@@ -5,7 +5,7 @@ sessions/ and session_index.jsonl are opened, and only a few fields of them reac
 """
 import os, re, stat, time
 from bisect import bisect_left
-from collections import namedtuple
+from collections import UserDict, namedtuple
 from contextlib import suppress
 from datetime import datetime
 from decimal import Decimal
@@ -64,15 +64,19 @@ _Session = namedtuple("_Session", "agent cwd projects steps message", defaults=(
 HelperFacts = namedtuple("HelperFacts", "sid ctx parent nickname measurements")
 
 
-class _StudioRows(dict):
+class _StudioRows(UserDict):
     def __init__(self, rows=(), *, limits):
         super().__init__(rows)
         self.limits = limits
         self.tokens = None
         self._panels = {}
 
+    @property
+    def rows(self):
+        return self.data
+
     def named_items(self):
-        for sid, value in self.items():
+        for sid, value in self.rows.items():
             yield sid, _Session._make(value)
 
     def for_detail(self, rows):
@@ -845,12 +849,13 @@ def _rollouts(folder, inside) -> tuple[list[Path], bool]:
 def _collect(now, mode, snapshot_time=None, *, home=...):
     clock = time.time if now is None else lambda: now
     seated_at = clock() if snapshot_time is None else snapshot_time
-    roots = _StudioRows(limits=None) if mode == "studio" else {}
+    result = _StudioRows(limits=None) if mode == "studio" else {}
+    roots = result.rows if mode == "studio" else result
     if home is ...:
         home = codex_folder()
     if home is None:
         _cache.clear()
-        return roots
+        return result
     folder = home / "sessions"
     inside = os.path.realpath(folder) + os.sep
     paths, intake = _rollouts(folder, inside)
@@ -915,7 +920,7 @@ def _collect(now, mode, snapshot_time=None, *, home=...):
     if children:
         _attach(roots, children, seated_at)
     if mode == "studio":
-        roots.tokens = daily.reported(seated_at)
+        result.tokens = daily.reported(seated_at)
     if roots:
         names = codex_index.names(home, frozenset(roots), studio=daily.studio)
         for sid, row in roots.items():
@@ -924,16 +929,16 @@ def _collect(now, mode, snapshot_time=None, *, home=...):
                 row.agent["name"] = name
             if daily.studio:
                 first_title, request = panels[sid]
-                roots._panels[sid] = panel_text(title if name is not None else first_title, request, row.agent["name"])
+                result._panels[sid] = panel_text(title if name is not None else first_title, request, row.agent["name"])
     if report_groups:
         usage_now = clock()
         cutoff = divmod(usage_now, 1)
         report = max((r for group in report_groups for r in group if r[0] <= cutoff),
                      key=lambda r: r[0], default=None)
         if report is not None:
-            roots.limits = {name: {"used": used, "resets": resets} for name, used, resets in report[1]
-                            if resets > usage_now} or None
-    return roots
+            result.limits = {name: {"used": used, "resets": resets} for name, used, resets in report[1]
+                             if resets > usage_now} or None
+    return result
 
 
 def _attach(roots, children, now):
@@ -959,11 +964,15 @@ def sessions(now=None):
 
 
 def read(now=None, *, studio=False, snapshot_time=None, home=...):
-    """Rows for a snapshot, newest root first. Explicit now pins reader clocks."""
-    rows = _collect(now, "studio" if studio else "full", snapshot_time, home=home)
+    """Read rows newest first. Studio adds named rows, limits and tokens.
+
+    dict(result) selects only rows. Explicit now pins reader clocks.
+    """
+    result = _collect(now, "studio" if studio else "full", snapshot_time, home=home)
+    rows = result.rows if studio else result
     for sid, row in rows.items():
         rows[sid] = tuple(row)
-    return rows
+    return result
 
 
 def _thread_link(sid):
