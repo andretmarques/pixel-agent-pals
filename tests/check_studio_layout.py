@@ -133,37 +133,34 @@ READINESS_SNAPSHOT = """expected => {
     }
     return snapshot;
 }"""
-STABLE = """async () => {
+STABILIZE = """async (geometry, {beforeFonts, afterFonts, message = 'Studio geometry did not stabilize'} = {}) => {
     let timer;
-    function frame() {
-        return new Promise(resolve => window.layoutFrame(resolve));
-    }
-    function geometry() {
-        return JSON.stringify([...document.querySelectorAll('.rooms *, .queue *')].map(e => {
-            const r = e.getBoundingClientRect();
-            return [r.x, r.y, r.width, r.height];
-        }));
-    }
     try {
         await Promise.race([
             (async () => {
+                if (beforeFonts) await beforeFonts();
                 await document.fonts.ready;
+                if (afterFonts) await afterFonts();
                 let before;
                 for (;;) {
-                    await frame();
-                    const after = geometry();
+                    await new Promise(resolve => window.layoutFrame(resolve));
+                    const after = JSON.stringify(geometry());
                     if (after === before) return;
                     before = after;
                 }
             })(),
             new Promise((_, reject) => {
-                timer = setTimeout(() => reject(new Error('Studio geometry did not stabilize')), 10000);
+                timer = setTimeout(() => reject(new Error(message)), 10000);
             })
         ]);
     } finally {
         clearTimeout(timer);
     }
 }"""
+STABLE = f"""() => ({STABILIZE})(() => [...document.querySelectorAll('.rooms *, .queue *')].map(e => {{
+    const r = e.getBoundingClientRect();
+    return [r.x, r.y, r.width, r.height];
+}}))"""
 
 
 REFRESH = """async () => {
@@ -874,8 +871,7 @@ def check_visit_matrix(bubbles, base, observations):
              [tag for tag, count in EXTRA_COUNTS.items() for _ in range(count)], "visit phase tags")
     witness = [r for r in observations if r[0] in (WIDE, TALL, *EXTRA_COUNTS)]
     fallback = sum(r[4] for r in witness)
-    require((len(witness) - fallback, fallback) == (41, 4), "coverage",
-            f"witness visible={len(witness) - fallback} fallback={fallback}")
+    require((len(witness) - fallback, fallback) == (41, 4), "coverage", f"witness visible={len(witness) - fallback} fallback={fallback}")
     return len(original), {tag: sum(row[0] == tag for row in actual) for tag in EXTRA_COUNTS}, fallback
 
 
@@ -892,6 +888,7 @@ def run_engine(browser, url: str, suite: str = "plates") -> None:
             base = json.load(response)
     if suite == "fit":
         from studio_fit import check_coordinators, check_fit, check_matrix, check_panel_reopen, fit_cases
+        from studio_panel import check_panel_header
         cases = list(fit_cases())
         ids = case_ids(engine, cases, 40, "fit")
     elif suite == "bubbles":
@@ -939,6 +936,7 @@ def run_engine(browser, url: str, suite: str = "plates") -> None:
     if suite == "fit":
         check_coordinators(browser, url, base, scene, require, measure, coverage)
         check_panel_reopen(browser, url, base, scene, require, measure, coverage)
+        check_panel_header(browser, url, base, scene, require, measure, coverage, STABILIZE)
     with measure("matrix"):
         coverage(measured, [case["id"] for case in cases], "matrix cases")
         if suite == "fit" and not faults:
@@ -962,8 +960,7 @@ def main() -> int:
     parser.add_argument("engine", nargs="?", choices=ENGINES)
     parser.set_defaults(suite="plates")
     modes = parser.add_mutually_exclusive_group()
-    modes.add_argument("--plates-only", dest="suite", action="store_const", const="plates",
-                       help="Run the plate matrix (default)")
+    modes.add_argument("--plates-only", dest="suite", action="store_const", const="plates", help="Run the plate matrix (default)")
     modes.add_argument("--bubbles-only", dest="suite", action="store_const", const="bubbles",
                        help="Run the activity and visit matrices")
     modes.add_argument("--fit-only", dest="suite", action="store_const", const="fit",
