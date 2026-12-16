@@ -288,6 +288,8 @@ uv run --no-project --with playwright playwright install chromium
 uv run --no-project --with playwright python _tools/pictures.py
 ```
 
+The gallery uses full Chromium. Compare captures on the same operating system when checking exact hashes, since fonts can render differently across systems.
+
 A full run refreshes `docs/pictures.json`. To remake the still gallery, including all four recipe PNGs, run `uv run --no-project --with playwright python _tools/pictures.py stills`. The partial run skips animation encoding and leaves `docs/pictures.json` as it is. Use the full run to prepare images for a pull request.
 
 The tests check the picture inputs and hashes, the commands, the documented limits and the fields the page receives. The failure tells you which picture or README section needs updating.
