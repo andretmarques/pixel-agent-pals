@@ -88,7 +88,8 @@ def replacements(tree, imports, project_imports):
         if method not in ("mock.patch", "mock.patch.object", "mock.patch.multiple", "hold"):
             continue
         keywords = {keyword.arg: keyword.value for keyword in node.keywords}
-        target = node.args[0] if node.args else keywords.get("target")
+        target_key, name_key = ("module", "name") if method == "hold" else ("target", "attribute")
+        target = node.args[0] if node.args else keywords.get(target_key)
         if method == "mock.patch":
             path = literal(target)
             if path:
@@ -105,8 +106,8 @@ def replacements(tree, imports, project_imports):
             for name in keywords:
                 if name not in (None, "target", "spec", "create", "spec_set", "autospec", "new_callable"):
                     yield node.lineno, module, name
-        elif method == "mock.patch.object" or (module == "places" and len(node.args) > 1):
-            attribute = node.args[1] if len(node.args) > 1 else keywords.get("attribute")
+        elif method == "mock.patch.object" or module == "places":
+            attribute = node.args[1] if len(node.args) > 1 else keywords.get(name_key)
             name = literal(attribute)
             if name is not None:
                 yield node.lineno, module, name
@@ -153,6 +154,22 @@ def test_placement_keyword_patches():
         if sites != [(1, "agents", "snapshot")]:
             missed.append((call, sites))
     assert not missed, missed
+
+
+def test_placement_hold_arguments():
+    project_imports = {"places": {}, "agents": {}}
+    tree = ast.parse(
+        'import places, agents\n'
+        'hold(places, "room", "sid")\n'
+        'hold(places, name="room", at="sid")\n'
+        'hold(module=places, name="room", at="sid")\n'
+        'hold(at="sid", name="room", module=places)\n'
+        'hold(module=agents, name="room", at="sid")\n'
+        'hold(places, name=selected, at="sid")\n'
+    )
+    imports = module_imports(tree, project_imports)
+    sites = list(replacements(tree, imports, project_imports))
+    assert sites == [(line, "places", "room") for line in range(2, 6)], sites
 
 
 def test_placement_postponed_annotations():
