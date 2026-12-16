@@ -324,11 +324,12 @@ class UpgradeChecks(unittest.TestCase):
 
             def observe_inputs(view, *args, **kwargs):
                 nonlocal archive_reader
+                previous_reader = archive_reader
                 archive_reader = "input pins"
                 try:
                     value = inputs(view, *args, **kwargs)
                 finally:
-                    archive_reader = None
+                    archive_reader = previous_reader
                 name = "clean inputs" if view is runner else "active inputs"
                 def changed(value):
                     key = next(iter(value))
@@ -347,11 +348,12 @@ class UpgradeChecks(unittest.TestCase):
 
             def observe_install(view, *args, **kwargs):
                 nonlocal archive_reader
+                previous_reader = archive_reader
                 archive_reader = "install pins"
                 try:
                     return install_archive(view, *args, **kwargs)
                 finally:
-                    archive_reader = None
+                    archive_reader = previous_reader
 
             def observe_absent(home, path):
                 if phase and path == runner.data / "app.new":
@@ -486,6 +488,24 @@ class UpgradeChecks(unittest.TestCase):
                                      [*active, *probes, ("identity", second), *active, *shared, ("invoke", UNINSTALL)])
                 self.assertEqual(actions, expected)
                 self.assertEqual(requested, list(REVISIONS))
+
+    def test_nested_archive_read(self):
+        runtime = self.runtime
+        install_archive = runtime.Run.install_archive
+
+        def nested_install(view, *args, **kwargs):
+            view.inputs()
+            return install_archive(view, *args, **kwargs)
+
+        with patch.object(runtime.Run, "install_archive", nested_install), \
+             self.mixed_upgrade("nested archive read") as case, \
+             patch.object(runtime.fixtures, "health"), redirect_stdout(io.StringIO()):
+            runner, _, _, _, _ = case
+            runtime.fixtures.upgrade(runner, runtime)
+            second = REVISIONS[1]
+            self.assertEqual(runner.mock_trace["replacement"][-4:],
+                             [("input pins", second), "active inputs",
+                              ("install pins", second), ("invoke", ())])
 
     @contextmanager
     def publication(self, runner, inject, *, allow_pause=False):
