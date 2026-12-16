@@ -48,8 +48,9 @@ HEADER = """dialog => {
         if (!node) return null;
         const range = document.createRange();
         range.selectNodeContents(node);
+        const style = getComputedStyle(node);
         return {
-            text: node.textContent, size: parseFloat(getComputedStyle(node).fontSize), box: box(node),
+            text: node.textContent, size: parseFloat(style.fontSize), box: box(node), overflowY: style.overflowY,
             lines: [...range.getClientRects()].filter(r => r.width > 0 && r.height > 0).map(r => r.toJSON())
         };
     };
@@ -102,9 +103,13 @@ def check_header(record, title, project, percent, mode, require):
     for edges, axis in ((("left", "right"), "horizontal"), (("top", "bottom"), "vertical")):
         for name, _, _ in fields:
             field = record[name]
+            field_box = field["box"]
+            if axis == "vertical" and name == "title" and field["overflowY"] == "visible":
+                # Firefox's Range font metrics extend up to 1.4px beyond the visible title's line-height box.
+                field_box = {"top": field_box["top"] - 1, "bottom": field_box["bottom"] + 1}
             for line in field["lines"]:
                 check_bounds(require, f"panel-header-{axis}", name, line,
-                             (field["box"], record["header"], record["client"]), edges)
+                             (field_box, record["header"], record["client"]), edges)
     require(max(record["overflow"]) <= 1, "panel-header-horizontal",
             f"header and dialog scroll overflow={record['overflow']}")
     if mode == "unbroken":
