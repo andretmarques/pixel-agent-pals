@@ -300,6 +300,8 @@ The gallery uses full Chromium. Compare captures on the same operating system wh
 
 A full run refreshes `docs/pictures.json`. To remake the still gallery, including all four recipe PNGs, run `uv run --no-project --with playwright python _tools/pictures.py stills`. The partial run skips animation encoding and leaves `docs/pictures.json` as it is. Use the full run to prepare images for a pull request.
 
+If Chromium cannot start its helper processes, append `--single-process` to the generator command. You can also append it after `stills` or `hero`. Use this option only for the trusted local demo. Each page starts a new browser, so capture takes longer.
+
 The tests check the picture inputs and hashes, the commands, the documented limits and the fields the page receives. The failure tells you which picture or README section needs updating.
 
 ## License
