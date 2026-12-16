@@ -163,7 +163,7 @@ On a spare screen, the lamps come on at 19:00 and the rooms dim further at 21:00
 | Numbered squares | Progress through the session's task list when reported by Claude Code. |
 | Hat or robot topper | The model family. See [the cast](#whos-who). |
 | Bars beside the model | Effort for this agent or helper, when recorded. |
-| Speech bubble | What an agent is working on or waiting for at its desk. |
+| Speech bubble | What an agent is working on or waiting for at its desk. If the bubble would cross the top of the room or overlap the sign or its shadow, it shrinks to one line. If it still won't fit, Studio hides it from view and keeps the full text for screen readers. |
 | Small pals or a helper count | The helpers at that desk. A count can stand in for helpers that do not fit. Open the panel for names and models. |
 | Green flag | The agent finished its turn with a result. |
 | Typing hands and bright laptop | The seated agent is working. |
