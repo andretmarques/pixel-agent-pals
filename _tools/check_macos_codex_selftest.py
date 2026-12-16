@@ -338,11 +338,11 @@ class CodexChecks(unittest.TestCase):
                             if path == runner.stub:
                                 path.chmod(0o700)
                     return subprocess.CompletedProcess(args, 64, b"", b"")
-                def install(*args, env, cwd, timeout):
+                def install(*args, env, cwd, timeout, terminal):
                     self.assertEqual(args, ("/bin/sh", str(runner.script), "--local", "--port", "7357"))
                     self.assertEqual(set(env), {"HOME", "USER", "LOGNAME", "PATH", "PIXEL_AGENT_PALS_SOURCE"})
                     self.assertEqual(env["PATH"], f"{runner.stub.parent}:/usr/bin:/bin")
-                    self.assertEqual((cwd, timeout), (runner.root, 90))
+                    self.assertEqual((cwd, timeout, terminal), (runner.root, 90, True))
                     if scenario in ("clean", "banner"):
                         for path in (claude, codex, projects):
                             self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o700)
@@ -374,8 +374,8 @@ class CodexChecks(unittest.TestCase):
                 with patch.object(os, "open", side_effect=open_path), self.default_moves(runner, scenario, pins), \
                      patch.dict(os.environ, {"USER": "host", "PATH": str(bin_dir)}, clear=True), \
                      patch.object(runtime, "git", return_value=archive), patch.object(runtime.r, "free_port", return_value=7357), \
-                     patch.object(runtime, "domain_status", return_value=runner.domain), \
-                     patch.object(runtime, "label_absent", side_effect=label), \
+                     patch.object(runtime, "domain_status", return_value=runner.domain), patch.object(runtime, "label_absent", side_effect=label), \
+                     patch.object(runtime.fixtures, "opener", return_value=nullcontext()), \
                      patch.object(runtime, "pin", side_effect=pin), \
                      patch.object(runtime, "probe", side_effect=refusal) as probe, patch.object(runner, "identity"), \
                      patch.object(runtime, "invoke", side_effect=install) as invoke, patch("pathlib.Path.home", return_value=home):

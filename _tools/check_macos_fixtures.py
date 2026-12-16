@@ -2,17 +2,185 @@ import copy
 import ctypes
 import hashlib
 import os
+import re
 import runpy
+import signal
 import stat
+import struct
+import subprocess
 import tempfile
 import time
-from contextlib import ExitStack
+from contextlib import ExitStack, closing, contextmanager
 from pathlib import Path
+from select import select
 
 import macos_install_helpers as r
 
 require = r.require
 FINAL_LISTING = "listing-final.json"
+SCAN_SNAPLEN = 4096
+
+
+def spawn(args, env, cwd, terminal):
+    options = dict(env=env, cwd=cwd, stdin=subprocess.DEVNULL, stderr=subprocess.PIPE, start_new_session=True)
+    if not terminal:
+        return subprocess.Popen(args, stdout=subprocess.PIPE, **options)
+    master, slave = os.openpty()
+    try:
+        try:
+            require(os.isatty(slave))
+            output = os.fdopen(master, "rb")
+        except BaseException:
+            os.close(master)
+            raise
+        try:
+            child = subprocess.Popen(args, stdout=slave, **options)
+        except BaseException:
+            output.close()
+            raise
+        child.stdout = output
+        return child
+    finally:
+        os.close(slave)
+
+
+def graphical_app(run, runtime, *, running=False) -> str:
+    with r.stage("graphical console"):
+        uid = os.getuid()
+        console = runtime.info(Path("/dev/console"))
+        require(uid > 0 and console is not None and console.st_uid == uid)
+        require(not any(name in os.environ for name in ("SSH_CONNECTION", "SSH_CLIENT", "SSH_TTY")))
+        script = """
+ObjC.import('AppKit')
+const url = $.NSWorkspace.sharedWorkspace.URLForApplicationToOpenURL($.NSURL.URLWithString('http://localhost/'))
+const bundle = $.NSBundle.bundleWithURL(url)
+const identifier = ObjC.unwrap(bundle.bundleIdentifier)
+if (!identifier || ObjC.unwrap(bundle.objectForInfoDictionaryKey('LSUIElement')) ||
+    ObjC.unwrap(bundle.objectForInfoDictionaryKey('LSBackgroundOnly'))) throw Error()
+"""
+        if running:
+            script += """
+const apps = $.NSRunningApplication.runningApplicationsWithBundleIdentifier(identifier)
+let regular = false
+for (let i = 0; i < apps.count; i++) {
+    const policy = apps.objectAtIndex(i).activationPolicy
+    if (policy === 0 || policy === "0") regular = true
+}
+if (!regular) throw Error()
+"""
+        result = runtime.probe("/usr/bin/osascript", "-l", "JavaScript", "-e", script + "\nidentifier",
+                               env=runtime.child_env(run.home), cwd=run.root, timeout=6)
+        require(result.returncode == 0 and not result.stderr
+                and re.fullmatch(rb"[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\n", result.stdout))
+        return result.stdout[:-1].decode("ascii")
+
+
+def check_scan(packet: bytes, port: int, key: str) -> None:
+    # Expect one little-endian pcap record from lo0 with DLT_NULL framing.
+    # The minimum is 24 bytes for pcap, 16 for the record, 4 for DLT_NULL and 20 each for IPv4 and TCP.
+    require(84 <= len(packet) <= 40 + SCAN_SNAPLEN)
+    require(packet[:8] == b"\xd4\xc3\xb2\xa1\x02\x00\x04\x00")
+    require(struct.unpack_from("<II", packet, 16) == (SCAN_SNAPLEN, 0))
+    micros, captured, original = struct.unpack_from("<III", packet, 28)
+    require(micros < 1_000_000 and captured == original == len(packet) - 40)
+    require(packet[40:44] == b"\x02\x00\x00\x00")
+    ip = packet[44:]
+    ip_header = (ip[0] & 15) * 4
+    ip_length, _, fragments = struct.unpack_from("!HHH", ip, 2)
+    require(ip[0] >> 4 == 4 and 20 <= ip_header <= len(ip) - 20 and ip_length == len(ip))
+    require(fragments & 0xbfff == 0 and ip[9] == 6 and ip[12:20] == b"\x7f\x00\x00\x01" * 2)
+    tcp = ip[ip_header:]
+    tcp_header = (tcp[12] >> 4) * 4
+    require(20 <= tcp_header <= len(tcp) and struct.unpack_from("!H", tcp, 2)[0] == port)
+
+    head, end, _ = tcp[tcp_header:].partition(b"\r\n\r\n")
+    line, *headers = head.split(b"\r\n")
+    require(end and line == f"GET /{key}/scan HTTP/1.1".encode("ascii"))
+    fields = {}
+    for header in headers:
+        match = re.fullmatch(rb"([!#$%&'*+.^_`|~0-9A-Za-z-]+):([\t\x20-\x7e\x80-\xff]*)", header)
+        require(match)
+        fields.setdefault(match[1].lower(), []).append(match[2].strip(b" \t"))
+    require(fields.get(b"host") == [f"localhost:{port}".encode("ascii")])
+    agents = fields.get(b"user-agent", ())
+    require(len(agents) == 1 and agents[0].startswith(b"Mozilla/5.0 "))
+
+
+@contextmanager
+def opener(run, runtime):
+    browser = graphical_app(run, runtime)
+    child = None
+    protected = True
+    pending = None
+
+    def interrupt(sig, frame):
+        nonlocal pending
+        if protected:
+            pending = pending or (sig, frame)
+        else:
+            runtime.interrupt(sig, frame)
+
+    # Record signals while taking or releasing ownership of the observer.
+    with ExitStack() as handlers:
+        for sig in (*r.SIGNALS, signal.SIGALRM):
+            handlers.callback(signal.signal, sig, signal.getsignal(sig))
+            signal.signal(sig, interrupt)
+        try:
+            with r.stage("scan observer"):
+                require(type(run.port) is int and 1024 <= run.port <= 65535)
+                require(signal.getsignal(signal.SIGCHLD) == signal.SIG_DFL)
+                # Byte 27 of the TCP payload follows "GET /" and the 22-byte key.
+                filter_expression = (
+                    "ip and tcp and src host 127.0.0.1 and dst host 127.0.0.1"
+                    f" and dst port {run.port}"
+                    " and tcp[((tcp[12]&0xf0)>>2):4] = 0x47455420"
+                    " and tcp[((tcp[12]&0xf0)>>2)+27:4] = 0x2f736361"
+                )
+                args = ("/usr/bin/sudo", "-n", "/usr/sbin/tcpdump", "-Z", os.environ["USER"],
+                        "-i", "lo0", "-p", "-nn", "-s", str(SCAN_SNAPLEN), "-U", "-c", "1", "-w", "-",
+                        filter_expression)
+                deadline = time.monotonic() + 5
+                child = subprocess.Popen(args, env=runtime.SYSTEM, cwd=run.root, stdin=subprocess.DEVNULL,
+                                         stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True, bufsize=0)
+                protected = False
+                if pending:
+                    runtime.interrupt(*pending)
+                diagnostics = b""
+                while not re.search(rb"(?m)^tcpdump: listening on lo0,[^\n]*\n", diagnostics):
+                    ready, _, _ = select([child.stderr], [], [], r.remaining(deadline, 5))
+                    require(ready)
+                    chunk = child.stderr.read(4096)
+                    require(chunk and len(diagnostics) + len(chunk) <= 8192)
+                    diagnostics += chunk
+                r.remaining(deadline, 5)
+                require(child.poll() is None)
+            yield
+            with r.stage("browser scan"):
+                packet, _ = child.communicate(timeout=15)
+                require(child.returncode == 0)
+                check_scan(packet, run.port, run.key)
+                require(graphical_app(run, runtime, running=True) == browser)
+                print("browser " + browser, flush=True)
+        finally:
+            protected = True
+            if child is not None:
+                with r.stage("scan observer retirement"), closing(child.stdout), closing(child.stderr):
+                    deadline = time.monotonic() + 5
+                    try:
+                        if child.poll() is None:
+                            child.terminate()
+                    finally:
+                        try:
+                            require(child.wait(timeout=r.remaining(deadline, 5)) == child.returncode
+                                    and child.returncode is not None)
+                        except (subprocess.TimeoutExpired, TimeoutError):
+                            # The unreaped session leader still reserves this group ID.
+                            require(child.pid > 1 and child.returncode is None)
+                            runtime.stop_command(child)
+                        else:
+                            runtime.group_absent(child.pid, deadline)
+    if pending:
+        runtime.interrupt(*pending)
 
 
 def fingerprint(meta, value):

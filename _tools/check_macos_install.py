@@ -14,7 +14,7 @@ import subprocess
 import sys
 import tempfile
 import time
-from contextlib import ExitStack
+from contextlib import ExitStack, nullcontext
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -401,9 +401,13 @@ def command_output(child, command, args, timeout, deadline):
         except subprocess.TimeoutExpired as failure:
             require(child.returncode is None)
             expired = failure
+        except OSError as failure:
+            if not isinstance(failure, ChildProcessError) and child.returncode is None:
+                stop_command(child)
+            raise
 
 
-def invoke(*args, env, cwd, timeout):
+def invoke(*args, env, cwd, timeout, terminal=False):
     global active_command
     require(active_command is None)
     command = SimpleNamespace(failure=None)
@@ -414,15 +418,15 @@ def invoke(*args, env, cwd, timeout):
         deadline = time.monotonic() + timeout
         if command.failure:
             raise command.failure
-        child = subprocess.Popen(args, env=env, cwd=cwd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                                 stderr=subprocess.PIPE, start_new_session=True)
+        child = fixtures.spawn(args, env, cwd, terminal)
         try:
             require(child.pid > 1 and child.returncode is None)
             stdout, stderr = command_output(child, command, args, timeout, deadline)
             require(child.returncode is not None)
         finally:
             try:
-                child.stdout.close()
+                if child.stdout is not None:
+                    child.stdout.close()
             finally:
                 child.stderr.close()
         # A helper may outlive the pipes and the completed leader. Retire our
@@ -567,30 +571,33 @@ class Run:
                 require(test.returncode == 64 and not test.stdout and refusal[4] == b"refused\n")
                 refused.rename(self.root / "listing-refusal")
                 self.stub_pins = stub, refusal
-        with r.stage("install"):
-            if not self.mixed:
-                self.port = r.free_port()
-                require(self.archive_inputs() == self.installer_pins)
-                if claude:
-                    self.empty_claude()
-                    require(self.listings() == 0)
-                self.before_install()
-            env = self.environment("install")
-            if self.mixed:
-                self.before_install(prepared=True)
-            elif not claude:
-                clean_env(os.environ, self.home)
-                providers(self.home, os.environ["PATH"])
-                absent(self.home, self.home / "harbor")
-                require(self.archive_inputs() == self.installer_pins)
-                fixtures.prepare_defaults(self, pin)
-            self.install_archive(env, "--local", "--port", str(self.port))
-        with r.stage("bootstrap"):
-            self.original = self.identity()
+        observer = fixtures.opener(self, sys.modules[__name__]) if self.mixed else nullcontext()
+        with observer:
+            with r.stage("install"):
+                if not self.mixed:
+                    self.port = r.free_port()
+                    require(self.archive_inputs() == self.installer_pins)
+                    if claude:
+                        self.empty_claude()
+                        require(self.listings() == 0)
+                    self.before_install()
+                env = self.environment("install")
+                if self.mixed:
+                    self.before_install(prepared=True)
+                elif not claude:
+                    clean_env(os.environ, self.home)
+                    providers(self.home, os.environ["PATH"])
+                    absent(self.home, self.home / "harbor")
+                    require(self.archive_inputs() == self.installer_pins)
+                    fixtures.prepare_defaults(self, pin)
+                self.install_archive(env, "--local", "--port", str(self.port), terminal=self.mixed)
+            with r.stage("bootstrap"):
+                self.original = self.identity()
 
-    def install_archive(self, env, *args, expected_key=None):
+    def install_archive(self, env, *args, expected_key=None, terminal=False):
         require(self.archive_inputs() == self.installer_pins)
-        result = invoke("/bin/sh", str(self.script), *args, env=env, cwd=self.root, timeout=90)
+        options = {"terminal": True} if terminal else {}
+        result = invoke("/bin/sh", str(self.script), *args, env=env, cwd=self.root, timeout=90, **options)
         health_deadline = time.monotonic() + 25
         if result.returncode and any(line.startswith(b"The studio didn't start.") for line in result.stderr.splitlines()):
             with r.stage("bootstrap"):
@@ -967,11 +974,12 @@ if __name__ == "__main__":
         sys.exit(native_main())
     if sys.argv[1:] != ["--self-test"]:
         sys.exit(2)
-    for name in ("macos_install_selftest", "macos_codex_selftest"):
+    for name in ("macos_install_selftest", "macos_codex_selftest", "macos_opener_selftest"):
         tests_spec = importlib.util.spec_from_file_location(name, Path(__file__).with_name(f"check_{name}.py"))
         module = importlib.util.module_from_spec(tests_spec)
         sys.modules[name] = module
         tests_spec.loader.exec_module(module)
     tests = sys.modules["macos_install_selftest"]
     sys.modules["macos_codex_selftest"].run(sys.modules[__name__], tests.Checks)
+    sys.modules["macos_opener_selftest"].run(sys.modules[__name__], tests.Checks)
     tests.run(sys.modules[__name__])
