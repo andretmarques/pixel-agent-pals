@@ -518,7 +518,7 @@ def test_archive_worker(r):
             assert calls == [], (fault, calls)
 
 
-def test_archive_dispatch(r):
+def test_archive_dispatch(r, *, retirement=False):
     worker = r.workers()
     upgrade = worker["upgrade"]
     sha, revisions = "a" * 40, ("b" * 40, "c" * 40)
@@ -528,12 +528,23 @@ def test_archive_dispatch(r):
                   UPGRADE_INSTALLER=digest(b"installer"))
     account = r.Account("fixture", 28000, Path("/home/fixture"))
     inputs = b"d" * 64
-    for case in ("full", "shallow", "wrong HEAD", "wrong commit", "bad archive", "swapped archives",
-                 "repeated archive", "failed fetch", "large fetch", "inactive manager", "bad receipt", "child failure"):
-        requested, fetched = [], []
+    primary_cases = ("full", "shallow", "wrong HEAD", "wrong commit", "bad archive", "swapped archives",
+                     "repeated archive", "failed fetch", "large fetch", "inactive manager", "bad receipt", "child failure")
+    retirement_cases = (
+        (case, retire_error) for case in ("full", "child timeout", "interrupt", "child failure")
+        for retire_error in (None, RuntimeError("retire"))
+    )
+    for case, retire_error in retirement_cases if retirement else ((case, None) for case in primary_cases):
+        requested, fetched, attempted = [], [], []
         shallow = case in ("shallow", "failed fetch", "large fetch")
         valid = case in ("full", "shallow")
-        dispatches = case in ("full", "shallow", "bad receipt", "child failure")
+        dispatches = case in ("full", "shallow", "bad receipt", "child failure", "child timeout", "interrupt")
+        child_error = {
+            "child timeout": subprocess.TimeoutExpired(("private-marker",), 110, output=b"private-marker"),
+            "interrupt": KeyboardInterrupt(),
+        }.get(case)
+        clean = b"".join(f"pass {stage} 0.001s\n".encode() for stage in r.FIXTURE_STAGES)
+        clean += b"inputs " + inputs + b"\n"
 
         def git(command, *args, **options):
             assert command == "/usr/bin/git" and options["deadline"] == deadline
@@ -581,30 +592,63 @@ def test_archive_dispatch(r):
             result += b"private-marker\n"
         child = CompletedProcess((), int(case == "child failure"), result, b"private-marker")
         output = StringIO()
+
+        def dispatch(*args, **options):
+            if args[-2] == "--both":
+                attempted.append("clean")
+                return CompletedProcess(args, 0, clean)
+            attempted.append("upgrade")
+            if case in ("child timeout", "interrupt"):
+                raise child_error
+            return child
+
         with patch.dict(os.environ, {"EXPECTED_SHA": sha}, clear=True), \
                 patch.object(time, "monotonic", return_value=0), patch.object(r, "run", side_effect=git), \
                 patch.object(r, "write_fixture") as write, patch.object(r, "lookup", return_value=account), \
                 patch.object(r, "runtime_present", return_value=True), patch.object(r, "check_linger"), \
                 patch.object(r, "manager_state", return_value=b"inactive\n" if case == "inactive manager" else b"active\n"), \
-                patch.object(r, "as_fixture", return_value=child) as dispatch, \
+                patch.object(r, "as_fixture", side_effect=dispatch) as child_call, \
+                patch.object(r, "provision"), patch.object(r, "start_manager"), patch.object(r, "workers", return_value=worker), \
+                patch.object(r, "retire", side_effect=retire_error) as retire, \
                 patch.object(runpy, "run_path", return_value=checks), redirect_stdout(output), redirect_stderr(output):
             deadline = 90
-            action = lambda: upgrade(r, account, inputs)
-            if valid:
-                action()
+            if retirement:
+                expected = child_error if child_error is not None else retire_error
+                try:
+                    r.exercise(account, b"archive", "both")
+                except BaseException as error:
+                    if case == "child failure":
+                        assert type(error) is RuntimeError and error is not retire_error
+                    else:
+                        assert error is expected
+                else:
+                    assert expected is None and valid
+            elif valid:
+                upgrade(r, account, inputs)
             else:
-                rejects(action)
+                rejects(lambda: upgrade(r, account, inputs))
         assert len(fetched) == int(shallow)
         if dispatches:
-            dispatch.assert_called_once_with(account, r.PYTHON, "-IB", str(account.home / "check.py"),
-                                             "--upgrade", str(account.uid), mode="both", timeout=110,
-                                             data=b" ".join((inputs, *(digest(body).encode() for body in bodies))),
-                                             check=False)
+            assert child_call.call_count == (2 if retirement else 1)
+            assert child_call.call_args.args == (account, r.PYTHON, "-IB", str(account.home / "check.py"),
+                                                "--upgrade", str(account.uid))
+            assert child_call.call_args.kwargs == dict(
+                mode="both", timeout=110, data=b" ".join((inputs, *(digest(body).encode() for body in bodies))),
+                check=False,
+            )
             assert requested == list(revisions)
-            assert all(call.kwargs == {"deadline": 90} for call in write.call_args_list)
+            assert all(call.kwargs == {"deadline": 90} for call in write.call_args_list[2 if retirement else 0:])
         else:
-            dispatch.assert_not_called()
-        assert output.getvalue().encode() == (result if valid else b"")
+            child_call.assert_not_called()
+        if retirement:
+            retire.assert_called_once_with(account)
+            assert attempted == ["clean", "upgrade"]
+            rendered = output.getvalue()
+            assert ("pass fixture" in rendered) == valid
+            assert ("pass retirement" in rendered) == (retire_error is None)
+            assert "private-marker" not in rendered and inputs.decode() not in rendered
+        else:
+            assert output.getvalue().encode() == (result if valid else b"")
 
 
 def test_upgrade_entry(r):
@@ -646,38 +690,7 @@ def test_upgrade_entry(r):
 
 
 def test_upgrade_retirement(r):
-    account = r.Account("fixture", 28123, Path("/home/fixture"))
-    stages = b"".join(f"pass {stage} 0.001s\n".encode() for stage in r.FIXTURE_STAGES)
-    clean = CompletedProcess((), 0, stages + b"inputs " + b"a" * 64 + b"\n")
-    workers = r.workers()
-    for failure in (None, TimeoutError("private-marker"), KeyboardInterrupt(), RuntimeError("teardown")):
-        for retirement_error in (None, RuntimeError("retire")):
-            output = StringIO()
-            calls = []
-
-            def upgrade(*_):
-                calls.append("upgrade")
-                if failure is not None:
-                    raise failure
-
-            with patch.object(r, "provision"), patch.object(r, "start_manager"), patch.object(r, "lookup", return_value=account), \
-                    patch.object(r, "write_fixture"), patch.object(r, "as_fixture", return_value=clean), \
-                    patch.object(r, "retire", side_effect=retirement_error) as retire, \
-                    patch.object(r, "workers", return_value=workers), patch.dict(workers["run_fixture"].__globals__, upgrade=upgrade), \
-                    redirect_stdout(output), redirect_stderr(output):
-                expected = failure if failure is not None else retirement_error
-                try:
-                    r.exercise(account, b"archive", "both")
-                except BaseException as error:
-                    assert error is expected
-                else:
-                    assert expected is None
-            retire.assert_called_once_with(account)
-            assert calls == ["upgrade"]
-            assert ("pass fixture" in output.getvalue()) == (failure is None)
-            assert ("pass retirement" in output.getvalue()) == (retirement_error is None)
-            assert "private-marker" not in output.getvalue()
-
+    test_archive_dispatch(r, retirement=True)
     for fault in (0, "inode", "retained data", "retained pid", "port still open"):
         with upgrade_scenario(r, 3, "uninstall exit", fault) as (action, calls, fired):
             rejects(action, (RuntimeError, ValueError, TimeoutError, OSError))
