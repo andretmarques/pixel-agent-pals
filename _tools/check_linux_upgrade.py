@@ -182,12 +182,15 @@ def guard(r, account, sources, live):
         ancestors = directories(r, home, paths)
     r.run(r.SYSTEMCTL, "--user", "show-environment", deadline=deadline)
     inputs_unchanged(r, sources)
-    if live is None:
+
+    def require_absent_unit():
         r.require(r.unit_properties("LoadState", "ActiveState", deadline=deadline) ==
                   {"LoadState": "not-found", "ActiveState": "inactive"})
+
+    if live is None:
+        require_absent_unit()
     else:
         running = service_identity(r, live[0], deadline)
-    r.require(r.manager_state(account, deadline) == b"active\n" and r.lookup(account) == account)
     inputs_unchanged(r, sources)
     data, cli, _, _ = paths
     r.require(not any(r.present(home / path) for path in (".claude.json", ".curlrc", ".config/curlrc"))
@@ -198,8 +201,16 @@ def guard(r, account, sources, live):
             r.require({path.name for path in directory.iterdir()} <= allowed)
     if live is None:
         r.require(directories(r, home, paths) == ancestors and not any(r.present(path) for path in paths))
+        require_absent_unit()
     else:
         live_unchanged(r, live, running)
+        pid, started = live[1][2:]
+        unit = r.unit_properties("ActiveState", "MainPID", deadline=deadline)
+        r.require(unit == {"ActiveState": "active", "MainPID": str(pid)} and start_time(pid) == started)
+    for path in (home, account.runtime, account.runtime / "bus"):
+        saved = sources[path]
+        r.require(pin(r, path, stat.S_IFMT(saved[3])) == saved)
+    r.require(r.manager_state(account, deadline) == b"active\n" and r.lookup(account) == account)
     r.remaining(deadline, 15)
 
 

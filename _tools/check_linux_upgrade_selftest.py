@@ -1,4 +1,5 @@
 """Mocked checks for the hosted mixed Linux upgrade."""
+import gzip
 import hashlib
 import io
 import json
@@ -22,26 +23,44 @@ def digest(body):
     return hashlib.sha256(body).hexdigest()
 
 
-def release(agents, extra=()):
+MANIFESTS = {
+    digest(b"old"): "2a0d73891341819830a8ee26f37a5d2c9994c9a850715dce52a28366eb1978d2",
+    digest(b"new"): "4b94727400c265534a140cbe82e327e4b71e530601c08adcb936e703d39ef99f",
+}
+
+
+def release(agents, extra=(), *, fault=None):
     output = io.BytesIO()
-    with tarfile.open(fileobj=output, mode="w:gz") as archive:
-        root = tarfile.TarInfo("pixel-agent-pals")
-        root.type = tarfile.DIRTYPE
-        archive.addfile(root)
-        web = tarfile.TarInfo("pixel-agent-pals/web")
-        web.type = tarfile.DIRTYPE
-        archive.addfile(web)
-        for name, body in (("agents.py", agents), ("install.sh", b"installer"), ("pals.py", b"app"),
-                           ("web/studio.js", b"studio"), *extra):
+    entries = [("", None), ("web", None), ("agents.py", agents), ("install.sh", b"installer"),
+               ("pals.py", b"app"), ("web/studio.js", b"studio"), ("web/studio.css", b"css")]
+    if fault == "missing":
+        entries.pop()
+    elif fault == "path":
+        entries[-1] = ("web/other.css", b"css")
+    elif fault == "kind":
+        entries[-1] = ("web/studio.css", None)
+    elif fault == "bytes":
+        entries[-1] = ("web/studio.css", b"csS")
+    elif fault == "repacked":
+        entries.reverse()
+    with tarfile.open(fileobj=output, mode="w") as archive:
+        for name, body in (*entries, *extra):
             entry = tarfile.TarInfo("pixel-agent-pals/" + name)
+            if fault == "repacked":
+                entry.uid = entry.gid = entry.mtime = 123
+            if name == "web/studio.css":
+                entry.mode = {"permission": 0o600, "execute": 0o744}.get(fault, entry.mode)
+            if name == "web" and fault == "directory mode":
+                entry.mode = 0o755
             if body is None:
-                entry.type = tarfile.SYMTYPE
-                entry.linkname = "pals.py"
+                entry.type = tarfile.DIRTYPE if (name, body) in entries else tarfile.SYMTYPE
+                if entry.issym():
+                    entry.linkname = "pals.py"
                 archive.addfile(entry)
             else:
                 entry.size = len(body)
                 archive.addfile(entry, io.BytesIO(body))
-    return output.getvalue()
+    return gzip.compress(output.getvalue(), mtime=123 if fault == "repacked" else 0)
 
 
 def rejects(action, errors=(RuntimeError, ValueError, TimeoutError)):
@@ -55,9 +74,22 @@ def rejects(action, errors=(RuntimeError, ValueError, TimeoutError)):
 def test_linux_archives(r):
     # The archive validator is the last boundary before either installer is staged.
     path = Path(r.__file__).with_name("check_install_archives.py")
-    validate = runpy.run_path(str(path), init_globals={"r": r})["validated_payload"]
+    checks = runpy.run_path(str(path), init_globals={"r": r})
+    checks["MANIFESTS"].update(MANIFESTS)
+    validate = checks["validated_payload"]
+    for members in ((("missing/child", b"x"),), (("WEB/child", b"x"),), (("web/STUDIO.js", b"x"),),
+                    (("caf\u00e9", b"x"), ("cafe\u0301", b"x")),
+                    (("parent", b"x"), ("parent/child", b"x")), (("parent/child", b"x"), ("parent", b"x"))):
+        rejects(lambda: checks["archive_payload"](io.BytesIO(release(b"old", members))))
     assert validate(io.BytesIO(release(b"old")), digest(b"old"), digest(b"installer"))["agents.py"][1] == b"old"
+    for agents in (b"old", b"new"):
+        validate(io.BytesIO(release(agents, fault="repacked")), digest(agents), digest(b"installer"))
+        for fault in ("path", "kind", "permission", "execute", "directory mode", "bytes", "missing"):
+            rejects(lambda: validate(io.BytesIO(release(agents, fault=fault)), digest(agents), digest(b"installer")))
+    with patch.dict(checks["MANIFESTS"], dict(zip(MANIFESTS, reversed(MANIFESTS.values())))):
+        rejects(lambda: validate(io.BytesIO(release(b"old")), digest(b"old"), digest(b"installer")))
     for body, expected, installer in (
+        (release(b"old", (("extra", b"x"),)), digest(b"old"), digest(b"installer")),
         (release(b"new"), digest(b"old"), digest(b"installer")),
         (release(b""), digest(b""), digest(b"installer")),
         (release(b"old"), digest(b"old"), digest(b"other")),
@@ -244,6 +276,7 @@ def upgrade_scenario(r, phase=None, probe=None, fault=None):
     upgrade = worker["upgrade"]
     namespace = upgrade.__globals__
     checks = runpy.run_path(str(sibling("check_install_archives.py")), init_globals={"r": r})
+    checks["MANIFESTS"].update(MANIFESTS)
     checks.update(UPGRADE_REVISIONS=tuple((str(i) * 40, digest(body))
                                          for i, body in enumerate((b"old", b"new"), 1)),
                   UPGRADE_INSTALLER=digest(b"installer"))
@@ -277,7 +310,12 @@ def upgrade_scenario(r, phase=None, probe=None, fault=None):
         receipts = [r.input_digest(inputs).encode(), *(digest(body).encode() for body in payloads)]
         if probe == "archive preparation":
             target = home / "upgrade-2.tar.gz"
-            if fault == "short digest":
+            if fault in ("stripped first", "stripped second"):
+                index = 1 if fault == "stripped first" else 2
+                body = release(b"old" if index == 1 else b"new", fault="missing")
+                (home / f"upgrade-{index}.tar.gz").write_bytes(body)
+                receipts[index] = digest(body).encode()
+            elif fault == "short digest":
                 receipts[2] = receipts[2][:-1]
             elif fault == "extra digest":
                 receipts.append(b"a" * 64)
@@ -354,6 +392,10 @@ def upgrade_scenario(r, phase=None, probe=None, fault=None):
                 data.mkdir()
             elif fault == "retained pid":
                 processes.add(pid)
+            elif fault == "runtime":
+                runtime.chmod(0o750)
+            elif fault == "expired":
+                clock[0] += 15
             elif fault == "late identity":
                 clock[0] += 25
 
@@ -430,9 +472,13 @@ def upgrade_scenario(r, phase=None, probe=None, fault=None):
             if in_guard and ("--property=LoadState" in args or args[-2] == "--property=MainPID"):
                 unit_checked = True
                 inject("guard unit")
+            main_pid = pid if processes else 0
+            if fired and fault == "unit":
+                main_pid += 1
+            active = main_pid and not (fired and fault == "inactive unit")
             return CompletedProcess(args, 0, "".join(f"{name}={value}\n" for name, value in {
-                "LoadState": "loaded" if processes else "not-found", "ActiveState": "active" if processes else "inactive",
-                "FragmentPath": str(fragment), "MainPID": pid if processes else 0,
+                "LoadState": "loaded" if main_pid else "not-found", "ActiveState": "active" if active else "inactive",
+                "FragmentPath": str(fragment), "MainPID": main_pid,
             }.items() if f"--property={name}" in args).encode())
 
         real_present, real_stat, real_bytes = r.present, Path.stat, Path.read_bytes
@@ -440,7 +486,10 @@ def upgrade_scenario(r, phase=None, probe=None, fault=None):
         def present(path):
             if path.parent == Path("/proc") and path.name.isdigit():
                 return int(path.name) in processes
-            return real_present(path)
+            result = real_present(path)
+            if in_guard and not calls and path == wants:
+                inject("after destination")
+            return result
 
         def proc_stat(path, *args, **kwargs):
             if path.parent == Path("/proc") and path.name.isdigit():
@@ -457,7 +506,8 @@ def upgrade_scenario(r, phase=None, probe=None, fault=None):
                     value = "elsewhere" if fired and fault == "HOME" else str(home)
                     return f'PATH={env["PATH"]}\0HOME={value}\0'.encode()
                 if path.name == "stat":
-                    return f"{pid} (python3) S ".encode() + b"0 " * 18 + str(pid).encode()
+                    started = pid + 1 if fired and fault == "start time" else pid
+                    return f"{pid} (python3) S ".encode() + b"0 " * 18 + str(started).encode()
             return real_bytes(path)
 
         def listening(*_):
@@ -481,8 +531,13 @@ def upgrade_scenario(r, phase=None, probe=None, fault=None):
         def manager(*_):
             return b"inactive\n" if fired and fault == "manager" else b"active\n"
 
+        def lookup(*args, **kwargs):
+            if in_guard and unit_checked:
+                inject("last lookup")
+            return None if fired and fault == "lookup" else account
+
         for obj, name, callback in (
-                (r, "run", command), (r, "manager_state", manager), (r, "lookup", lambda *a, **k: account),
+                (r, "run", command), (r, "manager_state", manager), (r, "lookup", lookup),
                 (r, "present", present), (Path, "stat", proc_stat), (Path, "read_bytes", proc_bytes),
                 (r, "listening", listening), (r, "fetch", fetch),
                 (r, "connect_result", lambda *_: 0 if fired and fault == "port still open" else r.errno.ECONNREFUSED),
@@ -500,7 +555,12 @@ def upgrade_scenario(r, phase=None, probe=None, fault=None):
             if in_guard and unit_checked:
                 inject("final source scan")
 
-        stack.enter_context(patch.dict(namespace, inputs_unchanged=scan))
+        def check_live(*args):
+            worker["live_unchanged"](*args)
+            if in_guard:
+                inject("after destination")
+
+        stack.enter_context(patch.dict(namespace, inputs_unchanged=scan, live_unchanged=check_live))
         stack.enter_context(redirect_stdout(StringIO()))
         yield lambda: upgrade(r, account, receipts), calls, fired
 
@@ -522,6 +582,8 @@ def check_late_handoff(r, phase, probe, fault):
             action()
         except (RuntimeError, ValueError, TimeoutError, OSError):
             pass
+        else:
+            raise AssertionError(f"{fault} passed at handoff {phase} with {calls}")
         assert fired == [(phase, probe)]
         assert calls == [1, 2][:phase], f"{fault} reached a destructive command at handoff {phase}"
 
@@ -535,6 +597,15 @@ def test_late_installation_paths(r):
 def test_late_manager(r):
     for phase in range(3):
         check_late_handoff(r, phase, "guard unit", "manager")
+        for probe in ("final source scan", "after destination"):
+            for fault in ("manager", "lookup"):
+                check_late_handoff(r, phase, probe, fault)
+        for fault in ("unit", "runtime"):
+            check_late_handoff(r, phase, "after destination", fault)
+        if phase:
+            check_late_handoff(r, phase, "after destination", "inactive unit")
+            check_late_handoff(r, phase, "after destination", "start time")
+        check_late_handoff(r, phase, "last lookup", "expired")
 
 
 def test_late_payload(r):
@@ -580,8 +651,8 @@ def test_archive_file_parent(r):
 
 
 def test_archive_worker(r):
-    for fault in ("short digest", "extra digest", "wrong input digest", "wrong archive digest", "repeated archive",
-                  "swapped archives", "archive link", "archive hardlink", "unsafe archive"):
+    for fault in ("stripped first", "stripped second", "short digest", "extra digest", "wrong input digest",
+                  "wrong archive digest", "repeated archive", "swapped archives", "archive link", "archive hardlink", "unsafe archive"):
         with upgrade_scenario(r, probe="archive preparation", fault=fault) as (action, calls, _):
             rejects(action)
             assert calls == [], (fault, calls)
@@ -593,11 +664,12 @@ def test_archive_dispatch(r, *, retirement=False):
     sha, revisions = "a" * 40, ("b" * 40, "c" * 40)
     bodies = release(b"old"), release(b"new")
     checks = runpy.run_path(str(Path(r.__file__).with_name("check_install_archives.py")), init_globals={"r": r})
+    checks["MANIFESTS"].update(MANIFESTS)
     checks.update(UPGRADE_REVISIONS=tuple(zip(revisions, (digest(b"old"), digest(b"new")))),
                   UPGRADE_INSTALLER=digest(b"installer"))
     account = r.Account("fixture", 28000, Path("/home/fixture"))
     inputs = b"d" * 64
-    primary_cases = ("full", "shallow", "wrong HEAD", "wrong commit", "bad archive", "swapped archives",
+    primary_cases = ("full", "shallow", "wrong HEAD", "wrong commit", "bad archive", "stripped", "swapped archives",
                      "repeated archive", "failed fetch", "large fetch", "inactive manager", "bad receipt", "child failure",
                      "unknown failure", "out of order failure", "zero exit failure", "nonzero complete")
     retirement_cases = (
@@ -652,6 +724,8 @@ def test_archive_dispatch(r, *, retirement=False):
             if index:
                 if case == "bad archive":
                     body = release(b"new", (("../escape", b"bad"),))
+                elif case == "stripped":
+                    body = release(b"new", fault="missing")
                 elif case in ("swapped archives", "repeated archive"):
                     body = bodies[0]
             elif case == "swapped archives":

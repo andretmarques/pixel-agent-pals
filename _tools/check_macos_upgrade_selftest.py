@@ -30,7 +30,13 @@ def digest(body):
     return hashlib.sha256(body).hexdigest()
 
 
-def release(agents, *, prefix="pixel-agent-pals/", installer=INSTALLER):
+MANIFESTS = {
+    digest(AGENTS[0]): "014bb77d3dffd5a0e5e0551e35173436e0ce2628faaa83bcf49520f82b53ff61",
+    digest(AGENTS[1]): "72d5f162cf522c5a971b23030c08c8ebe098f8f051d4abbcc21c19725012d7e4",
+}
+
+
+def release(agents, *, prefix="pixel-agent-pals/", installer=INSTALLER, js=b"fixture js"):
     output = io.BytesIO()
     with tarfile.open(fileobj=output, mode="w:gz") as archive:
         root = tarfile.TarInfo(prefix)
@@ -40,7 +46,7 @@ def release(agents, *, prefix="pixel-agent-pals/", installer=INSTALLER):
         web.type = tarfile.DIRTYPE
         archive.addfile(web)
         for name, body in (("install.sh", installer), ("agents.py", agents),
-                           ("pals.py", b"fixture"), ("web/studio.js", b"fixture js")):
+                           ("pals.py", b"fixture"), ("web/studio.js", js)):
             entry = tarfile.TarInfo(prefix + name)
             entry.size = len(body)
             archive.addfile(entry, io.BytesIO(body))
@@ -70,6 +76,8 @@ class UpgradeChecks(unittest.TestCase):
             requested.append(sha)
             agents = AGENTS[0] if scenario == "repeated payload" else AGENTS[REVISIONS.index(sha)]
             installer = b"wrong installer" if scenario == "wrong installer" else INSTALLER
+            if scenario == "changed JS" and sha == REVISIONS[1]:
+                return release(agents, js=b"fixture jS")
             return release(agents, prefix="bad/" if scenario == "bad prefix" else "pixel-agent-pals/", installer=installer)
 
         def command(*args, env, cwd, timeout):
@@ -97,7 +105,7 @@ class UpgradeChecks(unittest.TestCase):
         self.assertEqual(fixtures.UPGRADE_REVISIONS, tuple(zip(REVISIONS, DIGESTS)))
         self.assertEqual(fixtures.UPGRADE_INSTALLER, INSTALLER_DIGEST)
         for scenario in ("full", "shallow", "missing object", "wrong object", "bad prefix",
-                         "wrong installer", "repeated payload", "failed fetch", "large fetch"):
+                         "changed JS", "wrong installer", "repeated payload", "failed fetch", "large fetch"):
             with self.subTest(scenario=scenario):
                 runner = runtime.Run(self.root, "a" * 40, runtime.r.CASES["claude"], runtime.r.CASES["codex"])
                 runner.sources = {}
@@ -111,6 +119,7 @@ class UpgradeChecks(unittest.TestCase):
 
                 with redirect_stdout(io.StringIO()), patch.object(runtime, "git", side_effect=missing if scenario == "missing object" else git), \
                      patch.object(runtime, "invoke", side_effect=command) as invoke, \
+                     patch.dict(fixtures.archive_checks["MANIFESTS"], MANIFESTS), \
                      patch.object(fixtures, "UPGRADE_REVISIONS", tuple(zip(REVISIONS, map(digest, AGENTS)))), \
                      patch.object(fixtures, "UPGRADE_INSTALLER", digest(INSTALLER)):
                     if scenario in ("full", "shallow"):
@@ -312,6 +321,7 @@ class UpgradeChecks(unittest.TestCase):
                  patch.object(runtime, "probe", side_effect=probe), patch.object(runtime, "git", side_effect=git), \
                  patch.object(runtime, "invoke", side_effect=command) as invoked, \
                  patch.object(runtime.Run, "environment", late_change), \
+                 patch.dict(runtime.fixtures.archive_checks["MANIFESTS"], MANIFESTS), \
                  patch.object(runtime.fixtures, "UPGRADE_REVISIONS", tuple(zip(REVISIONS, map(digest, AGENTS)))), \
                  patch.object(runtime.fixtures, "UPGRADE_INSTALLER", digest(INSTALLER)), \
                  patch.object(r, "free_port", return_value=7357), patch("pathlib.Path.home", return_value=home), \
