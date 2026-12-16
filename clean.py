@@ -125,19 +125,26 @@ LOCATIONS = re.compile(  # shortcut: an unquoted folder name with a space is cut
     "|" + PATH.pattern + "/?")
 # After LOCATIONS, match a bare site followed by /, ? or #, or a login before a site, even at the end of the text.
 # A user name and password before the site go with the match, and a port of digits before / is no password. Labels, parts, the user name and the password are capped, so each start does bounded work.
-_HOST = (r"(?:(?:[\w-]{1,63}\.){1,29}(?!(?i:" + FILES + r")\.?[/?#:])[^\W\d_]{2,24}\.?|(?i:localhost)|\d{1,3}(?:\.\d{1,3}){3}(?!/\d))(?::\d+)?")
-_SITE = r"(?:(?:(?:[\w-]{1,63}\.){1,29}[\w-]{1,63}|(?i:localhost))(?::\d+)?)"  # any dotted site: a password makes it an address
-_START = r"(?:(?<![\w/\\~-])(?<![\w-]\.)|(?<=//))(?![(\[{<\"'`])"
+_LABELS = r"(?:[\w-]{1,63}\.){1,29}"
+_HOST = r"(?:" + _LABELS + r"(?!(?i:" + FILES + r")\.?[/?#:])[^\W\d_]{2,24}\.?|(?i:localhost)|\d{1,3}(?:\.\d{1,3}){3}(?!/\d))(?::\d+)?"
+_SITE = r"(?:(?:" + _LABELS + r"[\w-]{1,63}|(?i:localhost))(?::\d+)?)"  # any dotted site: a password makes it an address
+_NO_OPENER = r"(?![(\[{<\"'`])"
+_START = r"(?:(?<![\w/\\~-])(?<![\w-]\.)|(?<=//))" + _NO_OPENER
 _NAMED = r"[^" + ENDS + r"/?#:" + AT + r"]{0,200}"
 _ASCII = "[^" + ENDS + "?#:" + AT + "\x80-\U0010ffff]{0,200}"  # a user name before a full-width colon: in Chinese or Japanese, a word before one is a label
 _V6 = r"\[[\da-fA-F:.]{2,45}\](?::\d+)?"  # an IPv6 address in brackets, after a login only
-_LSTART = r"(?!(?:(?<=\[)(?=(?![^\]]{0,45}::[^\]]{0,45}::)[^\]]{0,45}(?<!:)::(?!:)|(?:[^:\]]{0,5}:){7}|(?:[^:\]]{0,5}:){6}[^:\]]{0,5}\.)|(?<=:))[\da-fA-F]{0,4}(?::[\da-fA-F]{0,4}){0,7}(?:\.[\d.]{0,12})?\](?=[/?#:,;.!)" + ENDS + r"]|$))(?:" + _START + r"|(?<=/)(?![(\[{<\"'`]))"  # a login may follow a /, a bare address may not; none starts inside an IPv6 address (two colons) in brackets that ends there or at a / ? # or :
+_V6_ENTRY = (r"(?:(?<=\[)(?=(?![^\]]{0,45}::[^\]]{0,45}::)[^\]]{0,45}(?<!:)::(?!:)"
+             r"|(?:[^:\]]{0,5}:){7}|(?:[^:\]]{0,5}:){6}[^:\]]{0,5}\.)|(?<=:))")
+_V6_REST = r"[\da-fA-F]{0,4}(?::[\da-fA-F]{0,4}){0,7}(?:\.[\d.]{0,12})?\](?=[/?#:,;.!)" + ENDS + r"]|$)"
+# A login may follow a slash. Neither match starts inside a bracketed IPv6 address.
+_LSTART = r"(?!" + _V6_ENTRY + _V6_REST + r")(?:" + _START + r"|(?<=/)" + _NO_OPENER + ")"
 # shortcut: a site of one label (db) is not read as a login, and after https:// a login ends at its first /, ? or #, where the path starts. Upgrade when such names show.
 # A login is a user name (it may hold a /), a colon (full-width or small too), a password and an at-sign before any site, whatever follows the site: an email has no password, so it stays.
 # Four ways in: an email or nothing before a site and a path; a login up to the first at-sign before a site and a path; a password without / up to the first at-sign before a site that ends there;
 # else a password that holds / ? # only before its first at-sign before a site. The last two read on to the last at-sign before the path, as a password may hold one.
 _TAIL = r"(?:[^" + ENDS + r"/?#\\]{0,200}[" + AT + r"](?=\w|" + _V6 + r"))?"  # on to the last at-sign before the path
-_LOGIN = _LSTART + r"(?:[^" + ENDS + r"?#:" + AT + r"]{0,200}:|" + _ASCII + "[：﹕])" + r"(?!\d+[/?#])"
+_USERNAME = r"[^" + ENDS + r"?#:" + AT + r"]{0,200}"
+_LOGIN = _LSTART + r"(?:" + _USERNAME + ":|" + _ASCII + "[：﹕])" + r"(?!\d+[/?#])"
 _HOST_PATH = _HOST + r"[/?#]"
 _SITE_OR_V6 = r"(?:" + _SITE + "|" + _V6 + ")"
 _BARE_PATH = _START + r"(?:" + _NAMED + r"[" + AT + r"](?=" + _HOST_PATH + r")|(?=" + _HOST_PATH + r"))"
@@ -157,8 +164,16 @@ BRACKETED_HOST = re.compile(r"(?<!\S)" + _V6 + r"\Z")
 ADJACENT_SITE = re.compile(r"/[A-Za-z0-9]+/(?:<colon>|:)[A-Za-z0-9]{1,200}@(" + _HOST + r")")
 
 
+def shorten_log_text(said: str) -> str:
+    """Decode selected raw log text once and remove hidden marks before shortening."""
+    return _shorten(INVISIBLE.sub("", html.unescape(said)))
+
+
 def _shorten(said):
-    """Web addresses cut to their site and folder paths to their last part: those with a scheme, www. or a slash first, then bare ones."""
+    """Cut addresses to their sites and paths to their last parts in prepared text.
+
+    Scan schemes, www. and slash paths before bare sites.
+    """
     first_cut = len(said)
 
     def scan(pattern, text, original):
@@ -375,7 +390,7 @@ def _work_after_greeting(first, lines):
 
 
 def _headline(said, *, panel=False):
-    """Fit the first readable request sentence, keeping the opening in panel previews."""
+    """Fit the first readable sentence of a prepared request, keeping the opening in panel previews."""
     said = _head(said)
     lines = _headline_lines(said, protect=not panel)
     first = next(lines, None)
@@ -577,7 +592,13 @@ def title_pair(value, derived=False):
     return (desk, title_text(value)) if desk else (None, None)
 
 
+def request_name(said: str) -> str:
+    """Derive a desk name from raw request text."""
+    return _condense(_headline(_asked(said)))
+
+
 def request_text(said):
+    """Extract and validate the panel preview from raw request text."""
     if RELAY_MARK.search(said):
         return ""
     return _headline(_asked(said, _panel_source), panel=True)

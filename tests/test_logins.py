@@ -1,8 +1,10 @@
 """Checks for logins in names. Run with the others: python3 tests/test_agents.py"""
 import html, time
 
-import agents
-from test_agents import LOGINS, SECRETS, within
+import agents, clean, codex, leads, turns
+from test_agents import LOGINS, SECRETS, user, within
+from test_codex import asked
+from test_names import derived_names
 
 
 def test_login_at_sign_encodings():
@@ -232,3 +234,43 @@ def test_bracketed_address_group_bounds():
 def test_a_colon_before_an_email_leaves_the_site():
     got = agents._shorten("Note:alice@example.com today")
     assert got == "example.com today", got
+
+
+def test_encoded_login_readers():
+    said = "Use u:FAKE&#64;h.io now"
+    want = "Use h.io now"
+    assert derived_names(said, "encoded-login") == [want] * 4
+    assert clean.title_pair(said, True) == (want, want)
+    assert turns.claude_request(user(said)) == (want, want)
+    assert turns.codex_request(asked(said)["payload"]["item"]) == want
+    relay = dict(user("<relay><note>" + said + "</note></relay>"), isMeta=True)
+    assert turns.claude_request(relay) == (want, want)
+    assert clean._headline(html.unescape(said)) == want
+
+
+def test_login_cut_order():
+    for length, want in ((4000, "Fix h.io"), (4001, "Fix")):
+        padding = " " * (length - len("Fix u:FAKE@h.io"))
+        said = "Fix " + padding + "u:FAKE&#64;h.io"
+        assert clean.title_pair(said, True) == turns.claude_request(user(said)) == (want, want)
+    assert turns.claude_request(user("Check this&#46; Next task")) == ("Check this.",) * 2
+    assert turns.claude_request(user("Use u:FAKE&#64;h.io. Next task")) == ("Use h.io.",) * 2
+
+
+def test_name_decode_depth():
+    for said, desk, panel in (
+        ("", None, None),
+        ("Mix &amp;lt; now", "Mix &lt; now", "Mix < now"),
+        ("Mix &amp;amp;lt; now", "Mix &amp;lt; now", None),
+        ("Bake cake" + " " * 4000 + "&#x;", "Bake cake", None),
+    ):
+        assert clean.title_pair(said, True) == (desk, panel)
+        assert turns.claude_request(user(said)) == (desk or "", panel or "")
+
+
+def test_log_text_ownership():
+    said = "  Mix  &amp;lt; u:FAKE&#64;h.io&#8203;  "
+    rec = {"attachment": {"systemPrompt": f'Project: "{said}" (id: `chan_1`)'}}
+    assert leads._project_of(rec) == ("Mix &lt; h.io", "chan_1", said)
+    reply = dict(type="task_complete", last_agent_message=said)
+    assert codex._visible_message("event_msg", reply) == "Mix  &lt; h.io"
