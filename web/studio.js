@@ -17,6 +17,7 @@ const $ = (selector) => document.querySelector(selector);
 const still = matchMedia('(prefers-reduced-motion: reduce)');
 const standalone = navigator.standalone === true;   // a home-screen app on an iPad or iPhone, where the system's gradient covers the top of the page
 const stage = $('.studio'), canvas = $('.studio > canvas'), ctx = canvas.getContext('2d'), panel = $('.panel'), lost = $('.lost');
+lost.classList.toggle('standalone', standalone);
 
 let data = { rooms: [], home: [], today: null }, clockSkew = 0, seen = '';
 let plan = null, last = 0;
