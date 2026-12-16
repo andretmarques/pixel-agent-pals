@@ -119,6 +119,8 @@ If Claude Code’s projects folder becomes slow or inaccessible after both tools
 
 A Claude project coordinator stands in the room with the most of its threads on your computer. Threads already in other rooms keep their desks. Tap the violet coordinator's project tag to see its local threads, including threads in other rooms. Work done in the cloud is visible in the Claude project chat.
 
+When several coordinators share a room, they pace in separate spots beside the desks or below them. The room can grow taller to keep the desks wide enough. Scroll down if the rooms don’t fit on one screen.
+
 ![The Library project coordinator stands beside Scan book covers at the front desk while its open panel lists two local threads](docs/team.png)
 
 *Open the coordinator's tag to see which local threads it is following.*
