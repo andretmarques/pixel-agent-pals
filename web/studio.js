@@ -898,7 +898,6 @@ const LISTS = {
     }))
     : el('p', 'note', 'Everyone is back.')],
 };
-
 document.addEventListener('click', (e) => {
   const target = e.target.closest('[data-open]');
   if (!target) return;
@@ -907,6 +906,7 @@ document.addEventListener('click', (e) => {
 });
 panel.addEventListener('click', (e) => { if (e.target === panel) panel.close(); });
 panel.addEventListener('close', () => {
+  if (panel.open) return;
   panelFloor = ++panelRequest;
   openId = null;
   if (opener) restoreStageFocus(opener);
@@ -981,7 +981,7 @@ async function refresh() {
       if (TV && (asked.length || ended.length)) spotlight(asked[0] ?? ended[0]);
       seen = 'yes';
       labels();
-      if (openId) showPanel(openId);
+      if (panel.open && openId) showPanel(openId);
     } else if (plan.phone && plan.compact !== phoneBoardOverflows()) render();
   } catch {
     lost.textContent = "Can't reach your computer. This may be out of date, and will update when it's back.";
