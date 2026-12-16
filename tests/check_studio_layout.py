@@ -911,7 +911,7 @@ def run_engine(browser, url: str, suite: str = "plates") -> None:
     else:
         raise ValueError(f"{engine}: unknown suite {suite}")
 
-    faults, measured, observations = [], [], []
+    faults, measured, observations, warnings = [], [], [], []
 
     @contextmanager
     def measure(case_id):
@@ -931,7 +931,7 @@ def run_engine(browser, url: str, suite: str = "plates") -> None:
         print(f"case {engine} {tag} viewport={case['width']}x{case['height']}", flush=True)
         with measure(tag):
             if suite == "fit":
-                check_fit(browser, url, case, base, scene, require, observations)
+                check_fit(browser, url, case, base, scene, require, observations, warnings)
             elif suite == "bubbles":
                 bubble_case(browser, url, case, base, observations, measure)
             else:
@@ -942,7 +942,7 @@ def run_engine(browser, url: str, suite: str = "plates") -> None:
     with measure("matrix"):
         coverage(measured, [case["id"] for case in cases], "matrix cases")
         if suite == "fit" and not faults:
-            summary = check_matrix(observations, coverage)
+            summary = check_matrix(observations, warnings, coverage)
             print(f"{engine} fit_cases={len(ids)} {summary} faults={len(faults)}", flush=True)
         elif suite == "bubbles":
             original, extras, fallback = check_visit_matrix(cases, base, observations)
