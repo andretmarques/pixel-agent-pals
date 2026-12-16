@@ -1,5 +1,6 @@
 """The one cleaning step for log text that reaches the page."""
 import html, re, unicodedata
+from ipaddress import IPv6Address
 from itertools import chain
 
 
@@ -110,21 +111,28 @@ PLAIN_CONTINUATION = re.compile(r"(?: [A-Za-z ]*\.?)?")
 PREFIX, SENTENCE_MIN = 4000, 8  # characters of a request read; shortest sentence
 OPENS = {")": "(", "]": "[", "}": "{", ">": "<"}  # a closing bracket and the one that opens it
 ADDRESS_MARKS = ("*", "**", "__")
+BRACKETED_HOST = re.compile(r"(?<!\S)" + _V6 + r"\Z")
+ADJACENT_SITE = re.compile(r"/[A-Za-z0-9]+/(?:<colon>|:)[A-Za-z0-9]{1,200}@(" + _HOST + r")")
 
 
 def _shorten(said):
     """Web addresses cut to their site and folder paths to their last part: those with a scheme, www. or a slash first, then bare ones."""
+    first_cut = len(said)
+
     def scan(pattern, text, original):
         records = []
         shift = 0
 
         def replace(m):
-            nonlocal shift
+            nonlocal shift, first_cut
             pending = []
-            replacement = _location(m, original, pending)
+            replacement = _location(m, original, pending, unshifted=m.end() <= first_cut)
             delta = len(replacement) - (m.end() - m.start())
             start, width, mark = pending[0] if pending else (m.start(), None, "")
             if pattern is LOCATIONS:
+                # After a cut, a duplicate can match the original text at the wrong offset.
+                if delta and m.start() < first_cut:
+                    first_cut = m.start()
                 # Both lists use coordinates in the output of this scan.
                 left = start + shift
                 right = m.start() + shift + len(replacement)
@@ -177,7 +185,25 @@ def _display(plain, first, second):
     return "".join(parts)
 
 
-def _location(m, original=None, pending=None):
+def _after_bracketed_host(text, end):
+    if not end or text[end - 1] != "]":
+        return False
+    host = BRACKETED_HOST.search(text, max(0, end - 47), end)
+    if host is None:
+        return False
+    try:
+        IPv6Address(host[0][1:-1])
+    except ValueError:
+        return False
+    return True
+
+
+def _whole_token(text, start, end):
+    return ((start == 0 or text[start - 1].isspace())
+            and (end == len(text) or text[end].isspace()))
+
+
+def _location(m, original=None, pending=None, *, unshifted=False):
     if m["address"]:  # only the site: the rest can hold a key
         body = m["address"]
         address = body.rstrip(")]}>\"'`.,;:!?*_")
@@ -208,11 +234,31 @@ def _location(m, original=None, pending=None):
                 if (start >= 0 and (start == 0 or m.string[start - 1].isspace())
                         and m.string[start:start + len(marks)] == marks):
                     pending.append((start, len(site), next(mark for mark in ADDRESS_MARKS if mark == marks)))
+        if m.re is BARE:
+            start, end = m.span()
+            if (re.fullmatch(r":[0-9]{1,5},/[A-Za-z0-9]{1,200}@", m.string[start:m.start("address")])
+                    and _after_bracketed_host(m.string, start)):
+                return "," + site + tail
+            if (unshifted and m[0] == body and parts[0] == site and original is not None
+                    and _whole_token(m.string, start, end) and original.startswith(body, start)
+                    and _whole_token(original, start, end)):
+                adjacent = ADJACENT_SITE.fullmatch(body, len(site))
+                if adjacent:
+                    host = adjacent[1]
+                    _, dot, ending = host.rpartition(".")
+                    if (dot and ending.isalpha() and not re.fullmatch(FILES, ending, re.I)
+                            and not host.lower().startswith("www.")):
+                        return site + "/" + host
         return (site or (m[0][:5].lower() == "file:" and re.split(r"[?#]", address)[0].rstrip("/").rsplit("/", 1)[-1]) or "link") + tail
     if m["quoted"]:
         return m["q"] + m["quoted"].rstrip("/").rsplit("/", 1)[-1] + m["q"]
     body = m[0].rstrip(".!")
-    return (body.rstrip("/").rsplit("/", 1)[-1] or m[0]) + m[0][len(body):]  # the sentence's own dot stays
+    leaf = body.rstrip("/").rsplit("/", 1)[-1] or m[0]
+    if (_after_bracketed_host(m.string, m.start())
+            and (m.end() == len(m.string) or m.string[m.end()].isspace())
+            and re.fullmatch(r"(?:/[\w.-]+){2,}", body)):
+        leaf = "/" + leaf
+    return leaf + m[0][len(body):]  # the sentence's own dot stays
 
 
 def _fit(said):
