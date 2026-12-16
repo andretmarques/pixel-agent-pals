@@ -153,7 +153,7 @@ def claude_request(rec, *, naming=True):
     leading = said.lstrip()
     if rec.get("isMeta") and not (leading.startswith("<relay") and "<note>" in said):
         return None, None
-    desk = clean._condense(clean._headline(clean._asked(said))) if naming else None
+    desk = clean.request_name(said) if naming else None
     role = _message(rec).get("role", "user")
     if role != "user" or rec.get("isSynthetic") or any(i.get("type") in ("tool_use", "tool_result") for i in items):
         return desk, None
@@ -178,7 +178,7 @@ def codex_first(item):
     if item.get("type") != "UserMessage" or not isinstance(content, list):
         return None
     said = "\n".join(c["text"] for c in content if isinstance(c, dict) and isinstance(c.get("text"), str))
-    return clean._condense(clean._headline(clean._asked(said))) or None
+    return clean.request_name(said) or None
 
 
 def codex_request(item):

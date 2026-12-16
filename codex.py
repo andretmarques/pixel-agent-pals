@@ -3,7 +3,7 @@
 Codex's files under $CODEX_HOME are undocumented, so every read tolerates missing or half-written data. Only the logs under
 sessions/ and session_index.jsonl are opened, and only a few fields of them reach the result.
 """
-import html, os, re, stat, time
+import os, re, stat, time
 from bisect import bisect_left
 from collections import namedtuple
 from contextlib import suppress
@@ -18,7 +18,7 @@ import agents  # looked up at call time: agents.py will import this module
 import codex_index
 import helpers
 import shell
-from clean import INVISIBLE, PREFIX, _shorten, _title, panel_text
+from clean import PREFIX, _title, panel_text, shorten_log_text
 from common import codex_folder, parse
 from turns import EDIT_FILES, RUN_COMMAND, STEP_LIMIT, codex_head, codex_request, describe_tool, safe_step
 
@@ -605,7 +605,7 @@ def _visible_message(top, payload):
         said = "\n".join(parts)
     else:
         return None
-    said = _shorten(INVISIBLE.sub("", html.unescape(said))).strip()[:600]
+    said = shorten_log_text(said).strip()[:600]
     # Check what studio.js can display, keeping the original formatting for usable replies.
     visible = re.sub(r"\r\n?|[\u2028\u2029]", "\n", said)
     return said if PANEL_MARKS.sub("", BLANK_FENCE.sub("", visible)).strip() else None

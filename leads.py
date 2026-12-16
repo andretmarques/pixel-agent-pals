@@ -1,8 +1,8 @@
 """Claude project coordinators stand in the strip with a name tag. Their threads keep their rooms and use desks."""
-import html, os, re, stat, threading
+import os, re, stat, threading
 
 from common import _items, cache_hit, parse, plural
-from clean import INVISIBLE, _shorten
+from clean import shorten_log_text
 
 
 LEAD = "Project coordinator"
@@ -22,7 +22,7 @@ def _project_of(rec):
         text = part.get("text") if isinstance(part, dict) else part
         found = PROJECT.search(text) if isinstance(text, str) else None
         if found:
-            return " ".join(_shorten(INVISIBLE.sub("", html.unescape(found[1]))).split()), found[2], found[1]
+            return " ".join(shorten_log_text(found[1]).split()), found[2], found[1]
     return None
 
 
