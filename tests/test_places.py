@@ -50,6 +50,53 @@ def test_repository_and_project_see_through_worktrees():
         with mock.patch("os.path.ismount", lambda p: p == "/Volumes/Disk"):
             assert agents.project("/Volumes/Disk") == "No project" and agents.project("/Volumes/Disk/app") == "app"
 
+        real, linked = linked_home(Path(tmp).resolve())
+        tree = make_repo(real, "desk", worktree_of=real)
+        linked_tree = make_repo(real, "linked-desk", worktree_of=linked)
+        notes = real / "notes"
+        notes.mkdir()
+        with mock.patch.dict(os.environ, HOME=str(linked)), mock.patch.object(places, "origin", wraps=places.origin) as origin:
+            assert agents.repository(notes) is None
+            assert agents.repository(tree) is None
+            assert agents.repository(linked_tree) is None
+            assert agents.project(str(notes)) == "notes"
+            origin.assert_not_called()
+            assert agents.repository(main) == "alpha"
+            origin.assert_called_once_with(main / ".git")
+
+
+def linked_home(root):
+    real = make_repo(root, "fixture-home")
+    linked = root / "linked"
+    linked.symlink_to(real, target_is_directory=True)
+    return real, linked
+
+
+def test_home_identity():
+    with tempfile.TemporaryDirectory() as tmp:
+        root = use_root(Path(tmp).resolve())
+        real, linked = linked_home(root)
+        with mock.patch.dict(os.environ, HOME=str(linked)):
+            with mock.patch.object(places, "observe", side_effect=AssertionError("fast path used the disk")):
+                assert agents.project(str(linked)) == "Home folder"
+                assert agents.project(str(root / "scratch-workspaces" / "desk")) == "No project"
+            with mock.patch.object(places, "repository", wraps=places.repository) as lookup, mock.patch("os.path.ismount", return_value=True):
+                assert agents.project(str(real)) == "Home folder"
+                lookup.assert_not_called()
+            identity, stat = places._identity, os.stat
+
+            def no_git(path, *args, **kwargs):
+                assert Path(path) != real / ".git", "lookup probed HOME's Git metadata"
+                return stat(path, *args, **kwargs)
+
+            with mock.patch("os.path.ismount", return_value=False), mock.patch.object(os, "stat", no_git), \
+                    mock.patch.object(places, "origin", wraps=places.origin) as origin:
+                for unknown in ({real, linked}, {real}, {linked}):
+                    with mock.patch.object(places, "_identity", lambda p: None if Path(p) in unknown else identity(p)):
+                        assert agents.project(str(root / "gone")) == "gone"
+                        assert agents.repository(real) is None
+                origin.assert_not_called()
+
 
 def test_clones_of_one_repository_share_a_room():
     with tempfile.TemporaryDirectory() as tmp:
@@ -114,6 +161,12 @@ def test_recent_projects_reads_paths_in_any_value():
         log.write_text("".join(json.dumps(r) + "\n" for r in recs))
         with mock.patch.dict(os.environ, HOME=str(home)):
             assert agents.recent_projects(log) == [["x"], ["alpha"], ["My Repo"], ["My Repo"]], "quoted paths whole, ~ expanded, unquoted as before"
+        real, linked = linked_home(root.resolve())
+        garden = make_repo(real, "garden")
+        notes = real / "notes"
+        notes.mkdir()
+        with mock.patch.dict(os.environ, HOME=str(linked)):
+            assert seen(tmp, real, [notes, garden]) == [["garden"]]
         # one call with 50,000 paths, and the same in a list
         log.write_text(json.dumps(call("Bash", "1", command=" ".join(f"/q/d{i}/f" for i in range(50000)), more=[f"/q/e{i}/f" for i in range(50000)])) + "\n")
         with within(0.5), mock.patch.object(agents, "repository", wraps=agents.repository) as looked_up:
@@ -195,6 +248,40 @@ def hold(module, name, at):
             go.wait(30)
         return real(arg, *rest)
     return mock.patch.object(module, name, slow), inside, go
+
+
+def test_home_identity_timeout():
+    with tempfile.TemporaryDirectory() as tmp:
+        root = use_root(Path(tmp).resolve())
+        real, linked = linked_home(root)
+        patch, inside, go = hold(places, "_identity", real)
+        project = places.bounded(2)(places.project)
+        reads = places._reads
+        with mock.patch.dict(os.environ, HOME=str(linked)), patch, \
+                mock.patch.object(reads, "observe", wraps=reads.observe) as observe, \
+                mock.patch.object(places, "repository", wraps=places.repository) as lookup:
+            try:
+                try:
+                    actual = project(str(real))
+                except places.Pending:
+                    pass
+                else:
+                    raise AssertionError(f"expected Pending, got {actual!r}")
+                assert inside.is_set()
+                observe.assert_called_once()
+                assert 0 < observe.call_args.args[2] <= .4
+            finally:
+                go.set()
+                if observe.call_args:
+                    key = observe.call_args.args[0]
+                    deadline = time.monotonic() + 2
+                    while key in reads.live and time.monotonic() < deadline:
+                        time.sleep(.01)
+                    assert key not in reads.live
+            lookup.assert_not_called()
+            assert not agents._known and not agents._labels
+            assert project(str(real)) == "Home folder"
+            lookup.assert_not_called()
 
 
 def test_a_slow_disk_holds_up_only_its_own_lookup():

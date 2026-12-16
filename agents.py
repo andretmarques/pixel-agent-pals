@@ -710,12 +710,11 @@ _lookup = None  # Accepted Claude and Codex rows from the last published snapsho
 
 
 def _walk_unsafe(real, codex_home):
-    """True when places.project's walk up from the resolved folder would pass $CODEX_HOME, or the home folder under a spelling places.py does not compare as home."""
-    me = Path.home()
+    """True when the resolved folder is in the selected Codex data root."""
     path = Path(real)
     for ancestor in (path, *path.parents):
         try:
-            if os.path.samefile(ancestor, codex_home) or ancestor != me and os.path.samefile(ancestor, me):
+            if os.path.samefile(ancestor, codex_home):
                 return True
         except (OSError, ValueError):
             continue
