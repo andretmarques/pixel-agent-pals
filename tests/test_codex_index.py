@@ -69,6 +69,22 @@ def test_index_lines():
             stream.write(b"\n" + index_row("a", "  "))
         assert codex_index.names(home, wanted, studio=True) == {"a": (None, None)}
 
+        fit = codex_index.title_pair
+
+        def clean(title, derived):
+            if title == "Rejected":
+                raise ValueError(title)
+            return fit(title, derived)
+
+        with mock.patch.object(codex_index, "title_pair", clean):
+            index.write_bytes(valid + index_row("a", "Rejected"))
+            for studio in (False, True):
+                assert codex_index.names(home, wanted, studio=studio) == {"a": ("Old", "Old")}
+            with index.open("ab") as stream:
+                stream.write(index_row("a", "Current"))
+            for studio in (False, True):
+                assert codex_index.names(home, wanted, studio=studio) == {"a": ("Current", "Current")}
+
         cap = 8 * 1024 * 1024
         exact = index_row("a", "Exact")
         too_long = index_row("a", "Overflow")

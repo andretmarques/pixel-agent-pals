@@ -14,12 +14,12 @@ _completed = None  # Only the Studio worker reads or replaces this slot.
 def _remember(line, ids, found):
     try:
         row = parse(line)
+        if isinstance(row, dict):
+            sid, title = row.get("id"), row.get("thread_name")
+            if isinstance(sid, str) and sid in ids and isinstance(title, str):
+                found[sid] = title_pair(title, True)
     except ValueError:
         return
-    if isinstance(row, dict):
-        sid, title = row.get("id"), row.get("thread_name")
-        if isinstance(sid, str) and sid in ids and isinstance(title, str):
-            found[sid] = title_pair(title, True)
 
 
 def _scan(stream, size, ids):
