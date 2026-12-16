@@ -891,12 +891,11 @@ def run_engine(browser, url: str, suite: str = "plates") -> None:
                 raise RuntimeError(f"fixture seed HTTP {response.status}")
             base = json.load(response)
     if suite == "fit":
-        from studio_fit import check_coordinators, check_fit, check_matrix, fit_cases
+        from studio_fit import check_coordinators, check_fit, check_matrix, check_panel_reopen, fit_cases
         cases = list(fit_cases())
         ids = case_ids(engine, cases, 40, "fit")
     elif suite == "bubbles":
         from studio_bubbles import WALL40, WIDE, bubble_cases
-
         cases = list(bubble_cases())
         ids = bubble_case_ids(engine, cases)
         visits = [case for case in cases if case["mode"] == "visits"]
@@ -939,6 +938,7 @@ def run_engine(browser, url: str, suite: str = "plates") -> None:
         measured.append(tag)
     if suite == "fit":
         check_coordinators(browser, url, base, scene, require, measure, coverage)
+        check_panel_reopen(browser, url, base, scene, require, measure, coverage)
     with measure("matrix"):
         coverage(measured, [case["id"] for case in cases], "matrix cases")
         if suite == "fit" and not faults:
