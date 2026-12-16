@@ -390,7 +390,7 @@ def check_calls(actual: dict, require) -> None:
                     f"expected call {key} clear of neighbors, rooms and corner, actual={rect} obstacle={other}")
 
 
-def check_warning(page, url, standalone, require):
+def check_warning(page, url, standalone, require, case, warnings):
     transport = "Can't reach your computer. This may be out of date, and will update when it's back."
     measure = """() => {
         const warning = document.querySelector('.lost'), stage = document.querySelector('.studio');
@@ -465,9 +465,11 @@ def check_warning(page, url, standalone, require):
                     "warning-today", f"{detail} lines={frame['lines']} board={board}")
     require(failed[0] == failed[1] and restored == healthy, "warning-recovery",
             f"mode={mode} consecutive failures or recovered bounds differ")
+    warnings.append((case_id(case["group"], healthy["viewport"], case["shape"]),
+                     "standalone" if standalone else "tab"))
 
 
-def check_fit(browser, url: str, case: dict, base: dict, scene, require, observations: list) -> None:
+def check_fit(browser, url: str, case: dict, base: dict, scene, require, observations: list, warnings: list) -> None:
     expected_id = case_id(case["group"], (case["width"], case["height"]), case["shape"])
     if case["id"] != expected_id:
         raise ValueError(f"malformed fit case ID {case['id']}, expected {expected_id}")
@@ -485,11 +487,11 @@ def check_fit(browser, url: str, case: dict, base: dict, scene, require, observa
         with scene(browser, url, dict(case, accessor=ACCESSOR, input=inputs), state) as (page, _, _):
             actual = page.evaluate(MEASURE, options)
             if evening or case["id"] in (DROPPED_BAND_CASE, "band-1194x688-5x4"):
-                check_warning(page, url, standalone, require)
+                check_warning(page, url, standalone, require, case, warnings)
         if evening:
             phone = dict(case, width=390, height=844, accessor=ACCESSOR, input=inputs)
             with scene(browser, url, phone, state) as (page, _, _):
-                check_warning(page, url, standalone, require)
+                check_warning(page, url, standalone, require, phone, warnings)
         require(actual["viewport"] == [case["width"], case["height"]]
                 and actual["standalone"] is standalone
                 and (actual["hour"], actual["dusk"], actual["night"]) == (hour, evening, False),
@@ -510,7 +512,7 @@ def check_fit(browser, url: str, case: dict, base: dict, scene, require, observa
     observations.extend((case["id"], side["standalone"]) for side in sides)
 
 
-def check_matrix(observations, coverage):
+def check_matrix(observations, warnings, coverage):
     pairs = {case_id("band", size, shape) for size, shape in product(BAND_SIZES, BAND_SHAPES)}
     pairs.update((DROPPED_BAND_CASE, "band-1194x690-5x4", "band-1194x688-5x4"))
     pairs.add(case_id("evening", *DUSK))
@@ -521,4 +523,9 @@ def check_matrix(observations, coverage):
     tabs = (boards - pairs) | calls
     coverage(observations, list(product(pairs, (False, True))) + [(case, False) for case in tabs],
              "fit observations")
+    ids = ("band-1194x688-5x4", "band-1194x713-5x4",
+           "evening-1194x802-2x6", "evening-390x844-2x6")
+    expected = list(product(ids, ("tab", "standalone")))
+    missing = sorted(set(expected) - set(warnings))
+    coverage(warnings, expected, f"warning scenarios missing={missing}")
     return f"pairs={len(pairs)} boards={len(boards)} calls={len(calls)} observations={len(observations)}"
