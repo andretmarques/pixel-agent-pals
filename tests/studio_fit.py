@@ -548,11 +548,25 @@ for (const pose of ['stand', 'walk', 'wave'])
     for (const frame of [0, 1])
         for (const blink of [true, false]) leadImages.add(art.mascot('lead', pose, frame, blink));
 
+const leadInk = new Map([...leadImages].map(source => {
+    const {width: w, height: h} = source;
+    const rgba = source.getContext('2d').getImageData(0, 0, w, h).data;
+    let left = w, top = h, right = 0, bottom = 0;
+    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+        if (!rgba[4 * (y * w + x) + 3]) continue;
+        left = Math.min(left, x); top = Math.min(top, y);
+        right = Math.max(right, x + 1); bottom = Math.max(bottom, y + 1);
+    }
+    return [source, [left, top, right - left, bottom - top]];
+}));
+
 window.coordinatorLayout = {
-    advance, actors,
+    advance,
     motion(id) {
-        const {zone, x, y, path, visit, leaving} = actors.get(id) ?? {};
-        return {zone, x, y, path, visit, leaving};
+        const actor = actors.get(id);
+        if (!actor) return null;
+        const {zone, x, y, path, visit} = actor;
+        return {zone, x, y, path, visit};
     },
     geometry() {
         const root = parseFloat(getComputedStyle(document.documentElement).fontSize);
@@ -591,7 +605,9 @@ window.coordinatorLayout = {
                 const index = expected.findIndex(a => a.origin[0] === e && a.origin[1] === f
                     && a.left === x && a.top === y);
                 const match = index < 0 ? null : expected.splice(index, 1)[0];
-                draws.push({id: match?.id, room: match?.room, box: [e + x, f + y, source.width, source.height]});
+                const [ix, iy, iw, ih] = leadInk.get(source);
+                draws.push({id: match?.id, room: match?.room, box: [e + x, f + y, source.width, source.height],
+                    ink: [e + x + ix, f + y + iy, iw, ih]});
             }
             return original.call(this, source, x, y, ...rest);
         };
@@ -651,7 +667,8 @@ def check_coordinator_geometry(actual, size, shape, ids, require, coverage):
                 f"zone=({x},{y}) width={available} columns={cols} pitch={slot}")
 
 
-def check_coordinator_motion(frames, ids, require, coverage):
+def check_coordinator_motion(frames, ids, geometry, require, coverage):
+    tags = {tag["id"]: tag["box"] for zone in geometry["zones"] for tag in zone["tags"]}
     positions = {aid: [] for aid in ids}
     require(len(frames) == 121, "coordinator-frames", f"measured {len(frames)} frames")
     for number, frame in enumerate(frames):
@@ -670,6 +687,12 @@ def check_coordinator_motion(frames, ids, require, coverage):
             require(inside(d["box"], d["room"], 0), "coordinator-containment", f"frame {number}: {d}")
             require(not any(overlaps(d["box"], desk) for desk in frame["desks"]),
                     "coordinator-desk", f"frame {number}: {d}")
+            tag_x, _, tag_w, _ = tags[d["id"]]
+            center = d["box"][0] + d["box"][2] / 2
+            require(tag_x <= center <= tag_x + tag_w, "coordinator-tag",
+                    f"frame {number}: {d['id']} center={center} tag={tags[d['id']]}")
+            require(not any(overlaps(d["ink"], tag) for aid, tag in tags.items() if aid != d["id"]),
+                    "coordinator-ink", f"frame {number}: {d['id']} ink={d['ink']}")
     for aid, xs in positions.items():
         steps = [b - a for a, b in zip(xs, xs[1:])]
         require(min(steps) < 0 < max(steps), "coordinator-pacing", f"{aid}: x={min(xs)} to {max(xs)}")
@@ -688,13 +711,13 @@ def check_coordinators(browser, url, base, scene, require, measure, coverage):
         ids = [[a["id"] for a in rows if bool(a.get("team")) is lead] for lead in (False, True)]
         case = dict(width=w, height=h, percent=100, accessor=COORDINATOR_ACCESS, input=COORDINATOR_INPUT)
         with scene(browser, url, case, state) as (page, current, _):
+            actual = page.evaluate("window.coordinatorLayout.geometry()")
             with measure(f"{label}-geometry"):
-                actual = page.evaluate("window.coordinatorLayout.geometry()")
                 check_coordinator_geometry(actual, size, shape, ids, require, coverage)
             if size in sizes and shape[1] == (5, 0):
                 with measure(f"{label}-motion"):
                     frames = page.evaluate(COORDINATOR_FRAMES)
-                    check_coordinator_motion(frames, ids[1], require, coverage)
+                    check_coordinator_motion(frames, ids[1], actual, require, coverage)
             if size == (390, 844) and shape[0] == (5, 4):
                 with measure(f"{label}-resize"):
                     check_coordinator_resize(page, require)
@@ -761,7 +784,7 @@ def check_coordinator_return(page, current, state, require):
     del departed["rooms"][0]["agents"][5]
     current[0] = departed
     page.evaluate("window.studioLayout.refresh()")
-    require(page.evaluate(move) == {} and not page.locator('.rooms [data-open="0-8"]').count(),
+    require(page.evaluate(move) is None and not page.locator('.rooms [data-open="0-8"]').count(),
             "coordinator-departure", "departed coordinator kept an actor or a tag")
     current[0] = state
     page.evaluate("window.studioLayout.refresh()")

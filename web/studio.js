@@ -118,12 +118,17 @@ function pack(scale, [desk, wall, , , plate = PLATE] = FITS[0], counted) {
   const css = getComputedStyle(document.documentElement), rem = parseFloat(css.fontSize);
   const band = standalone ? Math.ceil(parseFloat(css.getPropertyValue('--s6')) / scale) : 0;   // art pixels kept free above everything
   const w = Math.ceil(document.documentElement.clientWidth / scale), phone = w < 180;
-  // Rooms are packed in thirds of a desk: a thread's desk is 3, a coordinator's strip is 1.
-  const thirds = Math.max(3, Math.floor((3 * w) / Math.ceil((desk * rem) / scale))), front = Math.ceil((plate * rem) / scale);
+  const minimum = Math.ceil(desk * rem / scale), front = Math.ceil(plate * rem / scale);
+  const thirds = Math.max(3, Math.floor(3 * w / minimum)), lineH = front + 58;
+  const leadStep = 2 * art.HALF + 2 + Math.ceil(front / 2);
   const rooms = data.rooms.map((room) => {
     const leads = room.agents.filter((a) => a.team).length, desks = room.agents.length - leads;
-    const cols = Math.max(1, Math.min(desks, Math.floor((thirds - leads) / 3)));   // a room left with only its coordinator keeps one empty desk column
-    return { ...room, cols, lines: Math.max(1, Math.ceil(desks / cols)), units: 3 * cols + leads };
+    const shared = leads > 1, below = shared && (thirds < 6 || minimum < 2 * art.HALF + 2);
+    const sideUnits = shared ? (below ? 0 : 3) : leads;
+    const cols = Math.max(1, Math.min(desks, Math.floor((thirds - sideUnits) / 3)));
+    const deskExtra = lineH * (Math.max(1, Math.ceil(desks / cols)) - 1), leadExtra = leadStep * (leads - 1);
+    const extra = below ? deskExtra + lineH + leadExtra : Math.max(deskExtra, leadExtra);
+    return { ...room, cols, units: 3 * cols + sideUnits, deskExtra, extra, shared, below };
   });
   let rows = [];
   for (const room of rooms) {
@@ -143,8 +148,7 @@ function pack(scale, [desk, wall, , , plate = PLATE] = FITS[0], counted) {
     for (const row of tighter) row.rooms.sort((a, b) => rooms.indexOf(a) - rooms.indexOf(b));
     rows = tighter.sort((a, b) => rooms.indexOf(a.rooms[0]) - rooms.indexOf(b.rooms[0]));
   }
-  const lineH = front + 58;
-  for (const row of rows) row.min = wall + front + 8 + lineH * (Math.max(...row.rooms.map((r) => r.lines)) - 1);
+  for (const row of rows) row.min = wall + front + 8 + Math.max(...row.rooms.map((r) => r.extra));
   const waiting = queue().length;
   // Questions come before decoration: with a line at the desk, the plant and then the whiteboard make room.
   // Whoever still doesn't fit waits at their own desk.
@@ -157,9 +161,8 @@ function pack(scale, [desk, wall, , , plate = PLATE] = FITS[0], counted) {
   const note = phone && data.home.length ? Math.ceil((3 * rem) / scale) : 0;   // the "gone home" sign takes a line of its own on a phone
   const callH = phone ? 32 : Math.max(34, Math.ceil((ASK * rem) / scale));   // the front desk grows with the call, waiting or not, so the rooms don't jump
   const lobbyH = phone ? 20 + note + 36 * Math.max(1, waiting) + Math.ceil((7 * rem) / scale) : LOBBY + callH - 34;
-  return { scale, w, wall, phone, callH, front, lineH, rows, board, compact: compactDesk, from, calls, note, lobbyH, band, min: (counted ? band : 0) + lobbyH + rows.reduce((sum, r) => sum + r.min, 0) };
+  return { scale, w, wall, phone, callH, front, lineH, leadStep, rows, board, compact: compactDesk, from, calls, note, lobbyH, band, min: (counted ? band : 0) + lobbyH + rows.reduce((sum, r) => sum + r.min, 0) };
 }
-
 const phoneBoardOverflows = () => stage.offsetTop + (plan.band + plan.lobbyH - BOARD_INSET) * plan.scale > innerHeight;
 function layout() {
   // The roomiest fit, with the largest pixels that leave each row some air, or else its smallest pixels if they fit at all.
@@ -182,7 +185,7 @@ function layout() {
     if (!plan.band || plan.phone || plan.min <= full()) break;
   }
   if (!counted && plan.min <= full()) plan.band = 0;
-  const { scale, w, front, lineH, rows, lobbyH, phone, band } = plan;
+  const { scale, w, front, lineH, leadStep, rows, lobbyH, phone, band } = plan;
   const scrolls = phone || plan.min > full();
   stage.classList.toggle('scrolls', scrolls);
   if (phone) plan.compact = phoneBoardOverflows();
@@ -195,19 +198,21 @@ function layout() {
     for (const room of row.rooms) {
       used += room.units;
       const right = Math.round((w * used) / row.units), width = right - x, slot = (3 * width) / room.units, third = width / room.units;   // not 3 * third: a room without a coordinator keeps the exact desk width
-      const deskW = Math.min(Math.floor(slot) - 4, 66), lines = room.lines;
+      const deskW = Math.min(Math.floor(slot) - 4, 66), first = wallH - 1;
+      const strip = room.below ? 0 : slot * room.cols, homeWidth = width - strip;
+      const homeY = first + (room.below ? room.deskExtra + lineH : 0);
       let d = 0, k = 0;
-      // Threads fill the desk grid in order. Each coordinator stands in a strip a third of a desk wide at the right end of the first line.
       const seats = room.agents.map((a) => {
-        if (!a.team) { const at = d++; return { x: Math.round(slot * ((at % room.cols) + 0.5)), y: wallH - 1 + Math.floor(at / room.cols) * lineH }; }
-        const strip = slot * room.cols + third * k++;
-        return { x: keep({ w: width }, Math.round(strip + third / 2)), y: wallH - 1, strip };
+        if (!a.team) { const at = d++; return { x: Math.round(slot * ((at % room.cols) + 0.5)), y: first + Math.floor(at / room.cols) * lineH }; }
+        if (room.shared) return { x: Math.round(strip + homeWidth / 2), y: homeY + leadStep * k++, strip, width: homeWidth };
+        return { x: keep({ w: width }, Math.round(strip + third / 2)), y: first, strip };
       });
-      const ground = wallH + front + 7 + (lines - 1) * lineH, most = Math.max(0, ...room.agents.map((a) => a.subagents.length));
+      const ground = wallH + front + 7 + (room.below ? room.extra : room.deskExtra);
+      const most = Math.max(0, ...room.agents.map((a) => a.subagents.length));
       const big = deskW * scale >= 215 && most * HELPER.big <= h - ground;
       const pitch = big ? HELPER.big : HELPER.mini;
       // Only the last line of desks has open floor in front of it.
-      const places = seats.map((s) => (s.y === wallH - 1 + (lines - 1) * lineH ? Math.max(0, Math.floor((h - ground) / pitch)) : 0));
+      const places = seats.map((s) => (s.y === first + room.deskExtra ? Math.max(0, Math.floor((h - ground) / pitch)) : 0));
       zones.push({ ...room, x, y, w: width, h, wallH, slot, third, deskW, seats, ground, big, pitch, places });
       x = right;
     }
@@ -225,7 +230,6 @@ function layout() {
   plan.lobby = { x: 0, y: scrolls ? band : y, w, h: scrolls ? lobbyH : bottom - y, wallH: phone ? 12 : zones.length ? 22 : bottom - 60, lobby: true };
   plan.zones = zones;
   plan.low = spare < 34;
-
   canvas.width = w; canvas.height = plan.h;
   stage.style.height = scrolls ? '' : `${innerHeight}px`;   // the last art pixel may hang over the edge
   canvas.style.width = `${w * scale}px`; canvas.style.height = `${plan.h * scale}px`;
@@ -289,7 +293,11 @@ function visitSpot(lead, line, spots) {
     const i = z.agents.findIndex((a) => a.id === visit.id), k = line.indexOf(z.agents[i]);
     if (i < 0) continue;
     if (k >= 0) return { zone: 'lobby', x: spots[k].x - BESIDE, y: spots[k].y };
-    const { x, y } = z.seats[i], beside = keep(z, x + (x < z.w / 2 ? BESIDE : -BESIDE));
+    const { x, y } = z.seats[i], sideRoom = z.shared && !z.below;
+    const bounds = sideRoom ? { w: Math.floor(z.cols * z.slot) } : z;
+    const offset = x < z.w / 2 ? BESIDE : -BESIDE;
+    let beside = keep(bounds, x + offset);
+    if (sideRoom && Math.abs(beside - x) < art.HALF) beside = keep(bounds, x - offset);
     return Math.abs(beside - x) < art.HALF ? null : { zone: z.project, x: beside, y: y + 1 };
   }
   return null;
@@ -340,11 +348,18 @@ function cast() {
     if (before?.leaving) { Object.assign(before, { leaving: false, wave: 0, key: null }); fades.delete(z.project); }   // it started again: walk back to the seat
     const away = a.team && visitSpot(a, line, spots);
     if (a.team && !away) visits.delete(a.id);   // a thread in a room too narrow for both stays unvisited
-    const spot = away ? { x: away.x, y: away.y } : k >= 0 ? { x: spots[k].x, y: spots[k].y } : { x: a.team ? keep(z, seat.x + (before?.stroll ?? 0)) : seat.x, y: seat.y + 4 };
+    const spot = away ? { x: away.x, y: away.y } : k >= 0 ? { x: spots[k].x, y: spots[k].y } : { x: a.team ? keep(z, seat.x + (before?.stroll ?? 0), seat) : seat.x, y: seat.y + 4 };
     const kind = away ? `visit:${visits.get(a.id).id}` : k >= 0 ? 'call' : 'seat';
+    const home = seat.width ? seat : null, previous = before?.home;
+    // A pace on the old row must not become a walk across other home spots.
+    if (kind === 'seat' && before && before.path === before.pacing && (previous || home)
+        && (previous?.strip !== home?.strip || previous?.width !== home?.width || previous?.y !== home?.y)) before.path = [];
     const actor = place(a.id, away ? away.zone : k >= 0 ? 'lobby' : z.project, spot, kind);
     actor.visit = away ? visits.get(a.id).kind : null;
-    if (a.team) actor.pace ??= STROLL;
+    if (a.team) {
+      actor.pace ??= STROLL; actor.home = home;
+      if (home) actor.stroll = kind === 'seat' ? spot.x - seat.x : 0;
+    }
     if (!before) arrive(actor, actor.zone, spot);
     a.subagents.slice(0, z.places[i]).forEach((h, n) => {
       const id = `${a.id}/${h.id}`, spot = helperSpot(z, i, n), fresh = !actors.has(id) && seen && !still.matches;
@@ -427,7 +442,7 @@ function labels() {
     signs.set(z, sign);
     const list = el('ul');
     z.agents.forEach((a, i) => {
-      const seat = z.seats[i], edge = seat.x - z.deskW / 2, item = el('li', '', a.team ? put(plateFor(a), z, seat.strip + 1, seat.y + 5, z.third - 2) : put(plateFor(a), z, edge + 2, seat.y + 5, z.deskW - 4, plan.front));
+      const seat = z.seats[i], edge = seat.x - z.deskW / 2, item = el('li', '', a.team ? put(plateFor(a), z, seat.strip + 1, seat.y + 5, (seat.width ?? z.third) - 2) : put(plateFor(a), z, edge + 2, seat.y + 5, z.deskW - 4, plan.front));
       const visit = visits.get(a.id), thread = visit && everyone().find((t) => t.id === visit.id), stand = thread && actors.get(a.id);
       if (visit?.kind === 'ask' && stand?.visit) {   // the coordinator holds up a question mark beside the thread that waits for you
         const where = stand.path.at(-1) ?? stand, zone = where.zone === 'lobby' ? plan.lobby : plan.zones.find((r) => r.project === where.zone);
@@ -609,24 +624,24 @@ function stroll(id, actor) {
   actor.pace = STROLL;
   const z = plan.zones.find((r) => r.project === actor.zone), i = z?.agents.findIndex((a) => a.id === id) ?? -1;
   if (i < 0 || z.agents[i].state !== 'Waiting' || still.matches) return;
-  const reach = PACE, seat = z.seats[i].x;
+  const seat = z.seats[i];
   actor.side = actor.side === 1 ? -1 : 1;   // the side it walks to next; the offset from the seat can be 0 at an end of the room
-  const x = keep(z, seat + actor.side * reach);
+  const x = keep(z, seat.x + actor.side * PACE, seat);
   if (Math.round(x) === Math.round(actor.x)) return;
-  actor.stroll = x - seat;
-  actor.path = [{ zone: z.project, x, y: actor.y }];
+  actor.stroll = x - seat.x;
+  actor.path = actor.pacing = [{ zone: z.project, x, y: actor.y }];
 }
-
 /** Keeps a mascot, with its clipboard, inside its room. */
-const keep = (z, x) => Math.max(art.HALF, Math.min(z.w - art.HALF, x));
-
+function keep(z, x, seat) {
+  const left = seat?.width ? Math.ceil(seat.strip) : 0, right = seat?.width ? Math.floor(seat.strip + seat.width) : z.w;
+  return Math.max(left + art.HALF, Math.min(right - art.HALF, x));
+}
 /** A coordinator on a visit: it holds up a ticket for a new thread, and its clipboard otherwise. */
 function visitor(actor, family) {
   const { x, y } = actor;
   if (actor.visit === 'ticket') { art.drawMascot(ctx, x, y, family, 'wave', 0); art.ticket(ctx, x + 10, y - 27); }
   else { art.drawMascot(ctx, x, y, family, 'stand', 0); art.clipboard(ctx, x - 17, y - 17); }
 }
-
 /** Someone who waves goodbye stands still; everyone else on the move walks. */
 function walker(actor, family, flip) {
   const waving = actor.wave > 0;
