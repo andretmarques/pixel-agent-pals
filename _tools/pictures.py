@@ -69,6 +69,8 @@ def demo_server():
         server.KEY_FILE.write_text(DEMO_KEY)
         # Loopback only, with the Wi-Fi version of the demo scan page.
         with server.make_server("localhost", 7257) as web:
+            web.daemon_threads = False
+            web.RequestHandlerClass.timeout = 1
             URL = f"http://localhost:7257/{server.key()}/"
             thread = threading.Thread(target=web.serve_forever)
             thread.start()
