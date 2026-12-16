@@ -495,6 +495,90 @@ function checkTeamPicture(path) {
   assert.ok(hasCoat, 'team portrait coordinator violet coat is missing');
 }
 
+const lobbyRooms = ['Library', 'Garden'].map((project, i) => {
+  const workers = desks.slice(1, 4).map((a) => ({ ...a, id: project + a.id }));
+  const lead = { ...boss, id: project + boss.id, team: [workers[0].id] };
+  Object.assign(workers[0], { state: 'Needs you', since: i + 1, lead: lead.id });
+  return { project, agents: [...workers, lead] };
+});
+data.rooms = lobbyRooms;
+document.documentElement.clientWidth = 320;
+innerHeight = 568;
+direct();
+layout();
+assert.strictEqual(plan.calls, 2, 'both questions fit on the phone');
+assert.deepStrictEqual([...visits.values()].map(({ kind }) => kind), ['ask', 'ask']);
+const before = callSpots();
+visits.clear();
+layout();
+assert.deepStrictEqual(callSpots(), before, 'linked calls keep their rectangles without active visits');
+for (const { agents } of lobbyRooms) agents[3].team = [agents[1].id];
+layout();
+const unlinked = callSpots();
+for (const [k, spot] of before.entries()) {
+  assert.strictEqual(unlinked[k].width, 61, 'an unlinked phone call uses the full row');
+  assert.strictEqual(spot.width, unlinked[k].width - BESIDE, 'a linked phone call leaves room beside the caller');
+  assert.strictEqual(spot.x, unlinked[k].x + BESIDE);
+  assert.strictEqual(spot.left, unlinked[k].left + BESIDE);
+}
+
+document.documentElement.clientWidth = 820;
+innerHeight = 1180;
+lobbyRooms[1].agents[0].state = 'Working';
+layout();
+assert.strictEqual(plan.scale, 4, 'one unlinked portrait call keeps large pixels');
+lobbyRooms[1].agents[0].state = 'Needs you';
+layout();
+assert.strictEqual(plan.scale, 4, 'two unlinked portrait calls keep large pixels');
+assert.strictEqual(plan.calls, 1, 'the second unlinked portrait caller waits at its desk');
+
+for (const room of lobbyRooms) {
+  room.agents[3].team = [room.agents[0].id];
+  layout();
+  assert.strictEqual(plan.scale, 4, 'mixed and linked portrait pairs keep large pixels');
+  assert.strictEqual(plan.calls, 1, 'linked portrait overflow stays at its desk');
+}
+
+const [first, second, third] = lobbyRooms.map(({ agents }) => agents[0]).concat(lobbyRooms[1].agents[1]);
+const [firstLead, secondLead] = lobbyRooms.map(({ agents }) => agents[3]);
+third.state = 'Needs you';
+third.since = 3;
+secondLead.team = [third.id];
+const originalPack = pack;
+let trial;
+pack = (...args) => {
+  const packed = originalPack(...args);
+  if (args[0] === 5 && !trial) trial = [args[3], packed.calls];
+  return packed;
+};
+function scaleFive(width, allowances, calls) {
+  document.documentElement.clientWidth = width;
+  innerHeight = 820;
+  trial = null;
+  layout();
+  assert.deepStrictEqual(trial, [allowances, calls], `scale-5 prefix at ${width}px`);
+}
+scaleFive(1180, [BESIDE, 0, BESIDE], 2);
+scaleFive(1130, [BESIDE, 0, BESIDE], 2);
+scaleFive(1125, [BESIDE, 0, BESIDE], 1);
+secondLead.team = ['stale'];
+scaleFive(1180, [BESIDE, 0, 0], 2);
+firstLead.leaving = true;
+scaleFive(1180, [0, 0, 0], 2);
+delete firstLead.leaving;
+firstLead.team = ['stale', second.id, first.id];
+second.since = first.since;
+scaleFive(1180, [0, BESIDE, 0], 2);
+direct();
+assert.strictEqual(visits.get(firstLead.id).id, second.id, 'tied visit follows team order');
+delete first.since;
+scaleFive(1180, [BESIDE, 0, 0], 2);
+direct();
+assert.strictEqual(visits.get(firstLead.id).id, first.id, 'a missing timestamp counts as zero');
+for (const caller of [first, second, third]) caller.state = 'Working';
+scaleFive(1180, [], 0);
+pack = originalPack;
+
 checkTeamPicture(process.argv[2]);
 console.log('ok');
 """

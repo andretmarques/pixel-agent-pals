@@ -42,7 +42,7 @@ function get(url) {
   const stop = new AbortController(), timer = setTimeout(() => stop.abort(), 15000);
   return fetch(url, { signal: stop.signal }).finally(() => clearTimeout(timer));
 }
-const queue = () => everyone().filter((a) => a.state === 'Needs you').sort((a, b) => (a.since ?? 0) - (b.since ?? 0));
+const queue = (rows = everyone()) => rows.filter((a) => a.state === 'Needs you').sort((a, b) => (a.since ?? 0) - (b.since ?? 0));
 
 /* ---------- Small pieces of HTML ---------- */
 
@@ -113,8 +113,7 @@ function put(node, zone, x, y, w, h) {
 }
 
 /* ---------- Layout: rooms share rows, every row is as tall as the screen allows ---------- */
-
-function pack(scale, [desk, wall, , , plate = PLATE] = FITS[0], counted) {
+function pack(scale, [desk, wall, , , plate = PLATE] = FITS[0], counted, allowances) {
   const css = getComputedStyle(document.documentElement), rem = parseFloat(css.fontSize);
   const band = standalone ? Math.ceil(parseFloat(css.getPropertyValue('--s6')) / scale) : 0;   // art pixels kept free above everything
   const w = Math.ceil(document.documentElement.clientWidth / scale), phone = w < 180;
@@ -149,15 +148,14 @@ function pack(scale, [desk, wall, , , plate = PLATE] = FITS[0], counted) {
     rows = tighter.sort((a, b) => rooms.indexOf(a.rooms[0]) - rooms.indexOf(b.rooms[0]));
   }
   for (const row of rows) row.min = wall + front + 8 + Math.max(...row.rooms.map((r) => r.extra));
-  const waiting = queue().length;
-  // Questions come before decoration: with a line at the desk, the plant and then the whiteboard make room.
-  // Whoever still doesn't fit waits at their own desk.
-  let board = Math.ceil((BOARD * rem) / scale);
-  const beside = BESIDE * Math.min(waiting, everyone().filter((a) => a.team).length);   // a coordinator may stand with a thread in the line, so the room is kept whether or not one does now
-  const from = waiting > 1 || w * scale < 900 ? 44 : 84, call = 40 + Math.ceil((CALL * rem) / scale), free = () => w - board - 8 - from - beside;
-  const compactDesk = !phone && waiting > 0 && free() / waiting < call;
+  const waiting = allowances.length, call = 40 + Math.ceil((CALL * rem) / scale);
+  // Make room at the board first, then leave the newest questions at their desks.
+  let board = Math.ceil((BOARD * rem) / scale), calls = waiting;
+  let total = waiting * call + allowances.reduce((sum, space) => sum + space, 0);
+  const from = waiting > 1 || w * scale < 900 ? 44 : 84, free = () => w - board - 8 - from;
+  const compactDesk = !phone && waiting > 0 && total > free();
   if (compactDesk) board = Math.ceil((SOUND * rem) / scale);
-  const calls = phone ? waiting : Math.min(waiting, Math.max(1, Math.floor(free() / call)));
+  if (!phone) while (calls > 1 && total > free()) total -= call + allowances[--calls];
   const note = phone && data.home.length ? Math.ceil((3 * rem) / scale) : 0;   // the "gone home" sign takes a line of its own on a phone
   const callH = phone ? 32 : Math.max(34, Math.ceil((ASK * rem) / scale));   // the front desk grows with the call, waiting or not, so the rooms don't jump
   const lobbyH = phone ? 20 + note + 36 * Math.max(1, waiting) + Math.ceil((7 * rem) / scale) : LOBBY + callH - 34;
@@ -168,15 +166,18 @@ function layout() {
   // The roomiest fit, with the largest pixels that leave each row some air, or else its smallest pixels if they fit at all.
   // Nothing fits: the tightest, and the page scrolls. A phone always scrolls, at the smallest roomy pixels.
   const full = () => Math.floor(innerHeight / plan.scale);
+  const line = queue(), here = liveRows();
+  const targets = new Set([...here.values()].filter((a) => a.team).map((lead) => queue(members(lead, here))[0]));
+  const allowances = line.map((a) => targets.has(a) ? BESIDE : 0);
   // A home-screen app's band counts first. When it would cost the fit, the fit is chosen as in a browser tab and the band goes, unless the page scrolls anyway.
   let counted;
   for (counted of [true, false]) {
     fit: for (const tier of FITS) {
       let aside = null;   // a fit that leaves a waiting thread without its call: kept while smaller pixels of the tier are tried
       for (const scale of tier[2]) {
-        plan = pack(scale, tier, counted);
+        plan = pack(scale, tier, counted, allowances);
         if (!(plan.phone ? scale === 3 : plan.min + plan.rows.length * tier[3] <= full())) continue;
-        if (plan.phone || plan.calls >= Math.min(2, queue().length)) break fit;
+        if (plan.phone || document.documentElement.clientWidth < innerHeight || plan.calls >= Math.min(2, line.length)) break fit;
         aside ??= plan;
       }
       if (aside) { plan = aside; break fit; }
@@ -228,6 +229,8 @@ function layout() {
   const bottom = scrolls ? y : Math.ceil(innerHeight / scale);
   plan.h = bottom;
   plan.lobby = { x: 0, y: scrolls ? band : y, w, h: scrolls ? lobbyH : bottom - y, wallH: phone ? 12 : zones.length ? 22 : bottom - 60, lobby: true };
+  plan.line = line.slice(0, plan.calls); plan.beside = allowances.slice(0, plan.calls);
+  plan.more = line.length - plan.calls; plan.spots = callSpots();
   plan.zones = zones;
   plan.low = spare < 34;
   canvas.width = w; canvas.height = plan.h;
@@ -244,32 +247,29 @@ function layout() {
   }
 }
 
-/* ---------- The line at the front desk ---------- */
+// Keep room beside each linked caller even while its coordinator is away.
 function callSpots() {
-  const { lobby, phone, board, from } = plan, line = queue().slice(0, plan.calls), visited = new Set([...visits.values()].map((v) => v.id));
-  // A thread its coordinator stands with moves over, so the coordinator fits in front of it.
-  const room = (a, spot) => (visited.has(a.id) ? { ...spot, x: spot.x + BESIDE, left: spot.left + BESIDE, width: spot.width - BESIDE } : spot);
-  if (phone) return line.map((a, k) => room(a, { x: art.HALF, y: 18 + plan.note + 36 * (k + 1), left: art.HALF * 2, width: lobby.w - art.HALF * 2 - 4 }));
-  // The space left after each coordinator's place is shared equally, so a visited thread's call is as wide as the others.
-  const slot = Math.min(150, (lobby.w - board - 8 - from - BESIDE * line.filter((a) => visited.has(a.id)).length) / Math.max(1, line.length));
+  const { lobby, phone, board, from, beside } = plan;
+  if (phone) return beside.map((space, k) => ({ x: art.HALF + space, y: 18 + plan.note + 36 * (k + 1), left: art.HALF * 2 + space, width: lobby.w - art.HALF * 2 - 4 - space }));
+  const reserved = beside.reduce((sum, space) => sum + space, 0);
+  const slot = Math.min(150, (lobby.w - board - 8 - from - reserved) / Math.max(1, beside.length));
   let at = from;
-  return line.map((a) => {
-    const start = at + (visited.has(a.id) ? BESIDE : 0);
+  return beside.map((space) => {
+    const start = at + space;
     at = start + slot;
     return { x: Math.round(start + 17), y: lobby.h - 5, left: Math.round(start + 36), width: Math.floor(slot - 40) };
   });
 }
 
 /* ---------- Where a coordinator walks ---------- */
-/**
- * A coordinator stands at the thread of its own that has waited longest for you, holding up a question mark.
- * Otherwise it hands a ticket to a thread that just started, or looks in on one whose state just changed, and goes back to its spot.
- */
+const liveRows = () => new Map(everyone().filter((a) => !a.leaving).map((a) => [a.id, a]));
+const members = (lead, here) => lead.team.map((id) => here.get(id)).filter(Boolean);
+// A waiting question comes first, then a ticket for a new thread, then a check on a changed thread.
 function direct() {
-  const here = new Map(everyone().filter((a) => !a.leaving).map((a) => [a.id, a]));
+  const here = liveRows();
   for (const lead of here.values()) {
     if (!lead.team) continue;
-    const team = lead.team.map((id) => here.get(id)).filter(Boolean), asking = team.filter((t) => t.state === 'Needs you').sort((p, q) => (p.since ?? 0) - (q.since ?? 0))[0];
+    const team = members(lead, here), asking = queue(team)[0];
     const fresh = teamSeen ? team.filter((t) => !teamSeen.has(t.id)) : [];
     const changed = teamSeen ? team.filter((t) => teamSeen.has(t.id) && teamSeen.get(t.id) !== t.state) : [];
     let visit = visits.get(lead.id);
@@ -340,7 +340,7 @@ function leave(actor, z, seat) {
 }
 
 function cast() {
-  const alive = new Set(), line = queue().slice(0, plan.calls), spots = callSpots();
+  const alive = new Set(), { line, spots } = plan;
   for (const z of plan.zones) z.agents.forEach((a, i) => {
     const k = line.indexOf(a), seat = z.seats[i], before = actors.get(a.id);
     alive.add(a.id);
@@ -480,7 +480,7 @@ function labels() {
   document.querySelectorAll('.rooms > section').forEach((room, i) => fitActivityBubbles(room, plan.zones[i].y * s));
   for (const [ask, zone, where] of roomAsks) fitRoomQuestion(ask, signs.get(zone), zone, where, s);
 
-  const line = queue().slice(0, plan.calls), more = queue().length - line.length, spots = callSpots(), { lobby, phone, board, from, compact } = plan;
+  const { line, more, spots, lobby, phone, board, from, compact } = plan;
   if (line.length) $('.queue').replaceChildren(...line.map((a, k) => {
     const { left, width } = spots[k], h = plan.callH;
     const call = put(el('button', 'call', el('b', '', a.name), el('span', 'clip', a.activity)), lobby, left, phone ? spots[k].y - 31 : lobby.h - 7 - h, width, h);
