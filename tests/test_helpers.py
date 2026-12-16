@@ -5,7 +5,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from unittest import mock
 
-import agents, demo, pals
+import agents, demo, pals, places
 
 CP = "claude:00000000-0000-0000-0000-000000000001"
 XC = "codex:00000000-0000-0000-0000-000000000002"
@@ -482,7 +482,7 @@ def test_mixed_privacy():
     with mock.patch.multiple(__name__, XP="codex:019abcd0-1234-4123-89ab-0123456789ab",
                              XC="codex:019abcd0-1234-4123-89ab-0123456789ac"), mixed() as f, \
             mock.patch.object(server, "shared", {"state": {}, "previous": None}), \
-            mock.patch.object(agents, "_counted", {}), running(server.make_server("127.0.0.1", 0)) as port:
+            mock.patch.dict(agents._counted, clear=True), running(server.make_server("127.0.0.1", 0)) as port:
         transcript(f.root, "recipes", sid(CC), [text("CHILD-MESSAGE"), call("Bash", "private", command="echo TOOL-MARKER")])
         write_log(f.home, sid(XC), records(ctx(t=3), ev("agent_message", 4, message="CHILD-MESSAGE"),
                   item("FileChange", 5, changes=[{"path": "src/child.py"}])),
@@ -529,10 +529,10 @@ def test_mixed_privacy():
         f.path.write_bytes(report)
         server.refresh()
         assert fetch("GET", f"/{key}/agent/{sid(XC)}.json")[0] == 404
-        rows = agents.HISTORY.read_bytes()
+        rows = places.HISTORY.read_bytes()
         assert any(row["id"] == sid(XC) for row in map(json.loads, rows.splitlines()))
         server.refresh()
-        assert agents.HISTORY.read_bytes() == rows
+        assert places.HISTORY.read_bytes() == rows
         assert b"child.py" not in rows
         for marker in (b"CHILD-MESSAGE", b"TOOL-MARKER", b"PATH-MARKER", b"CREDENTIAL-MARKER", CP.encode(), XC.encode(), XP.encode(), CC.encode()):
             assert marker not in public

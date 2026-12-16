@@ -4,7 +4,7 @@ from decimal import Decimal
 from pathlib import Path
 from unittest import mock
 
-import agents, codex
+import agents, codex, places
 import test_codex as x
 import test_refresh_availability as f
 from test_agents import NOON, compact, text, transcript, use_root
@@ -758,7 +758,7 @@ def test_usage_publication():
         for endpoint in ("state.json", path, control_path):
             for key in ("wrong-key", ""):
                 assert get(endpoint, deadline, key) == (404, b"Not found")
-        history = agents.HISTORY.read_text()
+        history = places.HISTORY.read_text()
         assert history
         responses_and_errors = json.dumps(samples) + err.getvalue()
         assert str(cwd) not in responses_and_errors

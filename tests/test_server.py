@@ -3,7 +3,7 @@ import contextlib, http.client, io, json, os, sys, tempfile, threading, time
 from pathlib import Path
 from unittest import mock
 
-import agents, qr
+import agents, places, qr
 import server as board
 from test_agents import LISTING, NOON, call, row, text, transcript, use_root
 
@@ -14,7 +14,7 @@ def test_the_poller_survives_a_damaged_history():
         board.make_server("127.0.0.1", 0).server_close()
         transcript(root, "-x-app", "s1", [text("hi")])
         agents.listing = lambda: [{"sessionId": "s1", "cwd": "/x/app", "name": "Alpha", "status": "idle"}]
-        agents.HISTORY.write_bytes(b'\xff\n{"at": 1, "project": [], "family": 7, "seconds": 1}\n')
+        places.HISTORY.write_bytes(b'\xff\n{"at": 1, "project": [], "family": 7, "seconds": 1}\n')
         board.shared["previous"] = None
         board.refresh()
         assert "error" not in board.shared["state"] and board.shared["state"]["today"]["seconds"] == 0
@@ -595,7 +595,7 @@ def test_keyed_panel_text():
         assert get("agent/helper.json", deadline)[0] == 404
         state = keyed(get, "state.json", deadline)
         assert not {"title", "request"} & keys_of(state)
-        for sample in (json.dumps(state), agents.HISTORY.read_text() if agents.HISTORY.exists() else ""):
+        for sample in (json.dumps(state), places.HISTORY.read_text() if places.HISTORY.exists() else ""):
             assert all(value not in sample for value in (title, other, first["request"], second["request"]))
 
 

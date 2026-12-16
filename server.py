@@ -6,6 +6,7 @@ from urllib.parse import urlsplit
 
 import agents
 import common
+import places
 import qr
 
 WEB = Path(__file__).parent / "web"
@@ -70,18 +71,18 @@ def refresh():
             current, lookup = agents.build_snapshot()
             observed = getattr(lookup[0], "observed", current)
             try:
-                agents.record(agents.HISTORY, shared["previous"], observed, current["now"], shared.get("previous_folders", {}))
+                agents.record(places.HISTORY, shared["previous"], observed, current["now"], shared.get("previous_folders", {}))
             except OSError as e:  # a full disk costs the recap a line, not the whole page
                 print(f"history: {e}", file=sys.stderr)
             folders = {}
             for room in observed["rooms"]:
                 name = room["project"]
-                if name in agents._labels:
-                    folders[name] = agents._labels[name]
+                if name in places._labels:
+                    folders[name] = places._labels[name]
             # Advance both before recap so a failed recap cannot repeat a stretch or lose its folder.
             shared["previous"], shared["previous_folders"] = observed, folders
             # After record, so the total does not dip for one refresh when an agent stops.
-            current["today"] = agents.recap(agents.HISTORY, current["now"], observed["rooms"])
+            current["today"] = agents.recap(places.HISTORY, current["now"], observed["rooms"])
             if observed.get("status") == "fresh":
                 current["tokens"] = None
                 try:

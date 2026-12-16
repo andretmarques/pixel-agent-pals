@@ -3,7 +3,7 @@ import ast, io, json, os, re, tempfile, time
 from pathlib import Path
 from unittest import mock
 
-import agents, codex, common, demo, test_codex, test_readme
+import agents, codex, common, demo, places, test_codex, test_readme
 import server as board
 from test_agents import LISTING, NOON, lines_of, make_repo, text, transcript, use_root, user, within
 from test_codex import ESC, PLAIN, call, codex_home, ctx, ev, item, rec, ri, running, write_log
@@ -124,9 +124,9 @@ def test_studio_codex_fields():
             assert "Visible reply." not in json.dumps(state)
             read.assert_called_once_with(studio=True, snapshot_time=now, home=home)
             projects.assert_not_called()
-        agents.record(agents.HISTORY, None, state, now)
-        agents.record(agents.HISTORY, state, {"rooms": [], "home": []}, now + 10)
-        history = agents.HISTORY.read_text()
+        agents.record(places.HISTORY, None, state, now)
+        agents.record(places.HISTORY, state, {"rooms": [], "home": []}, now + 10)
+        history = places.HISTORY.read_text()
         assert history.splitlines()
         assert "Visible reply." not in history and "MARKER" not in history
         assert "steps" not in json.dumps([state, history])
@@ -248,9 +248,9 @@ def test_keyed_codex_steps():
         assert "steps" not in json.dumps(state)
         public = json.dumps([state, panel])
         assert "MARKER" not in public
-        agents.record(agents.HISTORY, None, state, state["now"])
-        agents.record(agents.HISTORY, state, {"rooms": [], "home": []}, state["now"] + 10)
-        history = agents.HISTORY.read_text()
+        agents.record(places.HISTORY, None, state, state["now"])
+        agents.record(places.HISTORY, state, {"rooms": [], "home": []}, state["now"] + 10)
+        history = places.HISTORY.read_text()
         assert "notes.py" not in history and "steps" not in history
 
         older = write_log(home, "duplicate-old", [*running(item(
@@ -390,8 +390,8 @@ def test_no_codex_changes_nothing():
         rows = [{"sessionId": "s1", "cwd": "/x/app", "name": "Alpha", "status": "busy"}]
 
         def without_now():
-            agents._labels.clear()
-            agents._known.clear()
+            places._labels.clear()
+            places._known.clear()
             state = agents.snapshot()
             del state["now"]
             return state
@@ -454,7 +454,7 @@ def test_published_thread_link():
         panel = agents.detail(sid)
         assert panel == {**{k: v for k, v in gone_home.items() if k != "project"},
                          "steps": [], "message": "Finished.", "link": href, "action": "codex", "title": "Please fix the login page."}
-        (worked,) = lines_of(agents.HISTORY)
+        (worked,) = lines_of(places.HISTORY)
         assert worked["id"] == sid and "link" not in worked and "action" not in worked
         assert "codex://" not in json.dumps(worked)
 
@@ -584,13 +584,13 @@ def test_codex_work_reaches_the_day_recap():
             idle_rows = codex._StudioRows({"cx": (idle, "/x/app", [], [], None)}, limits=None)
             with mock.patch.object(codex, "read", return_value=working_rows):
                 first = {**agents.snapshot(), "now": NOON}
-            agents.record(agents.HISTORY, None, first, NOON)
+            agents.record(places.HISTORY, None, first, NOON)
             with mock.patch.object(codex, "read", return_value=idle_rows):
                 second = {**agents.snapshot(), "now": NOON + 20}
-            agents.record(agents.HISTORY, first, second, NOON + 20)
-        assert [(x["id"], x["project"], x["family"], x["seconds"]) for x in lines_of(agents.HISTORY)] == [
+            agents.record(places.HISTORY, first, second, NOON + 20)
+        assert [(x["id"], x["project"], x["family"], x["seconds"]) for x in lines_of(places.HISTORY)] == [
             ("cx", "app", "codex-sol", 110)]
-        recap = agents.recap(agents.HISTORY, NOON + 20, second["rooms"])
+        recap = agents.recap(places.HISTORY, NOON + 20, second["rooms"])
         project = next(p for p in recap["projects"] if p["project"] == "app")
         assert [(x["name"], x["seconds"]) for x in project["agents"]] == [(a["name"], 110)]
 
@@ -816,9 +816,9 @@ def _check_keyed_codex_pulls(initial, creation, dry_run):
         assert panel["context"] == 0.25
         assert panel["steps"] == ["Editing notes.py", "Running a command", "Running a command"]
         assert panel["message"] == "Invented reply."
-        agents.record(agents.HISTORY, None, state, state["now"])
-        agents.record(agents.HISTORY, state, {"rooms": [], "home": []}, state["now"] + 10)
-        history = agents.HISTORY.read_text()
+        agents.record(places.HISTORY, None, state, state["now"])
+        agents.record(places.HISTORY, state, {"rooms": [], "home": []}, state["now"] + 10)
+        history = places.HISTORY.read_text()
         assert history.splitlines()
         for private in (*private_receipt, PULL_URL, "steps", "Invented reply."):
             assert private not in history, private

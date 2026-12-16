@@ -813,9 +813,9 @@ def test_today_lists_a_renamed_agent_once_under_its_newest_name():
 
 def forget():
     """What a restart does to the room names."""
-    agents._labels.clear()
-    agents._known.clear()
-    agents._loaded[0] = False
+    places._labels.clear()
+    places._known.clear()
+    places._loaded[0] = False
 
 
 def two_agents(tmp, a, b):
@@ -828,7 +828,7 @@ def two_agents(tmp, a, b):
         (root / "sessions" / f"{s}.json").write_text(json.dumps({"sessionId": s, "statusUpdatedAt": start * 1000}))
     first = agents.snapshot()
     later = {**first, "now": first["now"] + 10, "rooms": [{**r, "agents": [{**x, "state": "Idle"} for x in r["agents"]]} for r in first["rooms"]]}
-    agents.record(agents.HISTORY, first, later, later["now"])
+    agents.record(places.HISTORY, first, later, later["now"])
     return first, later
 
 
@@ -850,7 +850,7 @@ def test_two_projects_with_one_folder_name_get_two_rooms():
         assert agents.project(str(d)) == "client-d/web", "a name is not given to another folder while the server runs"
         assert agents.project(str(a)) == "web" and agents.project(str(b)) == "shared/web", "a missing folder keeps its name"
         gone = tmp / "gone" / "web"
-        assert agents.project(str(gone)) == "gone/web" and agents.project(str(gone)) == "gone/web" and "gone/web" not in agents._labels, "unknown and missing: the first free name, not kept"
+        assert agents.project(str(gone)) == "gone/web" and agents.project(str(gone)) == "gone/web" and "gone/web" not in places._labels, "unknown and missing: the first free name, not kept"
         orphan = make_repo(tmp / "o", "tree", worktree_of=tmp / "missing" / "web")
         assert agents.project(str(orphan)) == "missing/web", "a worktree whose repository is gone is named after that path"
 
@@ -896,17 +896,17 @@ def test_a_restart_keeps_names_and_time_apart():
         a, b = make_repo(tmp / "client-a", "web"), make_repo(tmp / "client-b", "web")
         first, later = two_agents(tmp, a, b)
         assert sorted(r["project"] for r in later["rooms"]) == ["client-b/web", "web"]
-        assert {x["folder"] for x in (json.loads(l) for l in agents.HISTORY.read_text().splitlines())} == {str(a), str(b)}
+        assert {x["folder"] for x in (json.loads(l) for l in places.HISTORY.read_text().splitlines())} == {str(a), str(b)}
         forget()  # the other project asks first
         assert agents.project(str(b)) == "client-b/web" and agents.project(str(a)) == "web", "names come back from the history"
-        today = agents.recap(agents.HISTORY, later["now"])
+        today = agents.recap(places.HISTORY, later["now"])
         assert sorted((p["project"], p["seconds"] > 0) for p in today["projects"]) == [("client-b/web", True), ("web", True)]
         assert str(tmp) not in json.dumps({**later, "today": today}), "no folder reaches the page"
-        lines = [json.loads(l) for l in agents.HISTORY.read_text().splitlines()]
-        agents.HISTORY.write_text("".join(json.dumps({k: v for k, v in l.items() if k != "folder"}) + "\n" for l in lines))
+        lines = [json.loads(l) for l in places.HISTORY.read_text().splitlines()]
+        places.HISTORY.write_text("".join(json.dumps({k: v for k, v in l.items() if k != "folder"}) + "\n" for l in lines))
         forget()
         assert agents.project(str(b)) == "web", "a history from an older version holds no folder"
-        assert len(agents.recap(agents.HISTORY, later["now"])["projects"]) == 2, "and its time still counts"
+        assert len(agents.recap(places.HISTORY, later["now"])["projects"]) == 2, "and its time still counts"
 
 
 def test_a_name_is_free_at_a_start_only_when_its_folder_is_gone_and_the_disk_is_there():
@@ -917,7 +917,7 @@ def test_a_name_is_free_at_a_start_only_when_its_folder_is_gone_and_the_disk_is_
         (tmp / "keep").mkdir()
         (tmp / "keep" / "lib").mkdir()
         entries = [{"at": time.time() - 5, "id": "i", "name": "n", "project": n, "folder": str(f), "family": "opus", "seconds": 3} for n, f in (("web", tmp / "disk" / "web"), ("lib", tmp / "keep" / "lib"))]
-        agents.HISTORY.write_text("".join(json.dumps(e) + "\n" for e in entries))
+        places.HISTORY.write_text("".join(json.dumps(e) + "\n" for e in entries))
         shutil.rmtree(tmp / "disk")  # not connected
         shutil.rmtree(tmp / "keep" / "lib")  # deleted
         forget()
