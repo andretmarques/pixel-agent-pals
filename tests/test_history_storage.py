@@ -1,6 +1,7 @@
 """Work history and room names in disposable local stores."""
 import contextlib
 import hashlib
+import io
 import json
 import multiprocessing
 import os
@@ -9,6 +10,7 @@ import sys
 import tempfile
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from unittest import mock
 
@@ -624,3 +626,89 @@ def test_registry_uninstall_resolves_command_before_cleanup():
         assert output.getvalue() == ""
         assert pals.COMMAND.resolve(strict=True) == launcher.resolve()
         assert entry.is_file() and key.read_bytes() == b"key" and history.read_bytes() == b"old work"
+
+
+def test_installed_plan_uninstall():
+    import pals
+    from test_pals import limits, uninstall_fixture
+
+    for remove_at_lock in (False, True):
+        with uninstall_fixture() as (data, output, _):
+            entry = data / "app/pals.py"
+            plan = data / "plan.json"
+            keep = data / "keep.txt"
+            keep.write_bytes(b"keep")
+            pals.LAUNCHER.touch()
+            pals.COMMAND.symlink_to(pals.LAUNCHER)
+            remove_app, flock = pals.shutil.rmtree, pals.fcntl.flock
+
+            def remove(path):
+                assert pals.COMMAND.resolve(strict=True) == pals.LAUNCHER.resolve(strict=True)
+                assert not plan.exists() and entry.is_file()
+                remove_app(path)
+
+            def acquire(fd, operation):
+                flock(fd, operation)
+                entry.unlink()
+
+            def statusline(percent):
+                stdin = mock.Mock(buffer=io.BytesIO(limits(percent, week="invalid")))
+                with mock.patch.object(sys, "stdin", stdin), contextlib.redirect_stdout(io.StringIO()) as line:
+                    pals.statusline([])
+                assert line.getvalue() == f"5-hour {percent}%\n"
+
+            with mock.patch.object(agents, "PLAN", plan), \
+                    mock.patch.object(places, "__file__", str(entry.with_name("places.py"))):
+                statusline(11)
+                assert json.loads(plan.read_bytes())["five_hour"]["used_percentage"] == 11
+                if remove_at_lock:
+                    plan.unlink()
+                    with mock.patch.object(pals.fcntl, "flock", acquire):
+                        statusline(37)
+                    assert not plan.exists(), "statusline wrote after the entry disappeared at lock acquisition"
+                else:
+                    with mock.patch.object(pals.shutil, "rmtree", remove):
+                        pals.uninstall()
+                    assert output.getvalue().startswith("Removed the installed pixel-agent-pals app.\n")
+                    statusline(37)
+                    assert set(data.iterdir()) == {keep}, sorted(path.name for path in data.iterdir())
+                assert keep.read_bytes() == b"keep"
+
+
+def test_plan_cleanup_under_lock():
+    import pals
+    from test_pals import uninstall_fixture
+
+    with uninstall_fixture() as (data, _, _):
+        plan, legacy, temporary = (data / name for name in ("plan.json", "plan.new", "plan.4242.new"))
+        for path in (plan, legacy, temporary):
+            path.write_bytes(b"old plan")
+        unrelated = {data / name for name in ("plan-notes.new", "plan.01.new", "plan.x.new")}
+        for path in unrelated:
+            path.write_bytes(b"unrelated")
+        directory = data / "plan.777.new"
+        directory.mkdir()
+        target = data.parent / "outside"
+        target.write_bytes(b"outside")
+        attempted = threading.Event()
+        lock = pals.helpers.lock
+
+        def uninstall_lock(path):
+            attempted.set()
+            return lock(path)
+
+        with mock.patch.object(pals.helpers, "lock", uninstall_lock), ThreadPoolExecutor(1) as peer:
+            with lock(data):
+                uninstall = peer.submit(pals.uninstall)
+                assert attempted.wait(5), "uninstall did not attempt the directory lock"
+                assert all(path.exists() for path in (plan, legacy, temporary)), "uninstall removed a plan before locking"
+                plan.write_bytes(b"final plan")
+                legacy.unlink()
+                legacy.symlink_to(data.parent / "missing")
+                temporary.unlink()
+                temporary.symlink_to(target)
+            uninstall.result(timeout=5)
+
+        assert set(data.iterdir()) == unrelated | {directory}, sorted(path.name for path in data.iterdir())
+        assert all(path.read_bytes() == b"unrelated" for path in unrelated)
+        assert directory.is_dir() and target.read_bytes() == b"outside"
