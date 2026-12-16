@@ -5,6 +5,7 @@ from pathlib import Path
 
 
 def module_imports(tree, modules):
+    # Shortcut: file-level aliases, with shadowed names reviewed at the call site.
     return {entry.asname or entry.name: entry.name
             for node in ast.walk(tree) if isinstance(node, ast.Import)
             for entry in node.names if entry.name in modules}
@@ -28,6 +29,16 @@ def globals_read(table):
 def production_reads(file, source, tree, project_imports):
     owner = file.stem
     imports = project_imports[owner]
+    if any(isinstance(node, ast.ImportFrom) and node.module == "__future__"
+           and any(entry.name == "annotations" for entry in node.names) for node in tree.body):
+        # Keep annotated bindings for symtable, dropping expressions postponed by the future import.
+        tree = ast.parse(source, filename=str(file))
+        for node in ast.walk(tree):
+            if isinstance(node, (ast.AnnAssign, ast.arg)) and node.annotation is not None:
+                node.annotation = ast.Constant(None)
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.returns is not None:
+                node.returns = ast.Constant(None)
+        source = ast.unparse(tree)
     for name in globals_read(symtable.symtable(source, str(file), "exec")):
         yield owner, name
     # Real detail uses source = agents. Only substitute sources reach source.snapshot().
@@ -35,12 +46,21 @@ def production_reads(file, source, tree, project_imports):
                         for node in tree.body if isinstance(node, ast.Assign)
                         and any(isinstance(t, ast.Name) and t.id == "source" for t in node.targets)), None)
     for node in ast.walk(tree):
-        if isinstance(node, ast.Attribute) and isinstance(node.ctx, ast.Load):
-            module = module_at(node.value, imports, project_imports)
-            if owner == "server" and node.attr == "detail" and isinstance(node.value, ast.Name) and node.value.id == "source":
-                module = real_source
-            if module:
-                yield module, node.attr
+        if isinstance(node, ast.AugAssign):
+            attribute = node.target
+        elif isinstance(node, ast.Attribute) and isinstance(node.ctx, ast.Load):
+            attribute = node
+        else:
+            continue
+        if not isinstance(attribute, ast.Attribute):
+            continue
+        value = attribute.value
+        module = module_at(value, imports, project_imports)
+        if (owner == "server" and attribute.attr == "detail"
+                and isinstance(value, ast.Name) and value.id == "source"):
+            module = real_source
+        if module:
+            yield module, attribute.attr
 
 
 def dotted(node):
@@ -62,27 +82,32 @@ def replacements(tree, imports, project_imports):
             module = module_at(node.value, imports, project_imports)
             if module:
                 yield node.lineno, module, node.attr
-        if not isinstance(node, ast.Call) or not node.args:
+        if not isinstance(node, ast.Call):
             continue
         method = dotted(node.func)
+        if method not in ("mock.patch", "mock.patch.object", "mock.patch.multiple", "hold"):
+            continue
+        keywords = {keyword.arg: keyword.value for keyword in node.keywords}
+        target = node.args[0] if node.args else keywords.get("target")
         if method == "mock.patch":
-            target = literal(node.args[0])
-            if target:
-                module, _, name = target.partition(".")
+            path = literal(target)
+            if path:
+                module, _, name = path.partition(".")
                 if module in project_imports and name.isidentifier():
                     yield node.lineno, module, name
             continue
-        if method not in ("mock.patch.object", "mock.patch.multiple", "hold"):
-            continue
-        module = module_at(node.args[0], imports, project_imports)
-        if not module:
+        module = module_at(target, imports, project_imports)
+        if method == "mock.patch.multiple" and module is None:
+            module = literal(target)
+        if module not in project_imports:
             continue
         if method == "mock.patch.multiple":
-            for keyword in node.keywords:
-                if keyword.arg not in (None, "spec", "create", "spec_set", "autospec", "new_callable"):
-                    yield node.lineno, module, keyword.arg
-        elif len(node.args) > 1 and (method == "mock.patch.object" or module == "places"):
-            name = literal(node.args[1])
+            for name in keywords:
+                if name not in (None, "target", "spec", "create", "spec_set", "autospec", "new_callable"):
+                    yield node.lineno, module, name
+        elif method == "mock.patch.object" or (module == "places" and len(node.args) > 1):
+            attribute = node.args[1] if len(node.args) > 1 else keywords.get("attribute")
+            name = literal(attribute)
             if name is not None:
                 yield node.lineno, module, name
 
@@ -104,3 +129,49 @@ def test_fixture_placement():
                 missing.append(f"{p.relative_to(root)}:{line}: {module}.{name}")
     assert {("places", "HISTORY"), ("agents", "recap")} <= sites, sites
     assert not missing, "\n".join(sorted(missing))
+
+
+def test_placement_literal_module_patches():
+    project_imports = {"agents": {}}
+    tree = ast.parse('mock.patch.multiple("agents", snapshot=None, create=True)\n'
+                     'mock.patch.multiple("unittest.mock", sentinel=None)\n')
+    assert list(replacements(tree, {}, project_imports)) == [(1, "agents", "snapshot")]
+
+
+def test_placement_keyword_patches():
+    project_imports = {"agents": {}}
+    cases = (
+        'mock.patch(target="agents.snapshot")',
+        'mock.patch.object(agents, attribute="snapshot")',
+        'mock.patch.object(target=agents, attribute="snapshot")',
+        'mock.patch.multiple(target=agents, snapshot=None, create=True)',
+        'mock.patch.multiple(target="agents", snapshot=None, spec=True)',
+    )
+    missed = []
+    for call in cases:
+        sites = list(replacements(ast.parse(call), {"agents": "agents"}, project_imports))
+        if sites != [(1, "agents", "snapshot")]:
+            missed.append((call, sites))
+    assert not missed, missed
+
+
+def test_placement_postponed_annotations():
+    source = (
+        "from __future__ import annotations\n"
+        "import agents as reader\n"
+        "value: reader.variable_hint = reader.value\n"
+        "def build(item: reader.parameter_hint = reader.default) -> reader.return_hint:\n"
+        "    other: local_hint = item\n"
+        "    return reader.live, other\n"
+    )
+    project_imports = {"agents": {}, "example": {"reader": "agents"}}
+    reads = set(production_reads(Path("example.py"), source, ast.parse(source), project_imports))
+    assert {name for module, name in reads if module == "agents"} == {"value", "default", "live"}, reads
+    assert ("example", "local_hint") not in reads, reads
+
+
+def test_placement_augmented_assignment():
+    source = "import agents as reader\nreader.counter += reader.delta\nreader.write_only = 0\n"
+    project_imports = {"agents": {}, "example": {"reader": "agents"}}
+    reads = set(production_reads(Path("example.py"), source, ast.parse(source), project_imports))
+    assert {name for module, name in reads if module == "agents"} == {"counter", "delta"}, reads
