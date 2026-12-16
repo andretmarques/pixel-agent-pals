@@ -530,7 +530,7 @@ def test_first_history_outcomes():
                 assert agents.recap(history, NOON) == {"seconds": 0, "projects": []}
 
 
-def test_saved_names_use_only_the_history_tail():
+def test_saved_names_across_the_window():
     for inside in (False, True):
         with tempfile.TemporaryDirectory() as tmp:
             use_root(tmp)
@@ -538,10 +538,10 @@ def test_saved_names_use_only_the_history_tail():
             padding = "x" * 1_000_002 + "\n"
             row = saved_name(b, "workspace")
             places.HISTORY.write_text((padding + row if inside else row + padding) + saved_name(a, "Saved override"))
-            assert places.label(c) == ("team-c/workspace" if inside else "workspace")
-            assert (str(b) in places._known) == inside
+            assert places.label(c) == "team-c/workspace", inside
+            assert str(b) in places._known
             assert places.label(a) == "Saved override"
-            assert places._labels["workspace"] == str(b if inside else c)
+            assert places._labels["workspace"] == str(b)
 
 
 @contextmanager

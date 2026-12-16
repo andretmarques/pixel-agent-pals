@@ -1,14 +1,16 @@
 """Which project a folder is, its room name kept across restarts, and which room an agent sits in."""
-import collections, os, re, threading, time
-from contextlib import contextmanager
+import collections, hashlib, json, os, re, stat, threading, time
+from contextlib import ExitStack, contextmanager
 from contextvars import ContextVar
 from functools import wraps
 from pathlib import Path
 
+import common, helpers
 from common import DATA, Pending, Reads, _history_lines, parse
 
 
-HISTORY = DATA / "history.jsonl"
+HISTORY_FILE = "history.jsonl"
+HISTORY = DATA / HISTORY_FILE
 MOVE = 5  # calls in another project before an agent leaves the room it started in
 UNPLACED = ("No project", "Home folder")  # a Claude project's coordinator runs in the cloud: only the threads it started run here
 
@@ -118,18 +120,215 @@ _loaded = [False]
 _lock = threading.RLock()  # guards publication and name assignments across requests and refreshes
 
 
-def _latest(history):
-    latest = {}
-    for line in _history_lines(history, True):
-        try:
-            e = parse(line)
-            where, name = e.get("folder"), e.get("project")
-        except (ValueError, AttributeError):
-            continue
-        if where and name and isinstance(where, str) and isinstance(name, str):
+def names_path(history: Path) -> Path:
+    return history.with_suffix(".rooms.json")
+
+
+def history_temp(path):
+    return path.with_name(path.name + ".new")
+
+
+def cleanup_history(data: Path) -> None:
+    history = data / HISTORY_FILE
+    names = names_path(history)
+    for path in (history, names, history_temp(history), history_temp(names)):
+        if path.is_symlink() or not path.is_dir():
+            path.unlink(missing_ok=True)
+
+
+def installed(history):
+    app = history.parent / "app"
+    if os.path.realpath(__file__) == os.path.realpath(app / "places.py") and not (app / "pals.py").is_file():
+        raise FileNotFoundError("Studio has been uninstalled")
+
+
+def _regular(st):
+    if not stat.S_ISREG(st.st_mode) or st.st_nlink != 1 or st.st_uid != os.geteuid():
+        raise OSError("invalid work history file")
+    return st
+
+
+def history_stat(path):
+    try:
+        return _regular(path.lstat())
+    except FileNotFoundError:
+        return None
+
+
+def _pair(where, name):
+    return isinstance(where, str) and bool(where) and "\0" not in where and isinstance(name, str) and bool(name)
+
+
+def _remember(latest: dict, row: object) -> None:
+    if isinstance(row, dict):
+        where, name = row.get("folder"), row.get("project")
+        if _pair(where, name):
             latest.pop(where, None)
             latest[where] = name
-    return tuple(latest.items())
+
+
+def _remember_line(latest, line):
+    try:
+        if isinstance(line, bytes):
+            line = line.decode("utf-8")
+        try:
+            row = parse(line)
+        except json.JSONDecodeError:
+            return
+        except ValueError:
+            # Older Python could read arbitrarily long integers. Names need only strings.
+            row = json.loads(line, parse_int=lambda _: None)
+    except (ValueError, RecursionError):
+        return
+    _remember(latest, row)
+
+
+def fold_names(stream, latest, start, end):
+    stream.seek(start)
+    while start < end:
+        line = stream.readline(end - start)
+        if not line:
+            raise OSError("short work history read")
+        start += len(line)
+        _remember_line(latest, line)
+
+
+def read_names(history: Path, stream) -> tuple:
+    path = names_path(history)
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
+    except FileNotFoundError:
+        return {}, 0
+    except OSError:
+        raise OSError("could not read room names") from None
+    try:
+        with os.fdopen(fd, "rb") as file:
+            if _regular(os.fstat(file.fileno())).st_mode & 0o077:
+                raise ValueError
+            digest, payload = file.read().split(b"\n", 1)
+        if digest != hashlib.sha256(payload).hexdigest().encode("ascii"):
+            raise ValueError
+        version, cursors, pairs = parse(payload.decode("ascii"))
+        if type(version) is not int or version != 1 or not isinstance(cursors, list) or not 1 <= len(cursors) <= 2:
+            raise ValueError
+        offsets = {}
+        for cursor in cursors:
+            if not isinstance(cursor, list) or len(cursor) != 2:
+                raise ValueError
+            inode, offset = cursor
+            if type(inode) is not int or inode < 0 or inode in offsets or type(offset) is not int or offset < 0:
+                raise ValueError
+            offsets[inode] = offset
+        st = os.fstat(stream.fileno())
+        offset = offsets.get(st.st_ino)
+        if offset is None or offset > st.st_size or not isinstance(pairs, list):
+            raise ValueError
+        latest = {}
+        for pair in pairs:
+            if not isinstance(pair, list) or len(pair) != 2 or not _pair(*pair) or pair[0] in latest:
+                raise ValueError
+            where, name = pair
+            latest[where] = name
+        return latest, offset
+    except (OSError, ValueError, TypeError):
+        raise OSError("could not read room names") from None
+
+
+@contextmanager
+def stage(path, body):
+    temp = history_temp(path)
+    temp.unlink(missing_ok=True)
+    fd = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    try:
+        with os.fdopen(fd, "wb") as file:
+            file.write(body)
+            file.flush()
+            os.fsync(file.fileno())
+            yield temp, os.fstat(file.fileno())
+    finally:
+        temp.unlink(missing_ok=True)
+
+
+def sync_history_dir(path):
+    fd = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def save_names(history: Path, pairs: dict, cursors: list) -> None:
+    path = names_path(history)
+    payload = json.dumps([1, cursors, list(pairs.items())]).encode("ascii")
+    with stage(path, hashlib.sha256(payload).hexdigest().encode("ascii") + b"\n" + payload) as (temp, _):
+        os.replace(temp, path)
+        sync_history_dir(path)
+
+
+_scan_lock = threading.Lock()
+_scan_cache = None  # completed legacy fold awaiting a checkpoint after a write error
+
+
+def _generation(st):
+    if st is not None:
+        return st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns
+
+
+def _journal(history):
+    global _scan_cache
+    # Appends can continue while the legacy inode is scanned to its original EOF.
+    with _scan_lock:
+        while True:
+            with ExitStack() as stack:
+                with helpers.lock(history.parent):
+                    indexed = history_stat(names_path(history))
+                    original = history_stat(history)
+                    if original is None:
+                        if indexed:
+                            raise OSError("room names have no work history")
+                        return ()
+                    stream = stack.enter_context(history.open("rb"))
+                    if indexed:
+                        latest, start = read_names(history, stream)
+                if indexed:
+                    fold_names(stream, latest, start, original.st_size)
+                    _scan_cache = None
+                    return tuple(latest.items())
+                cache_key = history, _generation(original)
+                if _scan_cache is not None and _scan_cache[0] == cache_key:
+                    latest = _scan_cache[1]
+                else:
+                    latest = {}
+                    fold_names(stream, latest, 0, original.st_size)
+                with helpers.lock(history.parent):
+                    current = history_stat(history)
+                    if history_stat(names_path(history)) or current is None or not os.path.samestat(original, current):
+                        continue
+                    fold_names(stream, latest, original.st_size, current.st_size)
+                    _scan_cache = ((history, _generation(current)), latest)
+                    installed(history)
+                    save_names(history, latest, [(current.st_ino, current.st_size)])
+                    _scan_cache = None
+                    return tuple(latest.items())
+
+
+def _latest(history):
+    while True:
+        original = history_stat(history)
+        if history_stat(names_path(history)) or original is not None and original.st_size > common.HISTORY_BYTES + 1:
+            return _journal(history)
+        lines = _history_lines(history, True)
+        latest = {}
+        if original is not None:
+            if any("\ufffd" in line for line in lines):
+                # The recap reader replaces invalid bytes. Only strict UTF-8 can register a path.
+                with history.open("rb") as stream:
+                    fold_names(stream, latest, 0, original.st_size)
+            else:
+                for line in lines:
+                    _remember_line(latest, line)
+        if _generation(original) == _generation(history_stat(history)) and not history_stat(names_path(history)):
+            return tuple(latest.items())
 
 
 def _history_names(latest):
@@ -149,7 +348,7 @@ def _load(*, local=False):
     try:
         try:
             latest = observe(_latest, HISTORY)
-        except OSError:
+        except (OSError, Pending):
             with _lock:
                 if _loaded[0]:
                     return

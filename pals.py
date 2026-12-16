@@ -5,6 +5,7 @@ from pathlib import Path
 import agents
 import common
 import helpers
+import places
 
 DATA = agents.DATA
 LAUNCHER = DATA / "run"           # written by install.sh
@@ -320,6 +321,7 @@ def _save_plan(rows):
                     time.sleep(0.01)
             if not os.path.samestat(os.fstat(fd), path.parent.stat()):
                 return
+            places.installed(path)
             previous = _read_plan(path)
             now = time.time()
             _, incoming = _plan_rows(rows, now)
@@ -378,20 +380,30 @@ def uninstall():
     if not (DATA / "app/pals.py").exists():  # never delete from a folder the installer didn't fill
         sys.exit(f"pixel-agent-pals isn't installed in {DATA}")
     stop()
-    if COMMAND.is_symlink() and COMMAND.resolve() == LAUNCHER.resolve():
-        COMMAND.unlink()
-    for name in ("run", common.KEY_NAME, "history.jsonl", "settings.json", "log.txt", "plan.json"):
+    owned_command = COMMAND.is_symlink() and COMMAND.resolve() == LAUNCHER.resolve()
+    for name in (common.KEY_NAME, "settings.json", "log.txt"):
         path = DATA / name
         if path.is_symlink() or not path.is_dir():
             path.unlink(missing_ok=True)
     # Interrupted writes can leave these files behind.
-    for leftover in (*DATA.glob("plan*.new"), common.key_temp(DATA / common.KEY_NAME)):
-        if leftover.is_file():
-            leftover.unlink(missing_ok=True)
+    key_temp = common.key_temp(DATA / common.KEY_NAME)
+    if key_temp.is_file():
+        key_temp.unlink(missing_ok=True)
     report = ["Removed the installed pixel-agent-pals app."]
     with helpers.lock(DATA):
+        with os.scandir(DATA) as entries:
+            for entry in entries:
+                if entry.name in ("plan.json", "plan.new") or re.fullmatch(r"plan\.[1-9][0-9]*\.new", entry.name):
+                    if entry.is_symlink() or entry.is_file(follow_symlinks=False):
+                        Path(entry.path).unlink(missing_ok=True)
         helpers.cleanup(DATA)
+        places.cleanup_history(DATA)
         shutil.rmtree(DATA / "app")
+        if owned_command and COMMAND.is_symlink() and COMMAND.resolve() == LAUNCHER.resolve():
+            COMMAND.unlink()
+        launcher = DATA / "run"
+        if launcher.is_symlink() or not launcher.is_dir():
+            launcher.unlink(missing_ok=True)
         try:
             DATA.rmdir()
         except OSError:
