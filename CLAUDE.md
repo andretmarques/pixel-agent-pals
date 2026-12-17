@@ -50,7 +50,7 @@ At login, the one-second Claude discovery deadline lets readable Codex logs publ
   ```
 
 - `python3 tests/check_studio_layout.py` defaults to `--plates-only` (16 cases plus the coordinator slot per engine). `--bubbles-only` checks 48 activity cases, 144 settled visits and 25 extra low-wall, cross-room and resize visits per engine.
-- `python3 tests/check_studio_layout.py --fit-only` emulates the Home Screen app. Per engine it records 64 observations, 40 cases, 24 tab/standalone pairs, 24 boards and 2 calls. It separately checks coordinator rooms, panels and TV close-ups.
+- `python3 tests/check_studio_layout.py --fit-only` emulates the Home Screen app. Per engine it records 64 observations, 40 cases, 24 tab/standalone pairs, 24 boards and 2 calls. It checks coordinator rooms, panels, TV close-ups and focus-return.
 - Exit 0 passes. Exit 1 flags layout or coverage faults. Exit 2 flags setup, input or browser errors.
 - Ubuntu [Studio layout](.github/workflows/studio-layout.yml) must pass on the PR merge and main push.
 - `python3 pals.py demo --local` opens the demo without installing.

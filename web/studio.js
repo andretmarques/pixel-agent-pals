@@ -601,9 +601,9 @@ function drawRoom(z, t, flip, evening, lights) {
     if (a.state === 'Needs you') lights.push([z.x + s.x, z.y + s.y - 8, 26, art.LIGHT.call, 0.8]);
   });
   for (const [, actor] of inside.filter(([, p]) => p.helper).sort((p, q) => p[1].y - q[1].y)) {
-    const { x, y, helper, big } = actor, walking = actor.path.length > 0;
-    if (!big) art.drawMini(ctx, x, y, helper.family, walking ? 'walk' : 'stand', flip(walking ? 6 : 2));
-    else if (walking) art.drawMascot(ctx, x, y, helper.family, 'walk', flip(6));
+    const { x, y, helper, big } = actor, moving = actor.path.length > 0;
+    if (!big) art.drawMini(ctx, x, y, helper.family, moving ? 'walk' : 'stand', flip(moving ? 6 : 2));
+    else if (moving) art.drawMascot(ctx, x, y, helper.family, 'walk', flip(6));
     else {
       art.drawMascot(ctx, x, y - 6, helper.family, 'sit', flip(0.9));
       art.stool(ctx, x, y); art.laptop(ctx, x, y - 8, true, flip(3)); art.hands(ctx, x, y - 8, helper.family, flip(6));

@@ -131,6 +131,7 @@ def use_root(tmp):
     agents.PROJECTS = root / "projects"
     agents.SESSIONS = root / "sessions"
     agents.DATA = root
+    agents.PLAN = root / "plan.json"  # fixed at import, so DATA alone leaves the real limits file readable
     agents.HOME = root
     agents.claude = lambda: "/x/claude"  # tests start with Claude Code installed; one that tests its absence says otherwise
     places.HISTORY = root / "history.jsonl"
