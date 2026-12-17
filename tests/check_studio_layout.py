@@ -890,6 +890,7 @@ def run_engine(browser, url: str, suite: str = "plates") -> None:
         from studio_fit import check_coordinators, check_fit, check_matrix, check_panel_reopen, fit_cases
         from studio_panel import check_panel_header
         from studio_spotlight import check_spotlight
+        from studio_calls import check_calls
         cases = list(fit_cases())
         ids = case_ids(engine, cases, 40, "fit")
     elif suite == "bubbles":
@@ -906,7 +907,6 @@ def run_engine(browser, url: str, suite: str = "plates") -> None:
         ids = case_ids(engine, cases, 16, "plate")
     else:
         raise ValueError(f"{engine}: unknown suite {suite}")
-
     faults, measured, observations, warnings = [], [], [], []
     @contextmanager
     def measure(case_id):
@@ -939,6 +939,7 @@ def run_engine(browser, url: str, suite: str = "plates") -> None:
         check_panel_reopen(browser, url, base, scene, require, measure, coverage)
         check_panel_header(browser, url, base, scene, require, measure, coverage, STABILIZE)
         check_spotlight(browser, url, base, scene, require, measure, coverage, refresh_fixture)
+        check_calls(browser, url, base, scene, require, measure, coverage, refresh_fixture)
     with measure("matrix"):
         coverage(measured, [case["id"] for case in cases], "matrix cases")
         if suite == "fit" and not faults:
