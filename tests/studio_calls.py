@@ -4,6 +4,7 @@ from copy import deepcopy
 import json
 
 from studio_bubbles import BUBBLE_ACCESSOR, SETTLE, bubble_fixture
+from studio_scene import coverage, refresh_fixture, require, scene
 
 
 CASES = ("calls-steady", "calls-visit", "calls-standing")
@@ -58,7 +59,7 @@ def call_fixture(base):
     return waiting, asking
 
 
-def call_samples(browser, url, base, scene, refresh_fixture, mode=None):
+def call_samples(browser, url, base, mode=None):
     waiting, asking = call_fixture(base)
     narrow = NARROW.replace("MODE", json.dumps(mode)) if mode else ""
     case = dict(width=320, height=568, percent=100, accessor=ACCESSOR + narrow)
@@ -82,7 +83,7 @@ def moved(samples):
             if any(abs(a - b) > 0.25 for a, b in zip(node["box"], reference[node["id"]]))}
 
 
-def check_sample(name, sample, require, coverage):
+def check_sample(name, sample):
     ids = [node["id"] for node in sample["nodes"]]
     coverage(ids, list(THREADS), f"{name} calls")
     require(ids == list(THREADS), "identity", f"{name} call order {ids}")
@@ -98,7 +99,7 @@ def check_sample(name, sample, require, coverage):
     require(ok, "call-fixture", f"{name} visits={visits} leads={leads}")
 
 
-def check_readable(name, sample, require):
+def check_readable(name, sample):
     for node in sample["nodes"]:
         left, top, width, height = node["box"]
         name_left, name_top, name_width, name_height = node["nameBox"]
@@ -115,20 +116,20 @@ def check_readable(name, sample, require):
         require(ok, "call-read", f"{name} {node}")
 
 
-def check_calls(browser, url, base, scene, require, measure, coverage, refresh_fixture):
+def check_calls(browser, url, base, measure):
     measured = []
     for case in CASES:
         with measure(case):
-            samples = call_samples(browser, url, base, scene, refresh_fixture, CONTROLS.get(case))
+            samples = call_samples(browser, url, base, CONTROLS.get(case))
             for name, sample in samples.items():
-                check_sample(name, sample, require, coverage)
+                check_sample(name, sample)
             changed = moved(samples)
             boxes = {name: [node["box"] for node in sample["nodes"]] for name, sample in samples.items()}
             print(f"  {case} boxes={boxes['without']} moved={sorted(changed)}", flush=True)
             if case == "calls-steady":   # the box first, so a narrowed call reports call-box
                 require(not changed, "call-box", f"moved={sorted(changed)} boxes={boxes}")
                 for name in ("standing", "without"):   # a walking thread's call is hidden
-                    check_readable(name, samples[name], require)
+                    check_readable(name, samples[name])
             else:
                 expected = {(sample, aid) for sample in MOVES[case] for aid in THREADS}
                 require(changed == expected, "call-control", f"moved={sorted(changed)} expected={sorted(expected)}")
