@@ -23,7 +23,7 @@ Shows Claude Code and Codex sessions in a pixel studio on any screen on the loca
 - [leads.py](leads.py): Complete listings prune unlisted requests. Lead caches also retain recent observations. Interruptions skip pruning. Panels never populate them.
 - [demo.py](demo.py): the made-up studio. It returns the same shape as `agents.py`; a test checks that.
 - [qr.py](qr.py): the QR code for the link.
-- `web/`: the page. `studio.css` holds the color and size tokens, `studio.js` layout, movement and refresh. Portrait keeps the first fit. Calls reserve coordinator space before visits. [bubbles.js](web/bubbles.js) fits room activity and question bubbles. [today.js](web/today.js) shares provider labels and available counts between the whiteboard and dialog. The dialog uses one timeline for both tools and includes projects with reported tokens alone. `panel-action.js` renders the action in both panels and checks the URL against the explicit action kind (`claude` or `codex`). If a current detail response has the wrong desk ID or action kind, the panel uses the published row and discards older responses. The warning uses the refresh error. Claude desk updates are silent while `claudePending` is true. The first fresh Claude desks establish an alert baseline after any intervening empty frames. Codex alerts continue throughout. `art.js` all pixel art and canvas colors, `scan.html` the page that opens after installing.
+- `web/`: the page. `studio.css` holds the color and size tokens, `studio.js` layout, movement and refresh, `spotlight.js` TV close-ups and refocusing. Portrait keeps the first fit. Calls reserve coordinator space before visits. [bubbles.js](web/bubbles.js) fits room activity and question bubbles. [today.js](web/today.js) shares provider labels and available counts between the whiteboard and dialog. The dialog uses one timeline for both tools and includes projects with reported tokens alone. `panel-action.js` renders the action in both panels and checks the URL against the explicit action kind (`claude` or `codex`). If a current detail response has the wrong desk ID or action kind, the panel uses the published row and discards older responses. The warning uses the refresh error. Claude desk updates are silent while `claudePending` is true. The first fresh Claude desks establish an alert baseline after any intervening empty frames. Codex alerts continue throughout. `art.js` pixel art and canvas colors, `scan.html` the post-install page.
 - [install.sh](install.sh): install and update. `.gitattributes` keeps `docs/`, `tests/`, `_tools/` and `.github/` out of the download.
 - `tests/`: `test_agents.py` shares fixtures and runs standard-library tests. `test_readme.py` checks coverage, links and picture freshness. `test_labels` checks browser labels. `test_codex_mtime` covers log order and cache precision. `test_refresh_*` covers keyed publication, recovery, deadlines and clock isolation. [test_studio_layout.py](tests/test_studio_layout.py) opts into [plate checks](tests/check_studio_layout.py). [studio_fit.py](tests/studio_fit.py) defines fit cases.
 - `_tools/`: `pictures.py` generates `docs/` pictures. `stamp.py` generates `docs/pictures.json` from their inputs. Regenerate both.
@@ -38,7 +38,7 @@ At login, the one-second Claude discovery deadline lets readable Codex logs publ
 ## Run and check
 
 - `python3 tests/test_agents.py` prints `ok` without installs or reads from the real `~/.claude` or `~/.codex`.
-- Set up the browser checks from the repository root.
+- Set up browser checks from the repository root.
 
   ```sh
   layout_env=$(mktemp -d)
@@ -50,11 +50,11 @@ At login, the one-second Claude discovery deadline lets readable Codex logs publ
   ```
 
 - `python3 tests/check_studio_layout.py` defaults to `--plates-only` (16 cases plus the coordinator slot per engine). `--bubbles-only` checks 48 activity cases, 144 settled visits and 25 extra low-wall, cross-room and resize visits per engine.
-- `python3 tests/check_studio_layout.py --fit-only` emulates the Home Screen app. Per engine it records 64 observations, 40 cases, 24 tab/standalone pairs, 24 boards and 2 calls. It separately checks shared coordinator rooms.
+- `python3 tests/check_studio_layout.py --fit-only` emulates the Home Screen app. Per engine it records 64 observations, 40 cases, 24 tab/standalone pairs, 24 boards and 2 calls. It separately checks coordinator rooms, panels and TV close-ups.
 - Exit 0 passes. Exit 1 flags layout or coverage faults. Exit 2 flags setup, input or browser errors.
 - Ubuntu [Studio layout](.github/workflows/studio-layout.yml) must pass on the PR merge and main push.
 - `python3 pals.py demo --local` opens the demo without installing.
-- Regenerate pictures with `uv run --no-project --with playwright python _tools/pictures.py` and commit updates with visual changes.
+- Regenerate pictures with `uv run --no-project --with playwright python _tools/pictures.py` and commit visual updates.
 - `PIXEL_AGENT_PALS_HOME`, `PIXEL_AGENT_PALS_BIN` and `PIXEL_AGENT_PALS_SOURCE` override install folders or the source archive.
 
 ## Rules

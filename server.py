@@ -19,6 +19,7 @@ STATIC = {
     "bubbles.js": "text/javascript; charset=utf-8",
     "today.js": "text/javascript; charset=utf-8",
     "panel-action.js": "text/javascript; charset=utf-8",
+    "spotlight.js": "text/javascript; charset=utf-8",
 }
 POLL_SECONDS = 10
 NOT_FOUND = "Can't find Claude Code on this computer."

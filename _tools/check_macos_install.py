@@ -771,7 +771,7 @@ class Run:
             for path in ("", "scan"):
                 media, body = r.fetch(self.port, self.key, path, deadline)
                 require(media == "text/html" and body)
-            for path in ("studio.css", "studio.js", "art.js", "panel-action.js"):
+            for path in ("studio.css", "studio.js", "art.js", "panel-action.js", "spotlight.js"):
                 media = "text/css" if path.endswith(".css") else "text/javascript"
                 require(r.fetch(self.port, self.key, path, deadline) ==
                         (media, r.archive_member(self.archive, "web/" + path)))

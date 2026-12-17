@@ -1,6 +1,7 @@
 import * as art from './art.js';
 import { fitActivityBubbles, fitRoomQuestion } from './bubbles.js';
 import { panelAction } from './panel-action.js';
+import { closeUp, focusArrivedCall, restoreStageFocus } from './spotlight.js';
 import { todayParts, usageRows } from './today.js';
 
 const REFRESH = 10000, FPS = 12, WALK = 46, WAVE = 1.6, DARK = 0.8, VISIT = 6, STROLL = 4;   // seconds: the goodbye wave, the lights going out, a coordinator's stop at a desk, and its pause between steps in its spot
@@ -23,6 +24,7 @@ let data = { rooms: [], home: [], today: null }, clockSkew = 0, seen = '';
 let plan = null, last = 0;
 const backdrop = document.createElement('canvas');
 const actors = new Map();   // agent or helper id -> { x, y, zone, path, spot, leaving, wave }
+const walking = (id) => !!actors.get(id)?.path.length;   // a walking mascot's call and labels are hidden
 const fades = new Map();    // project -> how dark the room has gone, 0 to 1, while its last agent leaves
 const missed = new Map();   // agent id -> refreshes in a row that did not list it
 const nodes = new Map();    // agent id -> its name plate, kept between refreshes so a tap or focus survives
@@ -412,15 +414,11 @@ function advance(dt) {
   }
   if (changed) render();
   else if (back) { cast(); labels(); }
-  for (const node of stage.querySelectorAll('[data-for]')) node.classList.toggle('walking', !!actors.get(node.dataset.for)?.path.length);
+  for (const node of stage.querySelectorAll('[data-for]')) node.classList.toggle('walking', walking(node.dataset.for));
+  focusArrivedCall(stage, panel, walking);
 }
 
 /* ---------- Labels over the drawing ---------- */
-
-function restoreStageFocus(target) {
-  const selector = `[data-open="${CSS.escape(target.dataset.open)}"]`, origin = target.matches('.call') ? '.call' : ':not(.call)';
-  (stage.querySelector(`${origin}${selector}`) ?? stage.querySelector(selector))?.focus({ preventScroll: true });
-}
 
 function plateFor(a) {
   if (!nodes.has(a.id)) { const b = el('button', 'plate'); b.type = 'button'; b.dataset.open = a.id; nodes.set(a.id, b); }
@@ -510,7 +508,8 @@ function labels() {
     phone ? lobby.w - 2 * BOARD_INSET : board - BOARD_INSET, lobby.h - 2 * BOARD_INSET);
   else if (phone) put(corner, lobby, 4, lobby.h - BOARD_INSET - 30, lobby.w - 8, 30);
   else put(corner, lobby, lobby.w - board, lobby.h - 42, board - 4, 36);
-  if (focused?.dataset?.open && focused !== document.activeElement) restoreStageFocus(focused);
+  if (focused?.dataset?.open && focused !== document.activeElement) restoreStageFocus(stage, focused, walking);
+  focusArrivedCall(stage, panel, walking);   // a call that left in this refresh drops its pending focus
 }
 
 function boardBar(label, value, fill, high = false) {
@@ -738,17 +737,10 @@ addEventListener('pointerup', (e) => { if (!e.target.closest?.('.sound')) wakeSo
 
 /* ---------- TV mode: on a big screen far away, the studio leans in to whoever just asked or finished ---------- */
 
-const TV = new URLSearchParams(location.search).has('tv'), CLOSE_UP = 1.8, HOLD = 8000;
-let backOut = 0;
+const TV = new URLSearchParams(location.search).has('tv');
 function spotlight(id) {
   const node = stage.querySelector(`.call[data-for="${CSS.escape(id)}"]`) ?? nodes.get(id);
-  if (!node?.isConnected || panel.open) return;
-  const box = node.getBoundingClientRect(), area = stage.getBoundingClientRect();
-  stage.style.transformOrigin = `${box.left + box.width / 2 - area.left}px ${box.top + box.height / 2 - area.top}px`;
-  stage.classList.add('close-up');
-  stage.style.setProperty('--close-up', CLOSE_UP);
-  clearTimeout(backOut);
-  backOut = setTimeout(() => stage.classList.remove('close-up'), HOLD);
+  if (node?.isConnected && !panel.open) closeUp(stage, node);
 }
 
 /* ---------- Details panel ---------- */
@@ -909,7 +901,7 @@ panel.addEventListener('close', () => {
   if (panel.open) return;
   panelFloor = ++panelRequest;
   openId = null;
-  if (opener) restoreStageFocus(opener);
+  if (opener) restoreStageFocus(stage, opener, walking);
   opener = null;
 });
 
