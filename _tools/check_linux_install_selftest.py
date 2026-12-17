@@ -7,6 +7,7 @@ import re
 import stat
 import subprocess
 import sys
+import tarfile
 import threading
 import time
 from contextlib import contextmanager, redirect_stderr, redirect_stdout
@@ -186,13 +187,17 @@ def test_single_publication_clock_rollback(runtime):
                     assert next(states, None) is None
 
 
+def member(_, name):
+    return b"import * as art from './art.js';" if name == "web/studio.js" else Path(name).name.encode()
+
+
 def test_publication(runtime):
     cases = (runtime.CASES["claude"], runtime.CASES["codex"])
     seed_garden, seed_tide = runtime.seed_claude, runtime.seed
     wrong = "A" + KEY[1:]
     for fault in ("", "pending", "error", "nonfinite", "malformed", "listing", "projects", "codex", "uncalled",
                   "same time", "clock rollback", "missing Garden", "state leak", "panel leak", "crossed ID",
-                  "Garden draft", "earlier Tide", "wrong key", "stalled"):
+                  "Garden draft", "earlier Tide", "wrong key", "stalled", "unserved module"):
         with TemporaryDirectory() as root:
             home = Path(root)
             claude, codex = home / ".claude", home / ".codex"
@@ -208,7 +213,7 @@ def test_publication(runtime):
 
             assets = {"studio.css": "text/css", "studio.js": "text/javascript", "art.js": "text/javascript"}
             requests = [(KEY, path, 200, "text/html", b"<html>") for path in ("", "scan")]
-            requests += [(KEY, path, 200, media, path.encode()) for path, media in assets.items()]
+            requests += [(KEY, path, 200, media, member(None, "web/" + path)) for path, media in assets.items()]
 
             def add(path, body, *, key=KEY, status=200):
                 requests.append((key, path, status, "application/json", json.dumps(body).encode()))
@@ -240,7 +245,8 @@ def test_publication(runtime):
                 expected_key, expected_path, expected_status, media, body = next(pending)
                 assert (port, key, path, status) == (PORT, expected_key, expected_path, expected_status)
                 peer = connection.return_value
-                peer.getresponse.return_value.status = 200 if fault == "wrong key" and key == wrong else expected_status
+                missing = (fault, path) == ("unserved module", "art.js")
+                peer.getresponse.return_value.status = 404 if missing else 200 if fault == "wrong key" and key == wrong else expected_status
                 peer.getresponse.return_value.headers.get_content_type.return_value = media
                 peer.getresponse.return_value.read.return_value = body
                 result = real_fetch(port, key, path, deadline, status)
@@ -255,7 +261,7 @@ def test_publication(runtime):
             real_fetch = runtime.fetch
             with patch.object(Path, "home", return_value=home), patch.object(runtime, "fetch", side_effect=fetch), \
                     patch.object(runtime.http.client, "HTTPConnection") as connection, patch.object(runtime.signal, "setitimer"), \
-                    patch.object(runtime, "archive_member", side_effect=lambda _, name: Path(name).name.encode()), \
+                    patch.object(runtime, "archive_member", side_effect=member), \
                     patch.object(runtime, "seed_claude", side_effect=lambda home: seed("garden", seed_garden, home)), \
                     patch.object(runtime, "seed", side_effect=lambda home: seed("tide", seed_tide, home)), \
                     patch.object(runtime, "pause", side_effect=TimeoutError if fault == "stalled" else None), \
@@ -265,7 +271,8 @@ def test_publication(runtime):
 
                 if fault:
                     fails(observe, (RuntimeError, ValueError, TimeoutError))
-                    assert output.getvalue().splitlines()[-1].startswith("fail ")
+                    last = output.getvalue().splitlines()[-1]
+                    assert last.startswith("fail assets" if fault == "unserved module" else "fail ")
                 else:
                     inputs = observe()
                     assert len(inputs) == 4 and all(path.read_bytes() == body for path, body in inputs.items())
@@ -274,6 +281,50 @@ def test_publication(runtime):
                         "assets", "empty", "desk", "reply", "denials"]
 
 
+
+
+def test_assets_follow_imports(runtime):
+    web = Path(runtime.__file__).resolve().parents[1] / "web"
+    real = {name: (web / name).read_bytes() for name in ["studio.css", *(path.name for path in web.glob("*.js"))]}
+    forms = {"studio.css": b"b {}", **{name: b"// x" for name in ("b.js", "c.js", "d.js", "e.js", "f.js")}}
+    forms["a.js"] = b"import './studio.js';\nimport { f } from './f.js';\n"
+    forms["studio.js"] = (b"import * as a from './a.js';\nimport {\n  b,\n} from \"./b.js\";\nimport './c.js';\n"
+                          b"export { d } from './d.js';\nconst e = await import('./e.js');\nimport('./a.js');\n"
+                          b"import x from 'https://x/y.js';\n")
+
+    def check(files, unserved=None, left_out=None):
+        fetched = []
+
+        def fetch(port, key, path, deadline, status=200):
+            fetched.append(path)
+            runtime.require(path != unserved)
+            if path in ("", "scan"):
+                return "text/html", b"<html>"
+            return "text/css" if path.endswith(".css") else "text/javascript", files[path]
+
+        with TemporaryDirectory() as root:
+            folder, archive = Path(root) / "web", Path(root) / "source.tar.gz"
+            folder.mkdir()
+            for name, body in files.items():
+                if name != left_out:
+                    (folder / name).write_bytes(body)
+            with tarfile.open(archive, "w:gz") as target:
+                target.add(folder, arcname=runtime.PREFIX + "web")
+            run = lambda: runtime.assets(PORT, KEY, archive, time.monotonic() + 12)
+            with patch.object(runtime, "fetch", side_effect=fetch):
+                if unserved or left_out:
+                    fails(run, (KeyError,) if left_out else (RuntimeError,))
+                    assert left_out not in fetched
+                else:
+                    run()
+                    assert fetched[:2] == ["", "scan"] and len(fetched) == len(set(fetched))
+                    assert set(fetched[2:]) == set(files), fetched
+
+    for files in (real, forms):
+        check(files)
+        for name in files:
+            check(files, unserved=name)
+    check(forms, left_out="f.js")
 
 
 def test_reopen_both(runtime):
@@ -940,6 +991,7 @@ def run(runtime):
     test_install_both(runtime)
     test_single_publication_clock_rollback(runtime)
     test_publication(runtime)
+    test_assets_follow_imports(runtime)
     test_reopen_both(runtime)
     test_cleanup_both(runtime)
     print("ok")

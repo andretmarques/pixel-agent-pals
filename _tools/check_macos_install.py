@@ -767,14 +767,7 @@ class Run:
     def observe(self):
         claude = r.CASES["claude"] in self.cases
         with r.stage("assets"):
-            deadline = time.monotonic() + 12
-            for path in ("", "scan"):
-                media, body = r.fetch(self.port, self.key, path, deadline)
-                require(media == "text/html" and body)
-            for path in ("studio.css", "studio.js", "art.js", "panel-action.js", "spotlight.js"):
-                media = "text/css" if path.endswith(".css") else "text/javascript"
-                require(r.fetch(self.port, self.key, path, deadline) ==
-                        (media, r.archive_member(self.archive, "web/" + path)))
+            r.assets(self.port, self.key, self.archive, time.monotonic() + 12)
         with r.stage("empty"):
             deadline = time.monotonic() + 25
             while True:
@@ -974,7 +967,7 @@ if __name__ == "__main__":
         sys.exit(native_main())
     if sys.argv[1:] != ["--self-test"]:
         sys.exit(2)
-    for name in ("macos_install_selftest", "macos_codex_selftest", "macos_opener_selftest"):
+    for name in ("macos_install_selftest", "macos_codex_selftest", "macos_opener_selftest", "linux_install_selftest"):
         tests_spec = importlib.util.spec_from_file_location(name, Path(__file__).with_name(f"check_{name}.py"))
         module = importlib.util.module_from_spec(tests_spec)
         sys.modules[name] = module
@@ -982,4 +975,5 @@ if __name__ == "__main__":
     tests = sys.modules["macos_install_selftest"]
     sys.modules["macos_codex_selftest"].run(sys.modules[__name__], tests.Checks)
     sys.modules["macos_opener_selftest"].run(sys.modules[__name__], tests.Checks)
+    sys.modules["linux_install_selftest"].test_assets_follow_imports(r)
     tests.run(sys.modules[__name__])

@@ -31,6 +31,7 @@ LOGINCTL = "/usr/bin/loginctl"
 PYTHON = "/usr/bin/python3"
 UNIT = "pixel-agent-pals.service"
 PREFIX = "pixel-agent-pals/"
+IMPORT = r"""\b(?:from|import)\s*\(?\s*["']\./([^"']+)["']"""  # a relative module in a static or dynamic import
 FIXTURE_STAGES = ("install", "service", "assets", "empty", "desk", "reply", "denials", "reopen", "uninstall")
 FIXTURE_SWITCHES = {"codex": "--fixture", "claude": "--claude", "both": "--both"}
 SIGNALS = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
@@ -760,18 +761,24 @@ def read_replies(port, key, deadline, cases):
         require(all(other.reply not in json.dumps(detail) for other in cases if other is not case))
 
 
+def assets(port, key, archive, deadline):
+    for path in ("", "scan"):
+        media, body = fetch(port, key, path, deadline)
+        require(media == "text/html" and body)
+    pages = ["studio.css", "studio.js"]
+    for path in pages:  # grows while it runs, so the modules an imported module imports are fetched too
+        body = archive_member(archive, "web/" + path)
+        require(fetch(port, key, path, deadline) == ("text/css" if path.endswith(".css") else "text/javascript", body))
+        pages += [found for found in dict.fromkeys(re.findall(IMPORT, body.decode())) if found not in pages]
+
+
 def observe(port: int, key: str, archive: Path, cases: tuple[Case, ...]) -> dict[Path, bytes]:
     home = Path.home()
     case = cases[0]
     both = len(cases) == 2
     detail_paths = tuple(f"agent/{item.sid}.json" for item in cases)
     with stage("assets"):
-        deadline = time.monotonic() + 12
-        for path in ("", "scan"):
-            media, body = fetch(port, key, path, deadline)
-            require(media == "text/html" and body)
-        for path, media in (("studio.css", "text/css"), ("studio.js", "text/javascript"), ("art.js", "text/javascript")):
-            require(fetch(port, key, path, deadline) == (media, archive_member(archive, "web/" + path)))
+        assets(port, key, archive, time.monotonic() + 12)
     with stage("empty"):
         deadline = time.monotonic() + 25
         while True:
