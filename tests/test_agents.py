@@ -966,7 +966,7 @@ if __name__ == "__main__":
             places._labels.clear(), places._known.clear()  # room names outlive a test's folders
             places._loaded[0], agents._lookup = False, None
             agents.DATA = Path(no_data.name) / "missing"
-            places.HISTORY = agents.DATA / "history.jsonl"
+            places.HISTORY, agents.PLAN = agents.DATA / "history.jsonl", agents.DATA / "plan.json"
             try:
                 fn()
             except SystemExit:
