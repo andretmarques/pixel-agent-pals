@@ -131,6 +131,7 @@ def use_root(tmp):
     agents.PROJECTS = root / "projects"
     agents.SESSIONS = root / "sessions"
     agents.DATA = root
+    agents.PLAN = root / "plan.json"  # fixed at import, so DATA alone leaves the real limits file readable
     agents.HOME = root
     agents.claude = lambda: "/x/claude"  # tests start with Claude Code installed; one that tests its absence says otherwise
     places.HISTORY = root / "history.jsonl"
@@ -965,7 +966,7 @@ if __name__ == "__main__":
             places._labels.clear(), places._known.clear()  # room names outlive a test's folders
             places._loaded[0], agents._lookup = False, None
             agents.DATA = Path(no_data.name) / "missing"
-            places.HISTORY = agents.DATA / "history.jsonl"
+            places.HISTORY, agents.PLAN = agents.DATA / "history.jsonl", agents.DATA / "plan.json"
             try:
                 fn()
             except SystemExit:
