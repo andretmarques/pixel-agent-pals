@@ -100,11 +100,12 @@ def check_sample(name, sample, require, coverage):
 
 def check_readable(name, sample, require):
     for node in sample["nodes"]:
-        left, _, width, _ = node["box"]
-        name_left, _, name_width, _ = node["nameBox"]
+        left, top, width, height = node["box"]
+        name_left, name_top, name_width, name_height = node["nameBox"]
         clip_left, clip_top, clip_width, clip_height = node["clipBox"]
         ok = (node["visibility"] == "visible" and node["name"] == THREADS[node["id"]] and node["nameFits"]
               and name_left >= left - 0.5 and name_left + name_width <= left + width + 0.5
+              and name_top >= top - 0.5 and name_top + name_height <= top + height + 0.5
               and node["word"] == "Keep" and len(node["wordRects"]) == 1)
         if ok:
             word_left, word_top, word_width, word_height = node["wordRects"][0]
