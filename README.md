@@ -56,6 +56,8 @@ Codex’s question form stays in the Codex session. See [optional setup](#option
 
 Keep the studio on a second screen while you work. When a call appears, tap it to see the full question or the reason Codex gave for a command approval. Go back to the session that sent it to answer or approve. Use the [sound button](#read-the-studio) if you want to hear calls while looking elsewhere.
 
+Calls appear oldest first. If the front desk fills up, the rest wait at their desks. When a coordinator follows a call, the studio keeps space beside the caller so the card stays in place during the visit.
+
 ![A pal at the front desk asks whether to keep the crater photo on phones or make room for the sign-up button](docs/question.png)
 
 *Tap the yellow call card to read the whole question.*
