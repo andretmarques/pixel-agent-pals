@@ -914,7 +914,7 @@ def build_snapshot():
     accepted.stamps = {(parent, child): reports[parent, child] for child, parent in transfers.items()}
     for child, parent in transfers.items():
         a = roots[parent]
-        a["subagents"].append({key: roots[child][key] for key in ("id", "name", "family", "model", "effort", "state")})
+        a["subagents"].append({key: roots[child][key] for key in ("id", "name", "family", "model", "effort", "state")} | {"crossHost": True})
     for parent in set(transfers.values()):
         a = roots[parent]
         a["subagents"].sort(key=lambda h: (h["name"], h["id"]))

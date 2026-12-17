@@ -498,7 +498,7 @@ def test_recovery_sound():
     refresh = source[source.index("let busy = false"):source.index("addEventListener('resize', render);")]
     script = """
 const assert = require('node:assert/strict');
-const document = {hidden: false}, art = {isRobot: (family) => family.startsWith('codex')};
+const document = {hidden: false};
 const TV = true, FINISHED = 'done', lost = {};
 const $ = () => lost, render = () => {}, direct = () => {}, labels = () => {};
 const withLeavers = (next) => next;
@@ -508,59 +508,70 @@ const chime = (kind = 'waiting') => alerts.push(kind), spotlight = (id) => spotl
 const everyone = () => data.rooms.flatMap((r) => r.agents);
 const queue = () => everyone().filter((a) => a.state === 'Needs you');
 const get = async () => ({ok: true, json: async () => next});
+let claudeFamily, codexFamily;
+const claudeDesk = (fields) => ({family: claudeFamily, action: 'claude', ...fields});
 const send = async (codex = {}, claude = [], extra = {}) => {
-  next = {now: 1, rooms: [{agents: [{id: 'desk', family: 'codex-sol', ...codex}, ...claude]}], ...extra};
+  next = {now: 1, rooms: [{agents: [{id: 'desk', family: codexFamily, action: 'codex', ...codex}, ...claude]}], ...extra};
   await refresh();
 };
 """ + refresh + """
 (async () => {
-  for (const empty of [false, true]) for (const kind of [null, 'waiting', 'done']) {
-    for (const flag of [{}, {claudePending: false}, {claudePending: 'false'}, {claudePending: 1}]) {
-      waitingBefore = doneBefore = null;
-      alerts.length = spotlights.length = 0;
-      await send({}, [], {claudePending: true});
-      await send({}, [], {claudePending: true});
-      if (empty) await send();
-      const codex = kind === 'waiting' ? {state: 'Needs you'} : {done: kind === 'done'};
-      const returning = [{id: 'finished', family: 'opus', done: true},
-                         {id: 'waiting', family: 'sonnet', state: 'Needs you'}];
-      await send(codex, returning, flag);
-      assert.equal(claudeReturning, false, JSON.stringify(flag));
-      await send(codex, returning);
-      assert.deepEqual(alerts, kind ? [kind] : []);
-      assert.deepEqual(spotlights, kind ? ['desk'] : []);
-      await send(codex, [{id: 'finished', family: 'opus'}]);
-      await send(codex, [{id: 'finished', family: 'opus', done: true}]);
-      assert.deepEqual(alerts.slice(-1), ['done']);
-      assert.deepEqual(spotlights.slice(-1), ['finished']);
-      await send({}, [], flag);
-      assert.equal(claudeReturning, false);
-      await send({}, [{id: 'waiting', family: 'sonnet', state: 'Needs you'}], flag);
-      assert.deepEqual(alerts, [...(kind ? [kind] : []), 'done', 'waiting']);
-      assert.deepEqual(spotlights.slice(-1), ['waiting']);
+  for ([claudeFamily, codexFamily] of [['opus', 'codex-luna'], ['codex-luna', 'opus']]) {
+    const coordinator = claudeDesk({id: 'team', team: [], family: 'opus'});
+    for (const empty of [false, true]) for (const kind of [null, 'waiting', 'done']) {
+      for (const flag of [{}, {claudePending: false}, {claudePending: 'false'}, {claudePending: 1}]) {
+        waitingBefore = doneBefore = null;
+        alerts.length = spotlights.length = 0;
+        await send({}, [], {claudePending: true});
+        await send({}, [claudeDesk({id: 'pending', state: 'Needs you', done: true})], {claudePending: true});
+        assert.deepEqual({alerts, spotlights}, {alerts: [], spotlights: []}, 'pending Claude is silent');
+        if (empty) {
+          await send();
+          assert.equal(claudeReturning, true, 'empty frame keeps recovery armed');
+          await send({}, [coordinator]);
+          assert.equal(claudeReturning, true, 'coordinator-only frame keeps recovery armed');
+        }
+        const codex = kind === 'waiting' ? {state: 'Needs you'} : {done: kind === 'done'};
+        const returning = [claudeDesk({id: 'finished', done: true}),
+                           claudeDesk({id: 'waiting', state: 'Needs you'})];
+        await send(codex, returning, flag);
+        assert.equal(claudeReturning, false, JSON.stringify(flag));
+        await send(codex, returning);
+        assert.deepEqual(alerts, kind ? [kind] : []);
+        assert.deepEqual(spotlights, kind ? ['desk'] : []);
+        await send(codex, [claudeDesk({id: 'finished'})]);
+        await send(codex, [claudeDesk({id: 'finished', done: true})]);
+        assert.deepEqual(alerts.slice(-1), ['done']);
+        assert.deepEqual(spotlights.slice(-1), ['finished']);
+        await send({}, [], flag);
+        assert.equal(claudeReturning, false);
+        await send({}, [claudeDesk({id: 'waiting', state: 'Needs you'})], flag);
+        assert.deepEqual(alerts, [...(kind ? [kind] : []), 'done', 'waiting']);
+        assert.deepEqual(spotlights.slice(-1), ['waiting']);
+      }
     }
+    waitingBefore = doneBefore = null;
+    alerts.length = spotlights.length = 0;
+    const pending = {claudePending: true};
+    const parent = claudeDesk({id: 'retained'});
+    const helper = {id: 'helper', family: codexFamily, state: 'Working', crossHost: true};
+    const attached = {...parent, state: 'Waiting', subagents: [helper]};
+    await send({state: 'Working'}, [attached]);
+    await send({state: 'Working'}, [attached], pending);
+    await send({state: 'Working'}, [{...parent, state: 'Idle', done: true, subagents: []},
+                                    {...helper, action: 'codex'}], pending);
+    assert.deepEqual({alerts, spotlights}, {alerts: [], spotlights: []}, 'retained Claude helper expiry');
+    await send({state: 'Working'});
+    await send({state: 'Working'}, [coordinator]);
+    const returner = claudeDesk({id: 'returner'});
+    await send({state: 'Idle', done: true}, [{...returner, state: 'Needs you'}]);
+    assert.deepEqual({alerts, spotlights}, {alerts: ['done'], spotlights: ['desk']}, 'same-frame recovery');
+    await send({state: 'Idle', done: true}, [{...returner, state: 'Working'}]);
+    assert.deepEqual({alerts, spotlights}, {alerts: ['done'], spotlights: ['desk']}, 'working again');
+    await send({state: 'Idle', done: true}, [{...returner, state: 'Needs you'}]);
+    assert.deepEqual({alerts, spotlights}, {alerts: ['done', 'waiting'], spotlights: ['desk', 'returner']},
+                     'fresh Claude question');
   }
-  waitingBefore = doneBefore = null;
-  alerts.length = spotlights.length = 0;
-  const pending = {claudePending: true};
-  const parent = {id: 'retained', family: 'opus'};
-  const helper = {id: 'helper', family: 'codex-sol', state: 'Working'};
-  const attached = {...parent, state: 'Waiting', subagents: [helper]};
-  await send({state: 'Working'}, [attached]);
-  await send({state: 'Working'}, [attached], pending);
-  await send({state: 'Working'}, [{...parent, state: 'Idle', done: true, subagents: []}, helper], pending);
-  const expiry = {alerts: alerts.splice(0), spotlights: spotlights.splice(0)};
-
-  await send({state: 'Working'}); // An empty Claude frame still leaves recovery pending.
-  const returner = {id: 'returner', family: 'sonnet'};
-  await send({state: 'Idle', done: true}, [{...returner, state: 'Needs you'}]);
-  assert.deepEqual({alerts, spotlights}, {alerts: ['done'], spotlights: ['desk']}, 'same-frame recovery');
-  await send({state: 'Idle', done: true}, [{...returner, state: 'Working'}]);
-  assert.deepEqual({alerts, spotlights}, {alerts: ['done'], spotlights: ['desk']}, 'working again');
-  await send({state: 'Idle', done: true}, [{...returner, state: 'Needs you'}]);
-  assert.deepEqual({alerts, spotlights}, {alerts: ['done', 'waiting'], spotlights: ['desk', 'returner']},
-                   'fresh Claude question');
-  assert.deepEqual(expiry, {alerts: [], spotlights: []}, 'retained Claude helper expiry');
 })().catch((error) => { console.error(error); process.exitCode = 1; });
 """
     result = subprocess.run([node, "-e", script], capture_output=True, text=True, timeout=10)

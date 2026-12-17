@@ -252,6 +252,16 @@ HELPER_KEYS = {"id", "name", "family", "model", "effort", "state"}
 NOW = 1_790_000_060
 
 
+def assert_helpers(rows, transferred_id):
+    marked = [h["id"] for h in rows if "crossHost" in h]
+    assert marked == ([] if transferred_id is None else [transferred_id]), (transferred_id, rows)
+    for h in rows:
+        if h["id"] == transferred_id:
+            assert h["crossHost"] is True and set(h) == HELPER_KEYS | {"crossHost"}, h
+        else:
+            assert set(h) == HELPER_KEYS, h
+
+
 def desks(state):
     return {a["id"]: a for room in state["rooms"] for a in room["agents"]}
 
@@ -319,6 +329,8 @@ def test_mixed_desks():
             previous = ordinary[sid(parent)]
             expected = {key: ordinary[sid(child)][key] for key in HELPER_KEYS}
             helpers = attached[sid(parent)]["subagents"]
+            assert_helpers(helpers, sid(child))
+            expected["crossHost"] = True
             assert helpers == sorted([*previous["subagents"], expected], key=lambda h: h["name"])
             assert agents.detail(sid(parent))["subagents"] == helpers
             assert agents.detail(sid(child)) is None
@@ -425,6 +437,9 @@ def test_mixed_publication():
         kept = copy.deepcopy(old)
         panels = {sid(p): copy.deepcopy(agents.detail(sid(p))["subagents"]) for p in (CP, XP)}
         assert all(len(helpers) == 2 for helpers in panels.values())
+        for endpoint, child in ((CP, XC), (XP, CC)):
+            assert_helpers(panels[sid(endpoint)], sid(child))
+            assert desks(old)[sid(endpoint)]["subagents"] == panels[sid(endpoint)]
         f.path.unlink()
         f.native.unlink()
         transcript(f.root, "recipes", parent, [
@@ -503,7 +518,9 @@ def test_mixed_privacy():
 
         server.refresh()
         status, public = fetch("GET", f"/{key}/state.json")
-        assert status == 200 and set(desks(json.loads(public))) == {sid(CP), sid(XP), "control"}
+        published = desks(json.loads(public))
+        assert status == 200 and set(published) == {sid(CP), sid(XP), "control"}
+        assert fetch("GET", "/wrong-key/state.json")[0] == 404
         assert b"codex://" not in public
         for parent, child in ((CP, XC), (XP, CC)):
             status, panel = fetch("GET", f"/{key}/agent/{sid(parent)}.json")
@@ -511,7 +528,8 @@ def test_mixed_privacy():
             detail = json.loads(panel)
             assert detail["link"] == ("codex://threads/" + sid(XP) if parent == XP else None)
             assert detail["action"] == ("codex" if parent == XP else "claude")
-            assert set(next(h for h in detail["subagents"] if h["id"] == sid(child))) == HELPER_KEYS
+            assert_helpers(detail["subagents"], sid(child))
+            assert detail["subagents"] == published[sid(parent)]["subagents"]
             assert fetch("GET", f"/{key}/agent/{sid(child)}.json")[0] == 404
             assert fetch("GET", f"/wrong-key/agent/{sid(parent)}.json")[0] == 404
             public += panel
@@ -536,7 +554,7 @@ def test_mixed_privacy():
         assert b"child.py" not in rows
         for marker in (b"CHILD-MESSAGE", b"TOOL-MARKER", b"PATH-MARKER", b"CREDENTIAL-MARKER", CP.encode(), XC.encode(), XP.encode(), CC.encode()):
             assert marker not in public
-        assert b"codex://" not in rows
+        assert b"codex://" not in rows and b"crossHost" not in rows and b"crossHost" not in report
         assert b"CREDENTIAL-MARKER" not in rows and b"TOOL-MARKER" not in rows and b"CHILD-MESSAGE" not in rows
 
 
@@ -547,5 +565,11 @@ def test_mixed_demo():
             for i, name, model, effort in ((5, "Tess", "Codex Luna", "low"), (10, "Bea", "Sonnet 5.5", "high")):
                 helpers = seated[f"demo-{i}"]["subagents"]
                 assert [(h["name"], h["model"], h["effort"]) for h in helpers] == ([(name, model, effort)] if 20 <= when < 40 else [])
+                assert_helpers(helpers, "h0" if 20 <= when < 40 else None)
                 assert demo.detail(f"demo-{i}")["subagents"] == helpers
+            for agent in seated.values():
+                if agent["id"] in ("demo-5", "demo-10"):
+                    continue
+                assert_helpers(agent["subagents"], None)
+                assert demo.detail(agent["id"])["subagents"] == agent["subagents"]
             assert seated["demo-6"]["subagents"][0]["name"] == "Pip"

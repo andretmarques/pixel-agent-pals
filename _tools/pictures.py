@@ -243,6 +243,7 @@ class RecipeGallery:
                    "activity": APPROVAL if self.asking else "Editing units.py"}
             cards = {**claude, "activity": "Check the recipe cards", "subagents": []}
             helper = {**codex["subagents"][0], "name": "Pip", "family": "haiku", "model": demo.MODELS["haiku"]}
+            helper.pop("crossHost", None)
             labels = {**claude, "id": "recipe-labels", "name": "Label recipe cards", "activity": "Check the labels",
                       "subagents": [helper]}
             units = {**codex, "id": "recipe-units", "name": "Check oven settings", "activity": "Compare temperatures",
@@ -254,9 +255,9 @@ class RecipeGallery:
             if parent is codex:
                 panel.update(id=RECIPE_THREAD, family="codex-astra", model=demo.MODELS["codex-astra"], pulls=[RECIPE_PULL])
             helper, = parent["subagents"]
-            panel.update(name=RECIPE_TITLE, activity="Check the recipe cards",
-                         subagents=[{**helper, "name": "Pip", "family": family,
-                                     "model": demo.MODELS[family], "effort": "low"}])
+            pip = {**helper, "name": "Pip", "family": family, "model": demo.MODELS[family], "effort": "low"}
+            pip.pop("crossHost", None)
+            panel.update(name=RECIPE_TITLE, activity="Check the recipe cards", subagents=[pip])
             rows = [(panel, parent)]
         day = next(p for p in state["today"]["projects"] if p["project"] == "recipe-box")
         by_identity = {(row["name"], row["family"]): row for row in day["agents"]}
@@ -288,6 +289,29 @@ def recipe_page(open_page, width, height, ids, **options):
     state = response.json()
     assert not state.get("error"), state
     assert [(room["project"], [a["id"] for a in room["agents"]]) for room in state["rooms"]] == [("recipe-box", ids)]
+    expected = {
+        "claude": {"demo-5": ("Pip", "Haiku 5.5", "low", False)},
+        "codex": {RECIPE_THREAD: ("Pip", "Codex Luna", "low", False)},
+        "mixed": {"demo-5": ("Tess", "Codex Luna", "low", True), "demo-10": ("Bea", "Sonnet 5.5", "high", True)},
+        "approval": {"recipe-labels": ("Pip", "Haiku 5.5", "high", False)},
+    }[server.source.scene]
+    for row in state["rooms"][0]["agents"]:
+        helpers = row["subagents"]
+        if row["id"] in expected:
+            name, model, effort, transferred = expected[row["id"]]
+            helper, = helpers
+            keys = {"id", "name", "family", "model", "effort", "state"}
+            if transferred:
+                keys.add("crossHost")
+                assert helper.get("crossHost") is True, helper
+            assert set(helper) == keys, helper
+            assert (helper["id"], helper["name"], helper["model"], helper["effort"], helper["state"]) == (
+                "h0", name, model, effort, "Working"), helper
+        else:
+            assert not helpers, row
+        detail = page.request.get(URL + f"agent/{row['id']}.json")
+        assert detail.ok, detail.status
+        assert detail.json()["subagents"] == helpers, row["id"]
     return page
 
 

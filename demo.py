@@ -29,19 +29,17 @@ CAST = [
     ("plant-diary", "Sort the photo album", "codex-luna", "low", 4, 4, 3, [(0, "Idle", "")]),
     ("recipe-box", "Convert cups to grams", "codex", "medium", 2, 3, 5, [(0, "Working", "Editing units.py")]),
 ]
-ROBOTS = CAST[6:]
 # Seconds worked so far today by project and agent; the totals are summed from these rows.
 DAY = {"moonbase-app": [("Build the launch countdown", "opus", 8640), ("Fix the landing page on phones", "sonnet", 3240)],
        "pocket-synth": [("Design the new sound engine", "fable", 5760), ("Rename the presets", "haiku", 720)],
        "recipe-box": [("Import grandma's recipes", "sonnet", 3240)]}
-for project, name, family, _, _, _, minutes, _ in ROBOTS:
-    DAY.setdefault(project, []).append((name, family, minutes * 60))
-TODAY = {"projects": sorted(({"project": p, "seconds": sum(s for *_, s in rows), "agents": [{"name": n, "family": f, "seconds": s} for n, f, s in rows]}
-                             for p, rows in DAY.items()), key=lambda p: -p["seconds"])}
-TODAY["seconds"] = sum(p["seconds"] for p in TODAY["projects"])
 CONTEXT = [0.42, 0.18, 0.86, 0.07, 0.3, 0.55]  # how full each agent's context window is
 PULLS = {0: ["https://github.com/example/moonbase-app/pull/42"], 2: ["https://github.com/example/pocket-synth/pull/7", "https://github.com/example/pocket-synth/pull/5"]}
 TOKENS = {"moonbase-app": 2_480_000, "pocket-synth": 1_960_000, "recipe-box": 640_000}
+
+
+def _is_codex(family: str) -> bool:
+    return family == "codex" or family.startswith("codex-")
 
 
 def _agent(index, now):
@@ -53,31 +51,40 @@ def _agent(index, now):
     helpers = [("Pip", "codex-luna", "low")] if index == 6 else []
     if index == 0 and into < 70:
         helpers = HELPERS
+    transfer = {}
     if 20 <= into < 40:
         if index == 5:
             helpers = [("Tess", "codex-luna", "low")]
+            transfer = {"crossHost": True}
         elif index == 10:
             helpers = [("Bea", "sonnet", "high")]
-    robot = CAST[index] in ROBOTS
-    context = None if robot else CONTEXT[index] if index < len(CONTEXT) else 0.25
+            transfer = {"crossHost": True}
+    is_codex = _is_codex(family)
+    context = None if is_codex else CONTEXT[index] if index < len(CONTEXT) else 0.25
     return {"id": f"demo-{index}", "name": name, "family": family, "model": MODELS[family], "effort": effort, "state": "Idle" if home else state, "activity": activity,
             "done": mark == "done", "context": context, "trouble": mark == "trouble", "pulls": PULLS.get(index, []),
             "progress": [min(total, done + (working and into >= 30)), total], "since": now - minutes * 60 - (into - began if home else 0) if working or home else now - into + began - 60,
-            "link": None if robot else "https://claude.ai/code", "action": "codex" if robot else "claude",
-            "subagents": [{"id": f"h{i}", "name": n, "family": f, "model": MODELS[f], "effort": e, "state": "Working"} for i, (n, f, e) in enumerate(helpers)],
+            "link": None if is_codex else "https://claude.ai/code", "action": "codex" if is_codex else "claude",
+            "subagents": [{"id": f"h{i}", "name": n, "family": f, "model": MODELS[f], "effort": e, "state": "Working", **transfer} for i, (n, f, e) in enumerate(helpers)],
             "lead": lead[0] if lead else None, "team": None}
 
 
 def today(now):
     """The day's work, with each agent's stretches laid out so they end now: the newest first, an hour's break between them."""
-    out = {**TODAY, "projects": []}
-    for p in TODAY["projects"]:
+    day = {project: rows.copy() for project, rows in DAY.items()}
+    for project, name, family, _, _, _, minutes, *_ in CAST:
+        if _is_codex(family):
+            day.setdefault(project, []).append((name, family, minutes * 60))
+    projects = []
+    for project, rows in day.items():
         agents = []
-        for k, a in enumerate(p["agents"]):
-            end, first = now - 1200 * k, a["seconds"] // 2
-            agents.append({**a, "spans": [[int(end - 3 * 3600 - first), int(end - 3 * 3600)], [int(end - (a["seconds"] - first)), int(end)]]})
-        out["projects"].append({**p, "agents": agents})
-    return out
+        for k, (name, family, seconds) in enumerate(rows):
+            end, first = now - 1200 * k, seconds // 2
+            agents.append({"name": name, "family": family, "seconds": seconds,
+                           "spans": [[int(end - 3 * 3600 - first), int(end - 3 * 3600)], [int(end - (seconds - first)), int(end)]]})
+        projects.append({"project": project, "seconds": sum(a["seconds"] for a in agents), "agents": agents})
+    projects.sort(key=lambda p: -p["seconds"])
+    return {"projects": projects, "seconds": sum(p["seconds"] for p in projects)}
 
 
 def snapshot():
@@ -119,7 +126,7 @@ def detail(agent_id):
     for i, (_, _, _, _, _, _, _, story, *_) in enumerate(CAST):
         if agent_id == f"demo-{i}":
             agent = _agent(i, now)
-            if CAST[i] in ROBOTS:
+            if agent["action"] == "codex":
                 steps = ["Running checks", "Editing routes.py"] if i == 6 else []
                 return {**agent, "steps": steps, "message": "The river route avoids the steepest hill." if i == 6 else None,
                         **(recipe_text("codex") if i == 10 else {})}

@@ -39,7 +39,6 @@ const BODIES = new Map([
   ['codex', ROBOT],
 ]);
 const bodyFor = (family) => BODIES.get(family) ?? STANDARD;
-export const isRobot = (family) => bodyFor(family) === ROBOT;
 
 const HATS = {
   fable: ['........AA..', '.......AAA..', '......AAaA..', '.....AAAA...', '....AaAAAA..', '...AAAAAAA..', '.AAAAAAAAAA.'],
