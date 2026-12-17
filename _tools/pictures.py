@@ -6,6 +6,10 @@ Pictures are made in a work folder and copied to docs/ only when their bytes dif
 docs/pictures.json records what they were made from. Run the same command with `stills` to remake
 the still gallery, including all four recipe PNGs, without changing the GIFs, opening still,
 social image or manifest. The `hero` argument remakes only the three opening assets.
+
+If Chromium cannot start its helper processes, append `--single-process`, also after `stills` or
+`hero`. Use this option only for the trusted local demo. Each page starts a new browser, so
+capture takes longer.
 """
 import shutil, subprocess, sys, tempfile, threading
 from contextlib import ExitStack, closing, contextmanager
@@ -81,8 +85,28 @@ def demo_server():
                 thread.join()
 
 
-def new_page(browser, **options):
-    page = browser.new_page(**options)
+@contextmanager
+def page_factory(chromium, single_process):
+    args = ["--disable-gpu", "--disable-lcd-text"]
+    if single_process:
+        args += ["--single-process", "--no-zygote"]
+    with ExitStack() as browsers:
+        def launch():
+            return browsers.enter_context(closing(chromium.launch(channel="chromium", args=args)))
+
+        if single_process:
+            def open_page(**options):
+                browsers.close()
+                check_resources()
+                return launch().new_page(**options)
+
+            yield open_page
+        else:
+            yield launch().new_page
+
+
+def new_page(open_page, **options):
+    page = open_page(**options)
     origin = urlsplit(URL).netloc
 
     def resource_name(url):
@@ -131,9 +155,9 @@ def settle(page, seconds=0.0, hour=10):
         f.evaluate("n => { for (let i = 0; i < n; i++) step(100); }", int(seconds * 10) + 2)
 
 
-def studio(browser, width, height, second, hour=10, scale=2, **options):
+def studio(open_page, width, height, second, hour=10, scale=2, **options):
     """A studio where everyone already is where they belong at that second."""
-    page = new_page(browser, viewport={"width": width, "height": height}, device_scale_factor=scale, **options)
+    page = new_page(open_page, viewport={"width": width, "height": height}, device_scale_factor=scale, **options)
     page.add_init_script(FROZEN)
     at(second)
     page.goto(URL)
@@ -142,8 +166,8 @@ def studio(browser, width, height, second, hour=10, scale=2, **options):
     return page
 
 
-def scene(browser, name, scale=1.5):
-    page = new_page(browser, viewport={"width": 1280, "height": 900}, device_scale_factor=scale)
+def scene(open_page, name, scale=1.5):
+    page = new_page(open_page, viewport={"width": 1280, "height": 900}, device_scale_factor=scale)
     page.add_init_script(FROZEN)
     page.route("**/pictures.html", lambda r: r.fulfill(path=ROOT / "_tools/pictures.html", content_type="text/html"))
     page.route("**/shot-*.png", lambda r: r.fulfill(path=work / r.request.url.rsplit("/", 1)[1]))
@@ -162,9 +186,9 @@ def scene(browser, name, scale=1.5):
     return page
 
 
-def hero(browser):
+def hero(open_page):
     at(8)
-    page = scene(browser, "hero")
+    page = scene(open_page, "hero")
     settle(page, 12)
     if len(page.frames) != 3:
         raise RuntimeError("Gallery hero needs both studio frames")
@@ -257,8 +281,8 @@ class RecipeGallery:
         return None
 
 
-def recipe_page(browser, width, height, ids, **options):
-    page = studio(browser, width, height, 25, reduced_motion="no-preference", **options)
+def recipe_page(open_page, width, height, ids, **options):
+    page = studio(open_page, width, height, 25, reduced_motion="no-preference", **options)
     response = page.request.get(URL + "state.json")
     assert response.ok, response.status
     state = response.json()
@@ -267,10 +291,10 @@ def recipe_page(browser, width, height, ids, **options):
     return page
 
 
-def recipe_panel(browser, scene, agent_id, model, helper_model, name):
+def recipe_panel(open_page, scene, agent_id, model, helper_model, name):
     server.source = RecipeGallery(scene)
     height = 960 if scene == "codex" else 720
-    page = recipe_page(browser, 944, height + 56, [agent_id])
+    page = recipe_page(open_page, 944, height + 56, [agent_id])
     page.locator(f'.plate[data-open="{agent_id}"]').click()
     panel = page.get_by_role("dialog")
     panel.get_by_role("heading", name=demo.RECIPE_TITLE, exact=True).wait_for()
@@ -307,9 +331,9 @@ def recipe_panel(browser, scene, agent_id, model, helper_model, name):
     page.close()
 
 
-def reciprocal_room(browser):
+def reciprocal_room(open_page):
     server.source = RecipeGallery("mixed")
-    page = recipe_page(browser, 550, 630, ["demo-10", "demo-5"])
+    page = recipe_page(open_page, 550, 630, ["demo-10", "demo-5"])
     room = page.locator(".rooms section").filter(has=page.get_by_role("heading", name="recipe-box", exact=True))
     bottoms = []
     for agent_id, name, model in (("demo-5", "Tess", "Luna"), ("demo-10", "Bea", "Sonnet")):
@@ -325,11 +349,11 @@ def reciprocal_room(browser):
     page.close()
 
 
-def approval_clip(browser, animate):
+def approval_clip(open_page, animate):
     source = server.source = RecipeGallery("approval")
     sol = "demo-10"
     # Use a narrower viewport to keep call text readable when the README scales the image.
-    page = recipe_page(browser, 708, 492, [sol, "demo-5", "recipe-labels", "recipe-units"], scale=4 / 3)
+    page = recipe_page(open_page, 708, 492, [sol, "demo-5", "recipe-labels", "recipe-units"], scale=4 / 3)
     seat = page.locator(f'.bubble[data-for="{sol}"]')
     call = page.locator(f'.call[data-for="{sol}"]')
     frames, fps = work / "approval", 8
@@ -397,13 +421,13 @@ def approval_clip(browser, animate):
     page.close()
 
 
-def recipe_gallery(browser, animate):
+def recipe_gallery(open_page, animate):
     clock, source = demo.clock, server.source
     try:
-        recipe_panel(browser, "claude", "demo-5", demo.MODELS["sonnet"], demo.MODELS["haiku"], "claude-details.png")
-        recipe_panel(browser, "codex", RECIPE_THREAD, "Astra", "Luna", "details.png")
-        reciprocal_room(browser)
-        approval_clip(browser, animate)
+        recipe_panel(open_page, "claude", "demo-5", demo.MODELS["sonnet"], demo.MODELS["haiku"], "claude-details.png")
+        recipe_panel(open_page, "codex", RECIPE_THREAD, "Astra", "Luna", "details.png")
+        reciprocal_room(open_page)
+        approval_clip(open_page, animate)
     finally:
         demo.clock, server.source = clock, source
         server.refresh()
@@ -411,15 +435,14 @@ def recipe_gallery(browser, animate):
 
 def main():
     OUT.mkdir()
-    only = sys.argv[1:]
-    with sync_playwright() as p, closing(p.chromium.launch(
-        channel="chromium", args=["--disable-gpu", "--disable-lcd-text"]
-    )) as browser:
+    single_process = "--single-process" in sys.argv[1:]
+    only = [arg for arg in sys.argv[1:] if arg != "--single-process"]
+    with sync_playwright() as p, page_factory(p.chromium, single_process) as open_page:
         save = lambda page, name, **k: page.screenshot(path=OUT / f"{name}.png", **k)
         if not only or "stills" in only:
             for name, hour in (("day", 10), ("evening", 20), ("night", 23)):
-                studio(browser, 1180, 820, 6, hour).screenshot(path=work / f"shot-{name}.png")
-            page = studio(browser, 1180, 820, 25)
+                studio(open_page, 1180, 820, 6, hour).screenshot(path=work / f"shot-{name}.png")
+            page = studio(open_page, 1180, 820, 25)
             save(page, "question")
             few = demo.CAST
             demo.CAST = few + CROWD
@@ -431,26 +454,26 @@ def main():
             }
             for i, question in questions.items():
                 demo.CAST[i] = (*few[i][:7], [(0, "Needs you", question)])
-            crowd = studio(browser, 1180, 820, 25)
+            crowd = studio(open_page, 1180, 820, 25)
             state = crowd.request.get(URL + "state.json").json()
             assert sum(a["state"] == "Needs you" for room in state["rooms"] for a in room["agents"]) == 6
             assert crowd.locator(".corner.compact .board").is_visible()
             save(crowd, "crowd")
             demo.CAST = few + TEAM
-            team = studio(browser, 1180, 820, 6)
+            team = studio(open_page, 1180, 820, 6)
             team.click('[data-open="chan_01DemoLibrary"]')
             team.wait_for_timeout(500)
             save(team, "team")
             demo.CAST = few
-            page = studio(browser, 1180, 820, 50)  # two have gone home; the sign at the front desk opens the list
+            page = studio(open_page, 1180, 820, 50)  # two have gone home; the sign at the front desk opens the list
             page.click(".gone")
             page.wait_for_timeout(500)
             save(page, "home")
-            page = studio(browser, 1180, 820, 50)
+            page = studio(open_page, 1180, 820, 50)
             page.click(".board")
             page.wait_for_timeout(500)
             save(page, "today")
-            phone = studio(browser, 390, 844, 25)
+            phone = studio(open_page, 390, 844, 25)
             phone.screenshot(path=work / "shot-front.png")
             phone.evaluate("scrollTo(0, document.querySelector('.rooms section').getBoundingClientRect().top + scrollY + 660)")
             phone.screenshot(path=work / "shot-room.png")
@@ -459,9 +482,9 @@ def main():
             phone.wait_for_timeout(500)
             phone.screenshot(path=work / "shot-panel.png")
             for name in ("light", "cast", "phones"):
-                page = scene(browser, name)
+                page = scene(open_page, name)
                 page.locator(f"#{name}").screenshot(path=OUT / f"{name}.png")
-            page = new_page(browser, viewport={"width": 1180, "height": 820}, device_scale_factor=1.5)
+            page = new_page(open_page, viewport={"width": 1180, "height": 820}, device_scale_factor=1.5)
             page.add_init_script(FROZEN)
             page.goto(URL + "scan")
             check_stylesheet(page.main_frame)
@@ -469,10 +492,11 @@ def main():
             page.evaluate("for (let i = 0; i < 20; i++) step(100)")
             save(page, "scan")
         if not only or "hero" in only:
-            hero(browser)
+            hero(open_page)
         if not only or "stills" in only:
-            recipe_gallery(browser, animate=not only)
+            recipe_gallery(open_page, animate=not only)
         check_resources()
+    check_resources()
     DOCS.mkdir(exist_ok=True)
     for made in sorted(OUT.iterdir()):
         if not (DOCS / made.name).exists() or (DOCS / made.name).read_bytes() != made.read_bytes():
