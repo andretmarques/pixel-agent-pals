@@ -863,3 +863,138 @@ def check_coordinator_buttons(page, rows, require):
     today.click()
     require(page.locator("#panel-name").text_content() == "Today", "coordinator-today", "Today did not open")
     page.keyboard.press("Escape")
+
+PANEL_ACCESSOR = """
+const panels = window.panelFixture = {
+    closes: [], shows: [],
+    plate: id => document.querySelector(`.plate[data-open="${id}"]`),
+    state: () => [openId, panelRequest, panelFloor, panel.open, opener && opener === panels.plate(openId)],
+    view: () => [panels.detail(), document.activeElement === panel.querySelector('.close')],
+    detail() {
+        const section = name => [...panel.querySelectorAll('section')].find(s => s.firstChild.textContent === name);
+        const said = name => section(name)?.querySelector('.said')?.textContent ?? null;
+        return [panel.querySelector('#panel-name')?.textContent ?? null, said('Working on'), said('Last message'),
+            [...(section('Recent steps')?.querySelectorAll('ol li') ?? [])].map(li => li.textContent)];
+    },
+    reopen(id) {
+        panel.querySelector('.close').click();
+        const closed = !panel.open, target = panels.plate(id);
+        target.focus();
+        target.click();
+        return [closed, panels.closes.length, panels.state(), panels.detail()];
+    },
+    hook(path, handle) {
+        const original = get;
+        get = async url => {
+            if (url !== path) return original(url);
+            get = original;
+            const response = await original(url), json = response.json.bind(response);
+            response.json = async () => handle(await json());
+            return response;
+        };
+    }
+};
+const showDesk = showPanel;
+showPanel = id => {
+    const pending = showDesk(id);
+    panels.shows.push(pending);
+    return pending;
+};
+panel.addEventListener('close', event => panels.closes.push([event.isTrusted, panels.state()]));
+"""
+
+
+def panel_response(page, url, detail, action, require, *, parked=False):
+    address = f"{url}agent/{detail['id']}.json"
+    def deliver(route):
+        try:
+            if parked:
+                page.wait_for_function("() => panelFixture.closes.length === 1", polling=25)
+        finally:
+            route.fulfill(json=detail)
+
+    page.route(address, deliver, times=1)
+    with page.expect_response(address) as receipt:
+        result = action()
+    response = receipt.value
+    require(response.url == address and response.request.method == "GET"
+            and response.request.resource_type == "fetch" and response.status == 200 and response.json() == detail,
+            "panel-receipt", f"{detail['id']}: {detail['title']} receipt mismatch")
+    return result
+
+
+def check_panel_refresh(page, require):
+    before, during, count = page.evaluate("""async () => {
+        let closed;
+        panelFixture.hook('state.json', body => {
+            document.querySelector('.panel .close').click();
+            closed = panelFixture.state();
+            return body;
+        });
+        await studioLayout.refresh();
+        const refreshed = panelFixture.state();
+        await Promise.all(panelFixture.shows);
+        return [closed, refreshed, panelFixture.shows.length];
+    }""")
+    page.wait_for_function("() => panelFixture.closes.length === 1", polling=25)
+    after = page.evaluate("() => panelFixture.closes[0]")
+    require(before == during == ["0-0", 2, 2, False, True]
+            and after == [True, [None, 3, 3, False, None]] and count == 2,
+            "panel-refresh", f"0-0 dismissed refresh: closed={before}, refreshed={during}, close={after}, details={count}")
+
+
+def check_panel_reopen(browser, url, base, scene, require, measure, coverage):
+    modes = ("same", "different", "same-stale", "different-stale", "dismissed-refresh")
+    cases, measured = list(product(((820, 900), (390, 844)), modes)), []
+    state = bubble_fixture(dict(rooms=1, desks=2, activity="short", mode="questions"), base)
+    first, second = state["rooms"][0]["agents"]
+    for (width, height), mode in cases:
+        case = dict(width=width, height=height, percent=200, accessor=PANEL_ACCESSOR)
+        with measure(f"panel-{mode}-{width}x{height}"), scene(browser, url, case, state) as (page, _, _errors):
+            target = second if mode.startswith("different") else first
+            aid, stale, refresh = target["id"], mode.endswith("-stale"), mode == "dismissed-refresh"
+            old, new = (dict(row, title=f"Title {label}", request=f"Request {label}", message=f"Reply {label}",
+                             steps=[f"First {label}", f"Second {label}"])
+                        for row, label in ((first, "0-0 old"), (target, f"{aid} new")))
+            fields = ("title", "request", "message", "steps")
+            requests = []
+            page.on("request", lambda request: requests.append(request.url) if "/agent/" in request.url else None)
+            try:
+                if stale:
+                    page.evaluate("""() => {
+                        const gate = new Promise(resolve => { panelFixture.release = resolve; });
+                        panelFixture.hook('agent/0-0.json', body => {
+                            panelFixture.parked = true;
+                            return gate.then(() => body);
+                        });
+                    }""")
+                panel_response(page, url, old, page.locator('.plate[data-open="0-0"]').click, require)
+                if stale:
+                    page.wait_for_function("() => panelFixture.parked", polling=25)
+                else:
+                    require(page.evaluate("async () => { await panelFixture.shows[0]; return panelFixture.detail(); }")
+                            == [old[field] for field in fields], "panel-initial", "0-0 first detail did not paint")
+                action = "() => studioLayout.refresh()" if refresh else "id => panelFixture.reopen(id)"
+                summary = panel_response(page, url, new, lambda: page.evaluate(action, aid), require, parked=not refresh)
+                detail = page.evaluate("async () => { await panelFixture.shows[1]; return panelFixture.view(); }")
+            finally:
+                page.evaluate("async () => { panelFixture.release?.(); await panelFixture.shows[0]; }")
+            expected = [new[field] for field in fields]
+            if refresh:
+                require(detail[0] == expected, "panel-refresh-open", "0-0 open refresh did not paint")
+                page.route(f"{url}agent/0-0.json", lambda route: route.fulfill(json=new))
+                check_panel_refresh(page, require)
+            else:
+                active, after = [aid, 2, 2, True, True], page.evaluate("() => panelFixture.closes[0]")
+                require(summary == [True, 0, active, [target["name"], None, None, []]] and after == [True, active],
+                        "panel-reopen", f"{aid}: summary state={summary[:3]}, native close={after}")
+                require(detail == [expected, True] == page.evaluate("() => panelFixture.view()"),
+                        "panel-detail", f"{aid}: current detail or focus changed")
+                page.locator(".panel .close").press("Escape" if aid == "0-1" else "Enter")
+                page.wait_for_function("() => panelFixture.closes.length === 2", polling=25)
+                require(page.evaluate("id => panelFixture.closes[1][0] && document.activeElement === panelFixture.plate(id)", aid),
+                        "panel-focus", f"{aid}: dismissal did not focus the plate")
+            require(requests == [f"{url}agent/0-0.json", f"{url}agent/{aid}.json"],
+                    "panel-requests", f"{aid}: expected two detail GETs, saw {len(requests)}")
+        measured.append(((width, height), mode))
+    coverage(measured, cases, "panel race cases")

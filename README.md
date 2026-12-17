@@ -71,7 +71,7 @@ Calls appear oldest first. If the front desk fills up, the rest wait at their de
 
 ### Read the latest reply and see who helped
 
-Tap a desk to see its full title and read its last message when one is available. **Working on** shows the latest readable request when it differs from the heading. The title and request each fit up to 60 characters. Look under **Helpers** in the same panel to see who worked with it. Codex panels can also show up to eight recent command and file actions. Commands use fixed labels. File actions show one cleaned file name and use a generic label if the path is unsafe or missing. Pals also cleans and shows up to 600 characters of the latest usable assistant update or completed reply.
+Tap a desk to see its full title and read its last message when one is available. On narrow screens, the title and project name wrap when you enlarge the text. If you close a panel and immediately open the same desk or another one, the panel shows details for the desk you just opened. **Working on** shows the latest readable request when it differs from the heading. The title and request each fit up to 60 characters. Look under **Helpers** in the same panel to see who worked with it. Codex panels can also show up to eight recent command and file actions. Commands use fixed labels. File actions show one cleaned file name and use a generic label if the path is unsafe or missing. Pals also cleans and shows up to 600 characters of the latest usable assistant update or completed reply.
 
 **Pull requests it opened** lists up to five recent distinct links reported in the session log, newest first. Claude Code uses the first pull request link in the matching result of an explicit creation tool, a literal `gh pr create`, or a `gh api` call to `repos/OWNER/REPO/pulls` with POST or valid fields. It skips examples, help and commands behind shell guards.
 
@@ -301,6 +301,8 @@ uv run --no-project --with playwright python _tools/pictures.py
 The gallery uses full Chromium. Compare captures on the same operating system when checking exact hashes, since fonts can render differently across systems.
 
 A full run refreshes `docs/pictures.json`. To remake the still gallery, including all four recipe PNGs, run `uv run --no-project --with playwright python _tools/pictures.py stills`. The partial run skips animation encoding and leaves `docs/pictures.json` as it is. Use the full run to prepare images for a pull request.
+
+If Chromium cannot start its helper processes, append `--single-process` to the generator command. You can also append it after `stills` or `hero`. Use this option only for the trusted local demo. Each page starts a new browser, so capture takes longer.
 
 The tests check the picture inputs and hashes, the commands, the documented limits and the fields the page receives. The failure tells you which picture or README section needs updating.
 
