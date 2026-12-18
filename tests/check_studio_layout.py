@@ -693,7 +693,7 @@ def run_engine(browser, url: str, suite: str = "plates") -> None:
         from studio_fit import check_coordinators, check_fit, check_matrix, fit_cases
         from studio_panel import check_panel_header, check_panel_reopen
         from studio_spotlight import check_spotlight
-        from studio_calls import check_calls
+        from studio_calls import check_phone_calls
         from studio_gauges import check_gauges
         cases = list(fit_cases())
         ids = case_ids(engine, cases, 40, "fit")
@@ -743,7 +743,7 @@ def run_engine(browser, url: str, suite: str = "plates") -> None:
         check_panel_reopen(browser, url, base, measure)
         check_panel_header(browser, url, base, measure)
         check_spotlight(browser, url, base, measure)
-        check_calls(browser, url, base, measure)
+        check_phone_calls(browser, url, base, measure)
         check_gauges(browser, url, base, measure)
     with measure("matrix"):
         coverage(measured, [case["id"] for case in cases], "matrix cases")

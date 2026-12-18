@@ -4,15 +4,17 @@ from copy import deepcopy
 import json
 
 from studio_bubbles import BUBBLE_ACCESSOR, SETTLE, bubble_fixture
-from studio_scene import coverage, refresh_fixture, require, scene
+from studio_fit import inside
+from studio_scene import refresh_fixture, require, scene
 
 
-CASES = ("calls-steady", "calls-visit", "calls-standing")
-THREADS = {"0-0": "Fix 1", "1-0": "Fix 2"}          # short: CI's Linux fonts are wider than macOS's
-LEADS = {"0-3": "moonbase-app", "1-3": "pocket-synth"}
-ASKS = [["0-3", "ask", "0-0"], ["1-3", "ask", "1-0"]]
-CONTROLS = {"calls-visit": "visit", "calls-standing": "standing"}
-MOVES = {"calls-visit": {"walking", "standing"}, "calls-standing": {"standing"}}   # samples each control must move
+# thread -> its name, the lead it asks and the lead's room; short names, because CI's Linux fonts are wider than macOS's
+THREADS = {"0-0": ("Fix 1", "0-3", "moonbase-app"), "1-0": ("Fix 2", "1-3", "pocket-synth")}
+# case -> the control that narrows a visited call (None: as shipped), the samples whose calls must move,
+# and the samples whose calls must read whole (a walking thread's call is hidden)
+CASES = {"calls-steady": (None, set(), ("standing", "without")),
+         "calls-visit": ("visit", {"walking", "standing"}, ()),
+         "calls-standing": ("standing", {"standing"}, ())}
 ACCESSOR = BUBBLE_ACCESSOR + "Object.assign(window.studioLayout, {render});\n"
 # A control: narrows a visited call, either for the whole visit or only once the coordinator stands beside it.
 NARROW = """
@@ -31,13 +33,15 @@ CALLS = r"""leads => {
     const box = r => [r.left, r.top, r.width, r.height];
     return {viewport: [innerWidth, innerHeight], phone: plan.phone, calls: plan.calls,
         visits: [...visits].map(([lead, visit]) => [lead, visit.kind, visit.id]),
-        leads: leads.map(id => { const actor = actors.get(id); return [id, actor.zone, actor.path.length]; }),
+        leads: leads.map(id => { const actor = actors.get(id); return [id, actor.zone, actor.path.length > 0]; }),
         nodes: [...document.querySelectorAll('.queue .call')].map(call => {
             const name = call.querySelector('b'), clip = call.querySelector('.clip'), text = clip.firstChild;
             const match = /\S+/.exec(text?.data ?? ''), range = document.createRange();
             if (match) { range.setStart(text, match.index); range.setEnd(text, match.index + match[0].length); }
-            return {id: call.dataset.for, box: box(call.getBoundingClientRect()), visibility: getComputedStyle(call).visibility,
-                name: name.textContent, nameFits: name.scrollWidth <= name.clientWidth, nameBox: box(name.getBoundingClientRect()),
+            return {id: call.dataset.for, box: box(call.getBoundingClientRect()),
+                visibility: [call, name, clip].map(node => getComputedStyle(node).visibility),
+                // 1px: browsers round the two widths apart, as in studio_fit's wholeName
+                name: name.textContent, nameFits: name.scrollWidth <= name.clientWidth + 1, nameBox: box(name.getBoundingClientRect()),
                 word: match?.[0] ?? null, wordRects: match ? [...range.getClientRects()].map(box) : [],
                 clipBox: box(clip.getBoundingClientRect())};
         })};
@@ -47,10 +51,8 @@ CALLS = r"""leads => {
 def call_fixture(base):
     asking = bubble_fixture(dict(rooms=2, desks=4, activity="short", mode="visits"), base)
     rows = {row["id"]: row for room in asking["rooms"] for row in room["agents"]}
-    for aid, name in THREADS.items():
+    for aid, (name, _, _) in THREADS.items():
         rows[aid]["name"] = name
-    if len(asking["rooms"]) != 2 or any(aid not in rows[lead].get("team", ()) for lead, aid in zip(LEADS, THREADS)):
-        raise ValueError("malformed call fixture")
     waiting = deepcopy(asking)
     for room in waiting["rooms"]:
         for row in room["agents"]:
@@ -65,7 +67,7 @@ def call_samples(browser, url, base, mode=None):
     case = dict(width=320, height=568, percent=100, accessor=ACCESSOR + narrow)
     samples = {}
     with scene(browser, url, case, waiting) as (page, current, errors):
-        look = lambda: page.evaluate(CALLS, list(LEADS))
+        look = lambda: page.evaluate(CALLS, [lead for _, lead, _ in THREADS.values()])
         refresh_fixture(page, current, errors, asking)
         page.evaluate("() => window.studioLayout.advance(0)")
         samples["walking"] = look()
@@ -85,53 +87,40 @@ def moved(samples):
 
 def check_sample(name, sample):
     ids = [node["id"] for node in sample["nodes"]]
-    coverage(ids, list(THREADS), f"{name} calls")
     require(ids == list(THREADS), "identity", f"{name} call order {ids}")
     require(sample["viewport"] == [320, 568] and sample["phone"] is True and sample["calls"] == 2, "call-fixture",
             f"{name} viewport={sample['viewport']} phone={sample['phone']} calls={sample['calls']}")
-    visits, leads = sample["visits"], sample["leads"]
-    if name == "walking":
-        ok = visits == ASKS and all(zone == LEADS[lead] and path > 0 for lead, zone, path in leads)
-    elif name == "standing":
-        ok = visits == ASKS and all(zone == "lobby" and path == 0 for _, zone, path in leads)
-    else:
-        ok = visits == []
-    require(ok, "call-fixture", f"{name} visits={visits} leads={leads}")
+    asks = [[lead, "ask", aid] for aid, (_, lead, _) in THREADS.items()]
+    places = {"walking": [[lead, room, True] for _, lead, room in THREADS.values()],   # [lead, zone, walking]
+              "standing": [[lead, "lobby", False] for _, lead, _ in THREADS.values()]}
+    # without visits the leads walk home, so only the visits are checked
+    ok = (sample["visits"], sample["leads"]) == (asks, places[name]) if name in places else sample["visits"] == []
+    require(ok, "call-fixture",
+            f"{name} visits={sample['visits']} leads={sample['leads']}")
 
 
 def check_readable(name, sample):
     for node in sample["nodes"]:
-        left, top, width, height = node["box"]
-        name_left, name_top, name_width, name_height = node["nameBox"]
-        clip_left, clip_top, clip_width, clip_height = node["clipBox"]
-        ok = (node["visibility"] == "visible" and node["name"] == THREADS[node["id"]] and node["nameFits"]
-              and name_left >= left - 0.5 and name_left + name_width <= left + width + 0.5
-              and name_top >= top - 0.5 and name_top + name_height <= top + height + 0.5
-              and node["word"] == "Keep" and len(node["wordRects"]) == 1)
-        if ok:
-            word_left, word_top, word_width, word_height = node["wordRects"][0]
-            ok = (word_left >= max(clip_left, left) - 0.5
-                  and word_left + word_width <= min(clip_left + clip_width, left + width) + 0.5
-                  and clip_top <= word_top + word_height / 2 <= clip_top + clip_height)
+        ok = (node["visibility"] == ["visible"] * 3 and node["name"] == THREADS[node["id"]][0] and node["nameFits"]
+              and inside(node["nameBox"], node["box"], .5) and node["word"] == "Keep" and len(node["wordRects"]) == 1)
+        if ok:   # the word's centre line: whole across, its middle inside both the call and the clip
+            left, top, width, height = node["wordRects"][0]
+            middle = [left, top + height / 2, width, 0]
+            ok = inside(middle, node["box"], .5) and inside(middle, node["clipBox"], .5)
         require(ok, "call-read", f"{name} {node}")
 
 
-def check_calls(browser, url, base, measure):
-    measured = []
-    for case in CASES:
+def check_phone_calls(browser, url, base, measure):
+    for case, (control, moving, readable) in CASES.items():
         with measure(case):
-            samples = call_samples(browser, url, base, CONTROLS.get(case))
+            samples = call_samples(browser, url, base, control)
             for name, sample in samples.items():
                 check_sample(name, sample)
             changed = moved(samples)
             boxes = {name: [node["box"] for node in sample["nodes"]] for name, sample in samples.items()}
             print(f"  {case} boxes={boxes['without']} moved={sorted(changed)}", flush=True)
-            if case == "calls-steady":   # the box first, so a narrowed call reports call-box
-                require(not changed, "call-box", f"moved={sorted(changed)} boxes={boxes}")
-                for name in ("standing", "without"):   # a walking thread's call is hidden
-                    check_readable(name, samples[name])
-            else:
-                expected = {(sample, aid) for sample in MOVES[case] for aid in THREADS}
-                require(changed == expected, "call-control", f"moved={sorted(changed)} expected={sorted(expected)}")
-        measured.append(case)
-    coverage(measured, CASES, "call cases")
+            expected = {(sample, aid) for sample in moving for aid in THREADS}
+            # the box before readability, so a narrowed call reports call-box
+            require(changed == expected, "call-box", f"moved={sorted(changed)} expected={sorted(expected)} boxes={boxes}")
+            for name in readable:
+                check_readable(name, samples[name])
