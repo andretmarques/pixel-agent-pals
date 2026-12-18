@@ -517,6 +517,12 @@ for (const reduced of [false, true]) for (const marker of [{}, {crossHost: false
   const nativeHelper = actors.get('p/c');
   if (reduced) assert.strictEqual(nativeHelper, undefined);
   else assert.ok(nativeHelper?.leaving && nativeHelper.path.length === 1, 'native helper walks out while its room stays');
+
+  resetScene(reduced);
+  const unmarked = { ...c, ...marker };
+  poll({ ...p, subagents: [unmarked] });
+  poll();
+  assert.deepStrictEqual(everyone().find((a) => a.id === 'p')?.subagents, reduced ? undefined : [unmarked], 'parent ghost keeps a helper without a true marker');
 }
 
 resetScene(false);

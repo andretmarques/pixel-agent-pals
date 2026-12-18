@@ -174,9 +174,15 @@ def check_refresh_reads(readme):
     return [f"README.md doesn't explain the {name}." for name, pattern in required.items() if not re.search(pattern, text, re.S)]
 
 
+def picture_casts():
+    """The extra desks _tools/pictures.py seats beside the demo cast, by name."""
+    return {n.targets[0].id: ast.literal_eval(n.value) for n in ast.parse((ROOT / "_tools/pictures.py").read_text()).body
+            if isinstance(n, ast.Assign) and getattr(n.targets[0], "id", "") in ("CROWD", "TEAM")}
+
+
 def crowd_size():
     """Rooms and agents on one screen in crowd.png: the demo plus the extra agents of _tools/pictures.py, at second 25."""
-    crowd = next(ast.literal_eval(n.value) for n in ast.parse((ROOT / "_tools/pictures.py").read_text()).body if isinstance(n, ast.Assign) and getattr(n.targets[0], "id", "") == "CROWD")
+    crowd = picture_casts()["CROWD"]
     with mock.patch.object(demo, "CAST", demo.CAST + crowd), mock.patch.object(demo, "clock", lambda: demo.LOOP + 25):
         rooms = demo.snapshot()["rooms"]
     return len(rooms), sum(not a["team"] for r in rooms for a in r["agents"])  # a coordinator is not counted as an agent here
@@ -468,9 +474,7 @@ def test_narrow_desk_fit_order_is_required():
 def test_demo_current_cast():
     original = demo.CAST.copy()
     cast = original.copy()
-    pictures = ast.parse((ROOT / "_tools/pictures.py").read_text())
-    extras = {n.targets[0].id: ast.literal_eval(n.value) for n in pictures.body
-              if isinstance(n, ast.Assign) and getattr(n.targets[0], "id", "") in ("CROWD", "TEAM")}
+    extras = picture_casts()
     luna = ("kite", "Weave", "codex-luna", "low", 1, 2, 7, [(0, "Working", "Tie knots")])
 
     def desk(state, index):

@@ -38,10 +38,6 @@ PULLS = {0: ["https://github.com/example/moonbase-app/pull/42"], 2: ["https://gi
 TOKENS = {"moonbase-app": 2_480_000, "pocket-synth": 1_960_000, "recipe-box": 640_000}
 
 
-def _is_codex(family: str) -> bool:
-    return family == "codex" or family.startswith("codex-")
-
-
 def _agent(index, now):
     project, name, family, effort, done, total, minutes, story, *lead = CAST[index]
     into = now % LOOP
@@ -59,7 +55,7 @@ def _agent(index, now):
         elif index == 10:
             helpers = [("Bea", "sonnet", "high")]
             transfer = {"crossHost": True}
-    is_codex = _is_codex(family)
+    is_codex = family.startswith("codex")
     context = None if is_codex else CONTEXT[index] if index < len(CONTEXT) else 0.25
     return {"id": f"demo-{index}", "name": name, "family": family, "model": MODELS[family], "effort": effort, "state": "Idle" if home else state, "activity": activity,
             "done": mark == "done", "context": context, "trouble": mark == "trouble", "pulls": PULLS.get(index, []),
@@ -73,7 +69,7 @@ def today(now):
     """The day's work, with each agent's stretches laid out so they end now: the newest first, an hour's break between them."""
     day = {project: rows.copy() for project, rows in DAY.items()}
     for project, name, family, _, _, _, minutes, *_ in CAST:
-        if _is_codex(family):
+        if family.startswith("codex"):
             day.setdefault(project, []).append((name, family, minutes * 60))
     projects = []
     for project, rows in day.items():
