@@ -370,6 +370,7 @@ def phone_case(browser, url, base):
                     require(len(look["calls"]) == waiting and all(y + h <= gauges[1] + .5 for _, y, _, h in look["calls"]), "gauge-phone", f"{name} calls {look['calls']} vs strip {gauges}")
                     require(gauges[1] >= lobby - .5 and (room is None or gauges[1] + gauges[3] <= room + .5), "gauge-phone", f"{name} strip {gauges} outside the gap {lobby} to {room}")
                     require(all(inside(box, gauges) for box in look["gaugeWords"]) and max(look["scroll"]) <= 1, "gauge-phone", f"{name} text {look['scroll']}")
+                    require(-.5 <= room - (gauges[1] + gauges[3]) <= look["key"][0], "gauge-phone", f"{name} gap {room - gauges[1] - gauges[3]:.2f} px is not the measured strip")
                     require(look["board"][1] + look["board"][3] <= look["viewport"][1], "gauge-phone", f"{name} Today below the first screen {look['board']}")
                     seen[motion] = [look[f] for f in ("key", "calls", "board", "sound", "lobby", "zones", "gauges", "corner")]
                 require(close(seen["no-preference"], seen["reduce"]), "gauge-phone", f"standalone={standalone} waiting={waiting} warning={warned} motion moved the geometry")
@@ -381,6 +382,8 @@ def phone_case(browser, url, base):
             scenes += 1
             require(look["tuples"] == expected(*keys) and gauges[1] >= lobby - .5 and gauges[1] + gauges[3] <= room + .5, "gauge-phone",
                     f"{keys[0][0]} only, {waiting} waiting: strip {gauges} outside the gap {lobby} to {room}")
+            require(-.5 <= room - (gauges[1] + gauges[3]) <= look["key"][0], "gauge-phone",
+                    f"{keys[0][0]} only, {waiting} waiting: gap {room - gauges[1] - gauges[3]:.2f} px is not the measured strip")
     print(f"  gauge-phone {scenes} scenes, normal and reduced motion matched", flush=True)
 
 

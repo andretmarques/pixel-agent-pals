@@ -1,3 +1,5 @@
+import { AMBER, limitDial } from './art.js';
+
 const resetWords = new Intl.DateTimeFormat([], { weekday: 'short', hour: '2-digit', minute: '2-digit' });   // the viewer's language, like every other time on the page
 const PLAN = { hours: ['5-hour limit', '5h'], week: ['Weekly limit', '7d'] };
 
@@ -92,6 +94,10 @@ export function todayParts(data, { el, count, worked, clockTime, familyLabel }, 
   return parts;
 }
 
+// scrollHeight rounds, so a fraction of a pixel needs the last row's box
+const fits = (board) => !(board.scrollHeight > board.clientHeight
+  || (board.lastElementChild && board.lastElementChild.getBoundingClientRect().bottom > board.getBoundingClientRect().bottom + 0.25));
+
 /** The front-desk whiteboard. Limits live in its accessible name and in the dials, so only counts and projects fill it. */
 export function renderBoard(board, rows, t, compact, { el, count, worked }) {
   const counts = rows.filter((row) => row.tokens);
@@ -118,14 +124,14 @@ export function renderBoard(board, rows, t, compact, { el, count, worked }) {
   }
   // Project bars give way first, then the count rows, last first. The head stays.
   const prune = [...countRows, ...optional];
-  const cut = () => board.scrollHeight > board.clientHeight || (board.lastElementChild && board.lastElementChild.getBoundingClientRect().bottom > board.getBoundingClientRect().bottom + 0.25);   // scrollHeight rounds, so a fraction of a pixel needs the box
-  while (prune.length && cut()) prune.pop().remove();
+  while (prune.length && !fits(board)) prune.pop().remove();
 }
 
 /** One strip row per provider that reports a live window: its name, then a dial with percent and reset for each window. */
-export function gaugeRows(rows, { el, dial }) {
+export function gaugeRows(rows, { el }) {
+  const dial = (used) => { const canvas = limitDial(used); canvas.style.width = `${canvas.width / 16}rem`; return canvas; };   // 16 px to the rem, so it scales with the text
   return rows.filter(({ windows }) => windows.length).map(({ name, windows }) => el('span', 'gauge-row', el('b', 'gauge-provider', name),
-    ...windows.map(({ key, short, used, when }) => el('span', `gauge ${key}${used >= 80 ? ' high' : ''}`,
+    ...windows.map(({ key, short, used, when }) => el('span', `gauge ${key}${used >= AMBER ? ' high' : ''}`,
       el('span', 'gauge-reading', dial(used), el('span', '', short), el('b', '', `${used}%`)),
       el('span', '', when)))));
 }

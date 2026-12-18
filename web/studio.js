@@ -5,8 +5,8 @@ import { closeUp, focusArrivedCall, restoreStageFocus } from './spotlight.js';
 import { gaugeRows, limitClock, renderBoard, todayParts } from './today.js';
 
 const REFRESH = 10000, FPS = 12, WALK = 46, WAVE = 1.6, DARK = 0.8, VISIT = 6, STROLL = 4;   // seconds: the goodbye wave, the lights going out, a coordinator's stop at a desk, and its pause between steps in its spot
-const LOBBY = 52, HIGH_WALL = 100, BOARD_INSET = 4, STRIP_GAP = 8;      // art pixels
-const PLATE = 6.5, BOARD = 19.5, SOUND = 5.5, CALL = 8, ASK = 5.6, GAUGE_ROW = 2.25;   // rem: name plate height, whiteboard with its button, button alone, narrowest question, a call's name and three lines of its question with its padding, one provider's dials in the phone gap
+const LOBBY = 52, HIGH_WALL = 100, BOARD_INSET = 4;      // art pixels
+const PLATE = 6.5, BOARD = 19.5, SOUND = 5.5, CALL = 8, ASK = 5.6;   // rem: name plate height, whiteboard with its button, button alone, narrowest question, a call's name and three lines of its question with its padding
 // Roomy first. When a screen such as a tablet can't hold every room, desks narrow and walls drop until it does,
 // so the rooms never scroll away from the front desk: [narrowest desk in rem, lowest wall in art pixels, pixel sizes, air under each row, name plate height in rem (PLATE when left out)].
 // At the smallest pixels, desks first close up (8.75rem keeps the 124 px plate), then narrow, then the walls and plates drop.
@@ -21,7 +21,7 @@ const stage = $('.studio'), canvas = $('.studio > canvas'), ctx = canvas.getCont
 lost.classList.toggle('standalone', standalone);
 
 let data = { rooms: [], home: [], today: null }, clockSkew = 0, seen = '';
-let plan = null, last = 0, dials = 0;   // dials: provider rows that report a live limit window
+let plan = null, last = 0;
 const limits = limitClock();
 const backdrop = document.createElement('canvas');
 const actors = new Map();   // agent or helper id -> { x, y, zone, path, spot, leaving, wave }
@@ -159,8 +159,15 @@ function pack(scale, [desk, wall, , , plate = PLATE] = FITS[0], counted, allowan
   const note = phone && data.home.length ? Math.ceil((3 * rem) / scale) : 0;   // the "gone home" sign takes a line of its own on a phone
   const callH = phone ? 32 : Math.max(34, Math.ceil((ASK * rem) / scale));   // the front desk grows with the call, waiting or not, so the rooms don't jump
   const lobbyH = phone ? 20 + note + 36 * Math.max(1, waiting) + Math.ceil((7 * rem) / scale) : LOBBY + callH - 34;
-  const gap = phone && dials ? Math.ceil((dials * GAUGE_ROW * rem + STRIP_GAP) / scale) : 0;   // the strip starts STRIP_GAP px below the lobby; a phone scrolls anyway, so it costs no fit
+  const strip = $('.gauges');   // render() fills it before layout(); a phone scrolls anyway, so the gap costs no fit
+  const gap = phone && strip.childElementCount ? Math.ceil((parseFloat(getComputedStyle(strip).height) + parseFloat(css.getPropertyValue('--s2'))) / scale) : 0;
   return { scale, w, wall, phone, callH, front, lineH, leadStep, rows, board, compact: compactDesk, from, calls, note, lobbyH, gap, band, min: (counted ? band : 0) + lobbyH + rows.reduce((sum, r) => sum + r.min, 0) };
+}
+/** The corner's box in lobby art pixels: the whiteboard and button alone, or the taller one that holds the compact column or the desktop dials. */
+function cornerBox({ lobby, board, phone, compact, strip, zones, lobbyH }) {
+  if (!compact && !(strip && !phone)) return phone ? [4, lobby.h - BOARD_INSET - 30, lobby.w - 8, 30] : [lobby.w - board, lobby.h - 42, board - 4, 36];
+  const top = !phone && !compact && !zones.length ? lobby.h - lobbyH + BOARD_INSET : BOARD_INSET;   // no rooms: the front desk is the bottom of a taller lobby
+  return phone ? [BOARD_INSET, top, lobby.w - 2 * BOARD_INSET, lobby.h - top - BOARD_INSET] : [lobby.w - board, top, board - BOARD_INSET, lobby.h - top - BOARD_INSET];
 }
 const phoneBoardOverflows = () => stage.offsetTop + (plan.band + plan.lobbyH - BOARD_INSET) * plan.scale > innerHeight;
 function layout() {
@@ -191,6 +198,7 @@ function layout() {
   const scrolls = phone || plan.min > full();
   stage.classList.toggle('scrolls', scrolls);
   if (phone) plan.compact = phoneBoardOverflows();
+  plan.strip = $('.gauges').childElementCount > 0 && (phone || !plan.compact);   // the strip steps aside while calls crowd a desktop front desk
   const spare = scrolls ? (phone ? 44 : 20) : Math.floor((full() - plan.min) / Math.max(1, rows.length));
   let y = band + (scrolls ? lobbyH : 0) + gap;
   const zones = [];
@@ -506,13 +514,10 @@ function labels() {
   corner.classList.toggle('compact', compact);
   corner.classList.toggle('has-gauges', plan.strip && !phone);
   corner.classList.toggle('phone-gauges', plan.strip && phone);
-  if (compact || (plan.strip && !phone)) {
-    const top = !phone && !compact && !plan.zones.length ? lobby.h - plan.lobbyH + BOARD_INSET : BOARD_INSET;   // no rooms: the front desk is the bottom of a taller lobby
-    put(corner, lobby, phone ? BOARD_INSET : lobby.w - board, top,
-      phone ? lobby.w - 2 * BOARD_INSET : board - BOARD_INSET, lobby.h - top - BOARD_INSET);
-  }
-  else if (phone) put(corner, lobby, 4, lobby.h - BOARD_INSET - 30, lobby.w - 8, 30);
-  else put(corner, lobby, lobby.w - board, lobby.h - 42, board - 4, 36);
+  const strip = $('.gauges');
+  strip.hidden = !plan.strip;
+  strip.style.top = phone ? `calc(100% + var(--s2) + ${BOARD_INSET * s}px)` : '';   // below the lobby, which ends this far under the corner
+  put(corner, lobby, ...cornerBox(plan));
   if (focused?.dataset?.open && focused !== document.activeElement) restoreStageFocus(stage, focused, walking);
   focusArrivedCall(stage, panel, walking);   // a call that left in this refresh drops its pending focus
 }
@@ -882,15 +887,11 @@ panel.addEventListener('close', () => {
 
 function render() {
   const rows = limits.rows(data);
-  const dialRows = gaugeRows(rows, { el, dial: art.limitDial });
-  dials = dialRows.length;
+  const strip = $('.gauges');
+  strip.replaceChildren(...gaugeRows(rows, { el }));
+  strip.hidden = !strip.childElementCount;   // layout() measures it, and labels() hides it again when it steps aside
   layout();
   cast();
-  plan.strip = dials > 0 && (plan.phone || !plan.compact);   // the dials step aside while calls crowd a desktop front desk
-  const strip = $('.gauges');
-  strip.replaceChildren(...dialRows);
-  strip.hidden = !plan.strip;
-  strip.style.top = plan.phone ? `calc(100% + ${STRIP_GAP + BOARD_INSET * plan.scale}px)` : '';   // below the lobby, which ends this far under the corner
   labels();
   renderBoard($('.board'), rows, data.today, plan.compact, { el, count, worked });
   draw(last / 1000);   // resizing a canvas clears it, so repaint before the browser shows it
