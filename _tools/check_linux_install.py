@@ -192,7 +192,7 @@ def reserve() -> Account:
 
 
 def provision(account: Account) -> None:  # exercise() and check_linux_upgrade_selftest.py reach it here
-    creator_checks().provision(account)
+    creator_checks().provision(sys.modules[__name__], account)
 
 
 def fixture_env(account, mode=None):
@@ -389,7 +389,6 @@ def creator_checks():
     """Load the account creator's checks once, on the host: the test account gets no copy."""
     spec = importlib.util.spec_from_file_location("linux_creator", Path(__file__).with_name("check_linux_creator.py"))
     module = importlib.util.module_from_spec(spec)
-    module.r = sys.modules[__name__]
     spec.loader.exec_module(module)
     return module
 
@@ -827,7 +826,7 @@ def request_timeout(*_):
 def main():
     try:
         if sys.argv[1:] == ["--creator-diagnostic"]:
-            print(creator_checks().observe_creator(), flush=True)
+            print(creator_checks().observe_creator(sys.modules[__name__]), flush=True)
             return 0
         for sig in SIGNALS:
             signal.signal(sig, interrupt)

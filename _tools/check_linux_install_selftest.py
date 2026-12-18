@@ -145,8 +145,18 @@ TIDE = dict(id="tide", family="codex-sol", message="The tide is rising.")
 GARDEN_PATH, TIDE_PATH = "agent/claude-desk.json", "agent/tide.json"
 
 
+ASSETS = {"studio.css": "text/css", "studio.js": "text/javascript", "art.js": "text/javascript"}
+
+
+def asset(name):
+    return b"import * as art from './art.js';" if name == "studio.js" else name.encode()
+
+
+def member(_, name):
+    return {f"web/{path}": asset(path) for path in ASSETS}[name]  # KeyError for any other name, like getmember
+
+
 def test_single_publication_clock_rollback(runtime):
-    assets = {"studio.css": "text/css", "studio.js": "text/javascript", "art.js": "text/javascript"}
     for mode, desk, detail in (("codex", "tide", TIDE), ("claude", "garden", GARDEN)):
         for stamp in (11, 10):
             with TemporaryDirectory() as root:
@@ -163,13 +173,13 @@ def test_single_publication_clock_rollback(runtime):
                         return "application/json", b"{}"
                     if path in ("", "scan"):
                         return "text/html", b"<html>"
-                    if path in assets:
-                        return assets[path], path.encode()
+                    if path in ASSETS:
+                        return ASSETS[path], asset(path)
                     value = next(states) if path == "state.json" else detail
                     return "application/json", json.dumps(value).encode()
 
                 with patch.object(Path, "home", return_value=home), patch.object(runtime, "fetch", side_effect=fetch), \
-                        patch.object(runtime, "archive_member", side_effect=lambda _, name: Path(name).name.encode()), \
+                        patch.object(runtime, "archive_member", side_effect=member), \
                         patch.object(runtime, "pause"), redirect_stdout(StringIO()) as output:
                     def observe():
                         return runtime.observe(PORT, KEY, home / "source.tar.gz", (runtime.CASES[mode],))
@@ -180,10 +190,6 @@ def test_single_publication_clock_rollback(runtime):
                         fails(observe)
                         assert output.getvalue().endswith("fail desk\n")
                     assert next(states, None) is None
-
-
-def asset(name):
-    return b"import * as art from './art.js';" if name == "studio.js" else name.encode()
 
 
 def test_publication(runtime):
@@ -206,9 +212,8 @@ def test_publication(runtime):
             if fault == "codex":
                 (codex / "stray").touch()
 
-            assets = {"studio.css": "text/css", "studio.js": "text/javascript", "art.js": "text/javascript"}
             requests = [(KEY, path, 200, "text/html", b"<html>") for path in ("", "scan")]
-            requests += [(KEY, path, 200, media, asset(path)) for path, media in assets.items()]
+            requests += [(KEY, path, 200, media, asset(path)) for path, media in ASSETS.items()]
 
             def add(path, body, *, key=KEY, status=200):
                 requests.append((key, path, status, "application/json", json.dumps(body).encode()))
@@ -260,7 +265,7 @@ def test_publication(runtime):
             real_fetch = runtime.fetch
             with patch.object(Path, "home", return_value=home), patch.object(runtime, "fetch", side_effect=fetch), \
                     patch.object(runtime.http.client, "HTTPConnection") as connection, patch.object(runtime.signal, "setitimer"), \
-                    patch.object(runtime, "archive_member", side_effect=lambda _, name: asset(Path(name).name)), \
+                    patch.object(runtime, "archive_member", side_effect=member), \
                     patch.object(runtime, "seed_claude", side_effect=lambda home: seed("garden", seed_garden, home)), \
                     patch.object(runtime, "seed", side_effect=lambda home: seed("tide", seed_tide, home)), \
                     patch.object(runtime, "pause", side_effect=TimeoutError if fault == "stalled" else None), \
