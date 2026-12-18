@@ -71,6 +71,7 @@ const matchMedia = () => ({ matches: false });
 const Date = class extends globalThis.Date { getHours() { return 12; } };
 """
     assertions = """
+import { usageRows } from './today.js';
 const containmentParent = createElement('div'), containmentChild = createElement('button');
 containmentParent.append(containmentChild);
 assert.strictEqual(containmentParent.contains(containmentChild), true, 'contains direct child');
@@ -721,6 +722,24 @@ const codex = rowsOf([{ provider: 'codex', limits: { week: win(0, 300) } }])[0];
 assert.deepStrictEqual([codex.name, codex.windows[0].wording, codex.announcesLimits], ['Codex', 'reported', true]);
 assert.strictEqual(usageRows({ now: 150, usage: [{ provider: 'claude', limits: { hours: win(1, 120), week: win(1, 160) } }] })[0].windows.length, 1,
   'without a time, the snapshot clock decides');
+
+// limitClock: page time is the snapshot's clock aged by the browser, never backward, re-anchored by a new snapshot.
+const realNow = globalThis.Date.now;
+const at = (seconds) => { globalThis.Date.now = () => seconds * 1000; };
+const clock = limitClock(), soon = { now: 100, usage: [{ provider: 'claude', limits: { hours: win(10, 130) } }] };
+at(1000);
+clock.rows(soon);
+assert.strictEqual(clock.expired(soon), false, 'a window before its reset');
+at(1029);
+assert.strictEqual(clock.expired(soon), false, 'one second before the reset');
+at(1030);
+assert.strictEqual(clock.expired(soon), true, 'at the reset');
+at(1010);
+assert.strictEqual(clock.expired(soon), true, 'the browser clock moving back does not bring a window back');
+const renewed = { now: 50, usage: soon.usage };
+clock.rows(renewed);
+assert.strictEqual(clock.expired(renewed), false, 'a new snapshot re-anchors the clock');
+globalThis.Date.now = realNow;
 
 checkTeamPicture(process.argv[2]);
 console.log('ok');

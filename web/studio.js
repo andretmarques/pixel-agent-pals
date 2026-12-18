@@ -2,7 +2,7 @@ import * as art from './art.js';
 import { fitActivityBubbles, fitRoomQuestion } from './bubbles.js';
 import { panelAction } from './panel-action.js';
 import { closeUp, focusArrivedCall, restoreStageFocus } from './spotlight.js';
-import { gaugeRows, renderBoard, todayParts, usageRows } from './today.js';
+import { gaugeRows, limitClock, renderBoard, todayParts } from './today.js';
 
 const REFRESH = 10000, FPS = 12, WALK = 46, WAVE = 1.6, DARK = 0.8, VISIT = 6, STROLL = 4;   // seconds: the goodbye wave, the lights going out, a coordinator's stop at a desk, and its pause between steps in its spot
 const LOBBY = 52, HIGH_WALL = 100, BOARD_INSET = 4, STRIP_GAP = 8;      // art pixels
@@ -22,6 +22,7 @@ lost.classList.toggle('standalone', standalone);
 
 let data = { rooms: [], home: [], today: null }, clockSkew = 0, seen = '';
 let plan = null, last = 0, dials = 0;   // dials: provider rows that report a live limit window
+const limits = limitClock();
 const backdrop = document.createElement('canvas');
 const actors = new Map();   // agent or helper id -> { x, y, zone, path, spot, leaving, wave }
 const walking = (id) => !!actors.get(id)?.path.length;   // a walking mascot's call and labels are hidden
@@ -666,7 +667,7 @@ function loop(now) {
     document.documentElement.classList.toggle('evening', isEvening());
     if (plan) {
       advance(dt); draw(now / 1000);
-      if (usageNow() >= expires) { render(); if (openId === '#today' && panel.open) showPanel(openId); }
+      if (limits.expired(data)) { render(); if (openId === '#today' && panel.open) showPanel(openId); }
     }
   }
   requestAnimationFrame(loop);   // browsers pause this while the page is hidden
@@ -857,7 +858,7 @@ function swap(inside, close) {
 
 /** Each list in the dialog: the id of the button that opens it, and its title and rows. */
 const LISTS = {
-  '#today': () => [heading('Today'), ...todayParts(data, { el, count, worked, resets, clockTime, familyLabel }, usageRows(data, usageNow()))],
+  '#today': () => [heading('Today'), ...todayParts(data, { el, count, worked, resets, clockTime, familyLabel }, limits.rows(data))],
   '#home': () => [heading('Gone home'), data.home.length
     ? el('ul', '', ...data.home.map((a) => {
       const row = el('button', 'pick', el('b', 'to', a.name), el('span', 'time', `idle ${ago(a.since)}`), el('span', 'sub', `${a.project} · ${displayModel(a.family, a.model)}`));
@@ -884,10 +885,9 @@ panel.addEventListener('close', () => {
 /* ---------- Refresh ---------- */
 
 function render() {
-  const rows = usageRows(data, usageNow());
+  const rows = limits.rows(data);
   const dialRows = gaugeRows(rows, { el, dial: art.limitDial });
   dials = dialRows.length;
-  expires = Math.min(Infinity, ...rows.flatMap((row) => row.windows.map((w) => w.resets)));
   layout();
   cast();
   plan.strip = dials > 0 && (plan.phone || !plan.compact);   // the dials step aside while calls crowd a desktop front desk
@@ -928,14 +928,6 @@ function withLeavers(next) {
   }
   next.rooms = rooms;
   return next;
-}
-
-let usageStamp = null, usageAt = 0, usageTime = 0, expires = Infinity;
-/** Limit windows count from the snapshot's clock, aged by the browser since that snapshot arrived, so a retained snapshot still expires. Never runs backward within one snapshot. */
-function usageNow() {
-  const browser = Date.now() / 1000;
-  if (data.now !== usageStamp) { usageStamp = data.now; usageAt = browser; usageTime = 0; }
-  return usageTime = Math.max(usageTime, (usageStamp ?? browser) + browser - usageAt);
 }
 
 let busy = false, claudeReturning = false;

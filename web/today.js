@@ -24,6 +24,24 @@ export function usageRows(data, now = data.now ?? Date.now() / 1000) {
   });
 }
 
+/** Limit windows count from the snapshot's clock, aged by the browser since that snapshot arrived, so a retained snapshot still expires. Never runs backward within one snapshot. */
+export function limitClock() {
+  let stamp = null, arrived = 0, time = 0, next = Infinity;
+  const now = (snapshot) => {
+    const browser = Date.now() / 1000;
+    if (snapshot !== stamp) { stamp = snapshot; arrived = browser; time = 0; }
+    return time = Math.max(time, (stamp ?? browser) + browser - arrived);
+  };
+  return {
+    rows(data) {
+      const rows = usageRows(data, now(data.now));
+      next = Math.min(...rows.flatMap((row) => row.windows.map((w) => w.resets)));
+      return rows;
+    },
+    expired: (data) => now(data.now) >= next,
+  };
+}
+
 export function todayParts(data, { el, count, worked, resets, clockTime, familyLabel }, rows) {
   const t = data.today, parts = [];
   for (const { label, note, windows, tokens, reportLabel } of rows) {
