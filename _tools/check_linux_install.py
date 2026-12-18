@@ -1,7 +1,9 @@
 """Check clean Claude Code, Codex and combined installs on a dedicated hosted Ubuntu account."""
 import errno
+import functools
 import hashlib
 import http.client
+import importlib.util
 import json
 import math
 import os
@@ -16,13 +18,11 @@ import stat
 import subprocess
 import sys
 import tarfile
-import threading
 import time
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from tempfile import mkdtemp
 
 SYSTEM_PATH = "/usr/bin:/bin"
 CLAUDE_FIXTURE_BIN = ".fixture-bin"
@@ -191,132 +191,8 @@ def reserve() -> Account:
     raise RuntimeError
 
 
-def creator_sample(account: Account, *, deadline) -> str:
-    rows = {}
-    try:
-        result = run("/usr/bin/ps", "-e", "-o", "pid=,ppid=,s=,comm=", timeout=1, deadline=deadline)
-        for line in result.stdout.removesuffix(b"\n").split(b"\n"):
-            if re.search(rb"[\x00-\x1f\x7f]", line):
-                return "unavailable"
-            pid, parent, state, command = line.split(None, 3)
-            if not (pid.isdigit() and parent.isdigit() and re.fullmatch(rb"[DIRSTtWXZ]", state)):
-                return "unavailable"
-            pid, parent = int(pid), int(parent)
-            if not pid or pid == parent or pid in rows:
-                return "unavailable"
-            rows[pid] = parent, state, command
-        root = os.getpid()
-        parent = rows.pop(root)[0]
-    except (KeyError, OSError, ValueError, subprocess.SubprocessError):
-        return "unavailable"
-    seen = {root}
-    while parent in rows and parent not in seen:
-        seen.add(parent)
-        parent = rows[parent][0]
-    if parent in seen:
-        return "unavailable"
-    sudo_names = (b"sudo", b"sudo-rs")
-    sudo = {pid for pid, (parent, _, cmd) in rows.items() if parent == root and cmd in sudo_names}
-    sudo |= {pid for pid, (parent, _, cmd) in rows.items() if parent in sudo and cmd in sudo_names}
-    timeouts = {pid for pid, (parent, _, cmd) in rows.items()
-                if parent in sudo and cmd in (b"timeout", b"coreutils")}
-    matches = [(pid, state) for pid, (parent, state, cmd) in rows.items() if parent in timeouts
-               and (cmd == b"useradd" or (state == b"Z" and cmd == b"useradd <defunct>"))]
-    if len(matches) != 1:
-        return "unavailable"
-    pid, state = matches[0]
-    if state == b"Z":
-        label = "exited"
-    else:
-        status = {b"R": "running", b"S": "sleeping", b"D": "uninterruptible"}.get(state)
-        if status is None:
-            return "unavailable"
-        presence = "child" if any(parent == pid for parent, _, _ in rows.values()) else "live"
-        label = f"{presence} {status}"
-    phase = creator_diagnostic(account, deadline=deadline)
-    return f"{label} phase {phase}" if time.monotonic() < deadline else "unavailable"
-
-
-def creator_diagnostic(account, passwd_path=Path("/etc/passwd"), *, deadline=None):
-    data = json.dumps((account.name, account.uid, str(account.home), str(passwd_path))).encode()
-    try:
-        result = run(sys.executable, "-IB", __file__, "--creator-diagnostic",
-                     data=data, timeout=1, deadline=deadline, check=False)
-    except (OSError, subprocess.TimeoutExpired):
-        return "unavailable"
-    for label in ("absent", "account-only", "complete", "mismatch", "unavailable"):
-        if result.returncode == 0 and result.stdout == (label + "\n").encode():
-            return label
-    return "unavailable"
-
-
-def observe_creator():
-    name, uid, home, passwd_path = json.load(sys.stdin)
-    expected = os.fsencode(name), uid, os.fsencode(home)
-    matches = 0
-    exact = False
-    with open(passwd_path, "rb") as local_passwd:
-        for line in local_passwd:
-            fields = line.rstrip(b"\n").split(b":")
-            require(len(fields) == 7 and fields[0] and b"\0" not in line and b"\r" not in line
-                    and fields[2].isdigit() and int(fields[2]) <= 4294967295
-                    and fields[3].isdigit() and int(fields[3]) <= 4294967295)
-            record = fields[0], int(fields[2]), fields[5]
-            if record[0] == expected[0] or record[1] == uid:
-                matches += 1
-                exact = record == expected
-    try:
-        info = Path(home).lstat()
-    except FileNotFoundError:
-        if matches == 1 and exact:
-            return "account-only"
-        return "mismatch" if matches else "absent"
-    if matches == 1 and exact and stat.S_ISDIR(info.st_mode) and info.st_uid == uid:
-        return "complete"
-    return "mismatch"
-
-
-def provision(account: Account) -> None:
-    require(re.fullmatch(r"pals[a-f0-9]{12}", account.name)
-            and 20000 <= account.uid <= 29999 and account.uid != os.getuid()
-            and account.home == Path("/home") / account.name)
-    require(records(account) == (None, None) and not any(
-        present(path) for path in (account.home, account.linger, account.runtime)
-    ) and manager_state(account) == b"inactive\n")
-    argv = ("/usr/bin/timeout", "--foreground", "--kill-after=1s", "60s",
-            "/usr/sbin/useradd", "--no-log-init", "--uid", str(account.uid), "--home-dir", str(account.home),
-            "--create-home", "--skel", mkdtemp(dir="/tmp"), "--gid", "users", "--password", "!", "--", account.name)
-    provisional_sample, certified = "unavailable", False
-
-    def capture():
-        nonlocal provisional_sample, certified
-        deadline = time.monotonic() + 1
-        provisional_sample = creator_sample(account, deadline=deadline)
-        certified = time.monotonic() < deadline  # Timestamp the already stored sample.
-
-    timer = threading.Timer(45, capture)
-    timer.daemon = True
-    try:
-        try:
-            timer.start()
-        except RuntimeError:
-            pass
-        result = admin(*argv, timeout=65, check=False)
-    except subprocess.TimeoutExpired:
-        print("fail creator-unconfirmed", flush=True)
-        raise
-    finally:
-        finished_sample = provisional_sample if certified else "unavailable"
-        timer.cancel()
-    if not 0 <= result.returncode <= 124:
-        print("fail creator-unconfirmed", flush=True)
-    if result.returncode == 124:
-        print(f"creator sample {finished_sample}", flush=True)
-        phase = creator_diagnostic(account)
-        print(f"creator diagnostic {'mismatch' if phase == 'account-only' else phase}", flush=True)
-        print("fail creator-timeout", flush=True)
-    result.check_returncode()
-    require(lookup(account) == account)
+def provision(account: Account) -> None:  # exercise() and check_linux_upgrade_selftest.py reach it here
+    creator_checks().provision(account)
 
 
 def fixture_env(account, mode=None):
@@ -506,6 +382,16 @@ def write_fixture(account, name, content, **options):
 
 def workers():
     return runpy.run_path(str(Path(__file__).with_name("check_linux_workers.py")))
+
+
+@functools.cache
+def creator_checks():
+    """Load the account creator's checks once, on the host: the test account gets no copy."""
+    spec = importlib.util.spec_from_file_location("linux_creator", Path(__file__).with_name("check_linux_creator.py"))
+    module = importlib.util.module_from_spec(spec)
+    module.r = sys.modules[__name__]
+    spec.loader.exec_module(module)
+    return module
 
 
 def run_fixture(account, archive, mode):
@@ -941,7 +827,7 @@ def request_timeout(*_):
 def main():
     try:
         if sys.argv[1:] == ["--creator-diagnostic"]:
-            print(observe_creator(), flush=True)
+            print(creator_checks().observe_creator(), flush=True)
             return 0
         for sig in SIGNALS:
             signal.signal(sig, interrupt)
@@ -992,9 +878,7 @@ def main():
 
 if __name__ == "__main__":
     if sys.argv[1:] == ["--self-test"]:
-        upgrade = Path(__file__).with_name("check_linux_upgrade_selftest.py")
-        runpy.run_path(str(upgrade))["run"](sys.modules[__name__])
-        script = Path(__file__).with_name("check_linux_install_selftest.py")
-        runpy.run_path(str(script))["run"](sys.modules[__name__])
+        for name in ("upgrade", "install", "creator"):
+            runpy.run_path(str(Path(__file__).with_name(f"check_linux_{name}_selftest.py")))["run"](sys.modules[__name__])
     else:
         sys.exit(main())
