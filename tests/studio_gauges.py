@@ -12,9 +12,9 @@ from studio_spotlight import TV, TV_URL
 
 CASES = ("gauge-windows", "gauge-expiry", "gauge-dials", "gauge-desk", "gauge-phone", "gauge-tv")
 NAMES = {"claude": "Claude", "codex": "Codex"}
-# (provider, window) -> used and resets (epoch seconds), then the text a dial shows in UTC: window, percent and reset.
-TABLE = {("claude", "hours"): (0, 471600, "5h", "0%", "Tue 11:00"), ("claude", "week"): (50, 640800, "7d", "50%", "Thu 10:00"),
-         ("codex", "hours"): (90, 547500, "5h", "90%", "Wed 08:05"), ("codex", "week"): (100, 208800, "7d", "100%", "Sat 10:00")}
+# (provider, window) -> used and resets (epoch seconds), then the text a dial shows in UTC and en-US: window, percent and reset.
+TABLE = {("claude", "hours"): (0, 471600, "5h", "0%", "Tue 11:00 AM"), ("claude", "week"): (50, 640800, "7d", "50%", "Thu 10:00 AM"),
+         ("codex", "hours"): (90, 547500, "5h", "90%", "Wed 08:05 AM"), ("codex", "week"): (100, 208800, "7d", "100%", "Sat 10:00 AM")}
 MIXED = tuple(TABLE)
 CLAUDE_WEEK, CODEX_WEEK = MIXED[1], MIXED[3]
 CODEX_TOKENS = {"total": 30000, "projects": [{"project": "bike-route-finder", "tokens": 18000}, {"project": "recipe-box", "tokens": 12000}]}   # as demo.py reports them
@@ -41,7 +41,7 @@ LOOK = r"""() => {
     const rem = parseFloat(getComputedStyle(document.documentElement).fontSize), top = stage.getBoundingClientRect().top, s = plan.scale;
     const tuples = all('.gauges .gauge-row').flatMap(row => [...row.querySelectorAll('.gauge')].map(g => {
         const [short, percent] = g.querySelectorAll('.gauge-reading > span, .gauge-reading > b');
-        return [row.querySelector('.gauge-provider').textContent, short.textContent, percent.textContent, g.lastElementChild.textContent]; }));
+        return [row.querySelector('.gauge-provider').textContent, short.textContent, percent.textContent, g.lastElementChild.textContent.replace(/\s/g, ' ')]; }));
     const hit = n => { const [x, y, w, h] = rect(n), at = document.elementFromPoint(x + w / 2, y + h / 2); return !!at && n.contains(at); };
     const shown = n => { const r = n.getBoundingClientRect(); return r.width > 0 && r.height > 0; };
     return {
@@ -102,8 +102,8 @@ def close(a, b, tolerance=.2):
     return a == b
 
 
-def case_of(width=1180, height=820, percent=100, **more):
-    return dict(width=width, height=height, percent=percent, accessor=ACCESSOR, timezone="UTC", **more)
+def case_of(width=1180, height=820, percent=100, locale="en-US", **more):   # Playwright's own default is the system's, so every case pins one
+    return dict(width=width, height=height, percent=percent, accessor=ACCESSOR, timezone="UTC", locale=locale, **more)
 
 
 def base_state(base, rooms=2, desks=3):
@@ -155,12 +155,24 @@ def windows_case(browser, url, base):
                 studioLayout.setUsage([{provider: 'claude', limits: {hours, week: {used: 50, resets: 640800}}}, {provider: 'codex', limits: {week: {used: 100, resets: 208800}}}]); }""", bad)
             tuples = page.evaluate(LOOK)["tuples"]
             require(tuples == expected(CLAUDE_WEEK, CODEX_WEEK) and not errors, "gauge-windows", f"numeric NaN in {bad}: {tuples} errors={errors}")
-        # Claude without a window keeps its status-line hint, and Codex with one keeps the fork note.
+        # Claude without a window says there is no current reading and points to the README, and Codex with one keeps the fork note.
         refresh_fixture(page, current, errors, with_usage(current[0], [{"provider": "claude", "limits": {}}, *usage(CODEX_WEEK)]))
         page.evaluate("() => document.querySelector('.board').click()")
         text = page.evaluate(LOOK)["panel"]
-        require("turn on the status line" in text and "A fork can copy an older reading" in text, "gauge-notes", text[:300])
+        require("No current reading of your Claude plan" in text and "turn on the status line" not in text and "A fork can copy an older reading" in text, "gauge-notes", text[:300])
         page.evaluate("() => document.querySelector('.panel').close()")
+    for locale, short in (("en-US", False), ("en-GB", True)):   # one reset wording on the dial, the Today row and the button's name
+        with scene(browser, url, case_of(locale=locale), with_usage(base_state(base), usage(*MIXED))) as (page, current, errors):
+            look = page.evaluate(LOOK)
+            words = {k: TABLE[k][4].replace(" AM", "") if short else TABLE[k][4] for k in MIXED}
+            require(look["tuples"] == [[NAMES[p], *TABLE[p, k][2:4], words[p, k]] for p, k in MIXED], "gauge-locale", f"{locale} dials {look['tuples']}")
+            label = re.sub(r"\s", " ", look["label"])
+            page.evaluate("() => document.querySelector('.board').click()")
+            rows = page.evaluate("() => [...document.querySelectorAll('.panel li.line > .to')].map(n => n.textContent.replace(/\\s/g, ' '))")
+            for (provider, key), row in zip(MIXED, rows):
+                need = f"{'5-hour' if key == 'hours' else 'Weekly'} limit, resets {words[provider, key]}"
+                require(row == need and f"resets {words[provider, key]}" in label, "gauge-locale", f"{locale} row {row!r} label {label!r} want {need!r}")
+            require(len(rows) == len(MIXED), "gauge-locale", f"{locale} rows {rows}")
     nothing = [{"provider": "claude", "limits": {"hours": {"used": 101, "resets": 471600}}}, {"provider": "codex", "limits": {"week": {"used": 1, "resets": 100}}}]
     for width, height in ((1180, 820), (390, 844)):
         plain_state = with_usage(base_state(base), [])
@@ -232,7 +244,7 @@ def expiry_case(browser, url, base):
         refresh_fixture(page, current, errors, {**state, "now": CLOCK + 100, "usage": [
             {"provider": "claude", "limits": {"hours": {"used": 30, "resets": CLOCK + 200}}}]})
         shape, look = at(page, CLOCK + 100)
-        require(look["tuples"] == [["Claude", "5h", "30%", "Thu 02:33"]], "gauge-expiry", f"a new snapshot {look['tuples']}")
+        require(look["tuples"] == [["Claude", "5h", "30%", "Thu 02:33 AM"]], "gauge-expiry", f"a new snapshot {look['tuples']}")
     plain = with_usage(state, [])
     with scene(browser, url, case_of(), plain) as (page, current, errors):
         fetch_fails(page)
@@ -379,7 +391,7 @@ def tv_case(browser, url, base):
     asked = deepcopy(state)
     asked["rooms"][0]["agents"][0].update(state="Needs you", activity="Use the blue cover?")
     box = "() => { const g = document.querySelector('.gauges'); return [g.offsetLeft, g.offsetTop, g.offsetWidth, g.offsetHeight]; }"
-    case = dict(width=1920, height=1080, percent=100, accessor=TV_ACCESSOR, input=TV_URL, timezone="UTC")
+    case = dict(width=1920, height=1080, percent=100, accessor=TV_ACCESSOR, input=TV_URL, timezone="UTC", locale="en-US")
     with scene(browser, url, case, state) as (page, current, errors):
         before = page.evaluate(box)
         require(page.evaluate(LOOK)["strip"], "gauge-tv", "the dials are hidden at 1920x1080")

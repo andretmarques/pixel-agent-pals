@@ -101,10 +101,6 @@ function count(n) {
   return `${(n / size).toFixed(n / size < 10 ? 1 : 0).replace(/\.0$/, '')}${unit}`;
 }
 const clockTime = (at) => new Date(at * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-function resets(at) {
-  const when = new Date(at * 1000), days = Math.floor((at - Date.now() / 1000 - clockSkew) / 86400);
-  return days >= 1 ? `resets ${when.toLocaleDateString([], { weekday: 'long' })} ${clockTime(at)}` : `resets at ${clockTime(at)}`;
-}
 const prName = (link) => { const [, repo, n] = link.match(/github\.com\/[^/]+\/([^/]+)\/pull\/(\d+)/) ?? []; return repo ? `${repo} #${n}` : link; };
 
 /** Places a node in art pixels, measured from the corner of a room or the lobby. */
@@ -858,7 +854,7 @@ function swap(inside, close) {
 
 /** Each list in the dialog: the id of the button that opens it, and its title and rows. */
 const LISTS = {
-  '#today': () => [heading('Today'), ...todayParts(data, { el, count, worked, resets, clockTime, familyLabel }, limits.rows(data))],
+  '#today': () => [heading('Today'), ...todayParts(data, { el, count, worked, clockTime, familyLabel }, limits.rows(data))],
   '#home': () => [heading('Gone home'), data.home.length
     ? el('ul', '', ...data.home.map((a) => {
       const row = el('button', 'pick', el('b', 'to', a.name), el('span', 'time', `idle ${ago(a.since)}`), el('span', 'sub', `${a.project} · ${displayModel(a.family, a.model)}`));
@@ -896,7 +892,7 @@ function render() {
   strip.hidden = !plan.strip;
   strip.style.top = plan.phone ? `calc(100% + ${STRIP_GAP + BOARD_INSET * plan.scale}px)` : '';   // below the lobby, which ends this far under the corner
   labels();
-  renderBoard($('.board'), rows, data.today, plan.compact, { el, count, worked, resets });
+  renderBoard($('.board'), rows, data.today, plan.compact, { el, count, worked });
   draw(last / 1000);   // resizing a canvas clears it, so repaint before the browser shows it
 }
 
