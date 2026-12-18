@@ -2,7 +2,7 @@ import * as art from './art.js';
 import { fitActivityBubbles, fitRoomQuestion } from './bubbles.js';
 import { panelAction } from './panel-action.js';
 import { closeUp, focusArrivedCall, restoreStageFocus } from './spotlight.js';
-import { todayParts, usageRows } from './today.js';
+import { renderBoard, todayParts, usageRows } from './today.js';
 
 const REFRESH = 10000, FPS = 12, WALK = 46, WAVE = 1.6, DARK = 0.8, VISIT = 6, STROLL = 4;   // seconds: the goodbye wave, the lights going out, a coordinator's stop at a desk, and its pause between steps in its spot
 const LOBBY = 52, HIGH_WALL = 100, BOARD_INSET = 4;      // art pixels
@@ -513,41 +513,6 @@ function labels() {
   focusArrivedCall(stage, panel, walking);   // a call that left in this refresh drops its pending focus
 }
 
-function boardBar(label, value, fill, high = false) {
-  const row = el('span', `row bar${high ? ' high' : ''}`, el('span', 'to', label), el('span', 'time', value));
-  row.style.setProperty('--fill', `${fill}%`);
-  return row;
-}
-
-function whiteboard() {
-  const t = data.today, board = $('.board'), rows = usageRows(data);
-  const counts = rows.filter((row) => row.tokens), limits = rows.flatMap((row) => row.windows).filter((window) => window.barLabel);
-  const elapsed = t?.seconds ? worked(t.seconds) : '';
-  const said = [elapsed ? `${elapsed} worked` : counts.length ? 'no elapsed work yet' : 'no work yet',
-    ...counts.map(({ tokens, countLabel, reportLabel }) => reportLabel ? `${reportLabel}: ${count(tokens.total)}` : `${count(tokens.total)} ${countLabel}`),
-    ...limits.map(({ label, used }) => `Claude ${label.toLowerCase()}, ${used}% used`)].join(', ');
-  const logLimits = rows.some((row) => row.announcesLimits) ? 'Codex log limits in Today. ' : '';
-  board.setAttribute('aria-label', `Today, ${said}. ${logLimits}Opens the list for the day.`);
-  board.classList.toggle('with-counts', !plan.compact && counts.length > 0);
-  if (plan.compact) return board.replaceChildren(el('b', '', 'Today'));
-  const title = el('b', '', 'Today'), head = el('span', 'row head', title, elapsed ? el('b', 'time', elapsed) : '');
-  const labels = counts.map(({ countLabel }) => el('span', 'to', countLabel));
-  const countRows = counts.map(({ tokens }, i) => el('span', 'row count', labels[i], el('span', 'time', count(tokens.total))));
-  const optional = [
-    ...limits.map(({ barLabel, used }) => boardBar(barLabel, `${used}%`, Math.max(2, used), used >= 80)),
-    ...(elapsed ? t.projects.map((p) => boardBar(p.project, worked(p.seconds),
-      Math.max(4, Math.round((100 * p.seconds) / t.projects[0].seconds)))) : []),
-  ];
-  if (!elapsed && !counts.length) optional.push(el('span', 'row', 'No work yet'));
-  board.replaceChildren(head, ...countRows, ...optional);
-  if ([...labels, ...countRows].some((node) => node.scrollWidth > node.clientWidth)) {
-    title.textContent = 'Today · tokens';
-    labels.forEach((label, i) => { label.textContent = counts[i].shortLabel; });
-  }
-  // The elapsed time and counts stay while whole optional rows are pruned.
-  while (optional.length && board.scrollHeight > board.clientHeight) optional.pop().remove();
-}
-
 /* ---------- Drawing ---------- */
 
 function furnish(z, t, evening) {
@@ -912,7 +877,7 @@ function render() {
   layout();
   cast();
   labels();
-  whiteboard();
+  renderBoard($('.board'), usageRows(data), data.today, plan.compact, { el, count, worked, resets });
   draw(last / 1000);   // resizing a canvas clears it, so repaint before the browser shows it
 }
 

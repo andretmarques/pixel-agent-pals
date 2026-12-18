@@ -702,6 +702,24 @@ for (const caller of [first, second, third]) caller.state = 'Working';
 scaleFive(1180, [], 0);
 pack = originalPack;
 
+const win = (used, resets) => ({ used, resets });
+const rowsOf = (usage, now = 100) => usageRows({ usage }, now);
+const claudeWith = (extra) => rowsOf([{ provider: 'claude', limits: { hours: win(0, 101), ...extra } }]);
+const kept = claudeWith({ week: win(50, 200) })[0].windows;
+assert.deepStrictEqual(kept.map(({ key, short, used, wording }) => [key, short, used, wording]),
+  [['hours', '5h', 0, 'used'], ['week', '7d', 50, 'used']], 'a reported 0% stays');
+for (const bad of [null, NaN, -1, 101, '5', undefined]) {
+  assert.deepStrictEqual(claudeWith({ week: win(bad, 200) })[0].windows.map((w) => w.key), ['hours'], `used ${bad} is dropped alone`);
+}
+for (const resets of [undefined, 100, 99, NaN]) {
+  assert.deepStrictEqual(claudeWith({ week: win(50, resets) })[0].windows.map((w) => w.key), ['hours'], `resets ${resets} is dropped alone`);
+}
+assert.deepStrictEqual(rowsOf([]), []);
+const codex = rowsOf([{ provider: 'codex', limits: { week: win(0, 300) } }])[0];
+assert.deepStrictEqual([codex.provider, codex.name, codex.windows[0].wording, codex.announcesLimits], ['codex', 'Codex', 'reported', true]);
+assert.strictEqual(usageRows({ now: 150, usage: [{ provider: 'claude', limits: { hours: win(1, 120), week: win(1, 160) } }] })[0].windows.length, 1,
+  'without a time, the snapshot clock decides');
+
 checkTeamPicture(process.argv[2]);
 console.log('ok');
 """

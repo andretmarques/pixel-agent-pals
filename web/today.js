@@ -1,15 +1,17 @@
-const PLAN = { hours: '5-hour limit', week: 'Weekly limit' };
+const PLAN = { hours: ['5-hour limit', '5h'], week: ['Weekly limit', '7d'] };
 
-export function usageRows(data) {
+/** A window counts from its reported percent until its reset, so a malformed or past one drops alone, and 0% stays. */
+export function usageRows(data, now = data.now ?? Date.now() / 1000) {
   return (data.usage ?? []).map(({ provider, limits, tokens }) => {
     const claude = provider === 'claude';
-    const windows = Object.keys(PLAN).filter((key) => limits?.[key]?.used != null).map((key) => ({
-      ...limits[key], label: PLAN[key], wording: claude ? 'used' : 'reported',
-      barLabel: claude ? (key === 'hours' ? 'Claude, 5 hours' : 'Claude, week') : '',
-    }));
+    const windows = Object.entries(PLAN).flatMap(([key, [label, short]]) => {
+      const { used, resets } = limits?.[key] ?? {};
+      return Number.isFinite(used) && used >= 0 && used <= 100 && Number.isFinite(resets) && resets > now
+        ? [{ key, label, short, used, resets, wording: claude ? 'used' : 'reported' }] : [];
+    });
     const announcesLimits = !claude && windows.length > 0;
     return {
-      windows, announcesLimits,
+      provider, name: claude ? 'Claude' : 'Codex', windows, announcesLimits,
       label: claude ? 'Claude Code' : announcesLimits ? 'Codex log limits' : 'Codex',
       note: announcesLimits ? 'A fork can copy an older reading. Check Codex for current limits.' : claude && !windows.length
         ? 'To see how much of your Claude plan is used, turn on the status line. The README says how.' : '',
@@ -22,8 +24,8 @@ export function usageRows(data) {
   });
 }
 
-export function todayParts(data, { el, count, worked, resets, clockTime, familyLabel }) {
-  const t = data.today, rows = usageRows(data), parts = [];
+export function todayParts(data, { el, count, worked, resets, clockTime, familyLabel }, rows = usageRows(data)) {
+  const t = data.today, parts = [];
   for (const { label, note, windows, tokens, reportLabel } of rows) {
     parts.push(el('section', '', el('h3', '', label),
       windows.length ? el('ul', '', ...windows.map((window) => el('li', 'line',
@@ -69,4 +71,36 @@ export function todayParts(data, { el, count, worked, resets, clockTime, familyL
         el('span', 'to', `${a.name} · ${familyLabel(a.family)}`), el('span', 'time', worked(a.seconds))), strip(a.spans)))) : ''));
   }
   return parts;
+}
+
+function boardBar(el, label, value, fill) {
+  const row = el('span', 'row bar', el('span', 'to', label), el('span', 'time', value));
+  row.style.setProperty('--fill', `${fill}%`);
+  return row;
+}
+
+/** The front-desk whiteboard. Limits live in its accessible name and in the dials, so only counts and projects fill it. */
+export function renderBoard(board, rows, t, compact, { el, count, worked, resets }) {
+  const counts = rows.filter((row) => row.tokens);
+  const elapsed = t?.seconds ? worked(t.seconds) : '';
+  const said = [elapsed ? `${elapsed} worked` : counts.length ? 'no elapsed work yet' : 'no work yet',
+    ...counts.map(({ tokens, countLabel, reportLabel }) => reportLabel ? `${reportLabel}: ${count(tokens.total)}` : `${count(tokens.total)} ${countLabel}`),
+    ...rows.flatMap(({ label, windows }) => windows.map((w) => `${label}: ${w.label} ${w.used}% ${w.wording}, ${resets(w.resets)}`))].join(', ');
+  board.setAttribute('aria-label', `Today, ${said}. Opens the list for the day.`);
+  board.classList.toggle('with-counts', !compact && counts.length > 0);
+  if (compact) return board.replaceChildren(el('b', '', 'Today'));
+  const title = el('b', '', 'Today'), head = el('span', 'row head', title, elapsed ? el('b', 'time', elapsed) : '');
+  const labels = counts.map(({ countLabel }) => el('span', 'to', countLabel));
+  const countRows = counts.map(({ tokens }, i) => el('span', 'row count', labels[i], el('span', 'time', count(tokens.total))));
+  const optional = elapsed ? t.projects.map((p) => boardBar(el, p.project, worked(p.seconds),
+    Math.max(4, Math.round((100 * p.seconds) / t.projects[0].seconds)))) : [];
+  if (!elapsed && !counts.length) optional.push(el('span', 'row', 'No work yet'));
+  board.replaceChildren(head, ...countRows, ...optional);
+  if ([...labels, ...countRows].some((node) => node.scrollWidth > node.clientWidth)) {
+    title.textContent = 'Today · tokens';
+    labels.forEach((label, i) => { label.textContent = counts[i].shortLabel; });
+  }
+  // Project bars give way first, then the count rows, last first. The head stays.
+  const prune = [...countRows, ...optional];
+  while (prune.length && board.scrollHeight > board.clientHeight) prune.pop().remove();
 }
