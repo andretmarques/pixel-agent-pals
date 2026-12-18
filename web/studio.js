@@ -162,7 +162,7 @@ function pack(scale, [desk, wall, , , plate = PLATE] = FITS[0], counted, allowan
   const note = phone && data.home.length ? Math.ceil((3 * rem) / scale) : 0;   // the "gone home" sign takes a line of its own on a phone
   const callH = phone ? 32 : Math.max(34, Math.ceil((ASK * rem) / scale));   // the front desk grows with the call, waiting or not, so the rooms don't jump
   const lobbyH = phone ? 20 + note + 36 * Math.max(1, waiting) + Math.ceil((7 * rem) / scale) : LOBBY + callH - 34;
-  const gap = phone && dials ? Math.ceil(dials * GAUGE_ROW * rem / scale) : 0;   // a phone scrolls anyway, so the dials' strip costs no fit
+  const gap = phone && dials ? Math.ceil((dials * GAUGE_ROW * rem + 8) / scale) : 0;   // the strip starts 8 px below the lobby; a phone scrolls anyway, so it costs no fit
   return { scale, w, wall, phone, callH, front, lineH, leadStep, rows, board, compact: compactDesk, from, calls, note, lobbyH, gap, band, min: (counted ? band : 0) + lobbyH + rows.reduce((sum, r) => sum + r.min, 0) };
 }
 const phoneBoardOverflows = () => stage.offsetTop + (plan.band + plan.lobbyH - BOARD_INSET) * plan.scale > innerHeight;
@@ -885,13 +885,14 @@ panel.addEventListener('close', () => {
 
 function render() {
   const rows = usageRows(data, usageNow());
-  dials = rows.filter((row) => row.windows.length).length;
+  const dialRows = gaugeRows(rows, { el, dial: art.limitDial });
+  dials = dialRows.length;
   expires = Math.min(Infinity, ...rows.flatMap((row) => row.windows.map((w) => w.resets)));
   layout();
   cast();
   plan.strip = dials > 0 && (plan.phone || !plan.compact);   // the dials step aside while calls crowd a desktop front desk
   const strip = $('.gauges');
-  strip.replaceChildren(...gaugeRows(rows, { el, dial: art.limitDial }));
+  strip.replaceChildren(...dialRows);
   strip.hidden = !plan.strip;
   strip.style.top = plan.phone ? `calc(100% + var(--s2) + ${BOARD_INSET * plan.scale}px)` : '';   // below the lobby, which ends this far under the corner
   labels();
@@ -930,7 +931,7 @@ function withLeavers(next) {
 }
 
 let usageStamp = null, usageAt = 0, usageTime = 0, expires = Infinity;
-/** Limit windows count from the snapshot's clock, aged by the browser since that snapshot arrived, so a retained snapshot still expires. Never runs backward. */
+/** Limit windows count from the snapshot's clock, aged by the browser since that snapshot arrived, so a retained snapshot still expires. Never runs backward within one snapshot. */
 function usageNow() {
   const browser = Date.now() / 1000;
   if (data.now !== usageStamp) { usageStamp = data.now; usageAt = browser; usageTime = 0; }

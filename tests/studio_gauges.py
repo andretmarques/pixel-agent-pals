@@ -2,6 +2,7 @@
 
 from copy import deepcopy
 import json
+import re
 
 from studio_bubbles import BUBBLE_ACCESSOR, bubble_fixture
 from studio_calls import call_fixture
@@ -55,6 +56,7 @@ LOOK = r"""() => {
         others: [['call', all('.call').filter(shown).map(rect)], ['gone', all('.gone').filter(shown).map(rect)], ['board', [rect(board)]], ['sound', [rect(sound)]]],
         tap: [board.getBoundingClientRect().height / rem, sound.getBoundingClientRect().height / rem], hits: [hit(board), hit(sound)],
         head: q('.board .head') ? rect(q('.board .head')) : null, counts: all('.board .count').map(rect),
+        boardText: board.textContent, bars: all('.board .bar .to').map(n => n.textContent), high: all('.gauge.high .gauge-reading b').map(n => n.textContent),
         boardScroll: board.scrollHeight - board.clientHeight, label: board.getAttribute('aria-label'),
         panel: q('.panel').open ? q('.panel').textContent : '', viewport: [innerWidth, innerHeight], lost: q('.lost').textContent,
         focusable: all('.gauges button, .gauges a, .gauges input, .gauges select, .gauges [tabindex]').length,
@@ -118,6 +120,11 @@ def same_layout(look, plain, name, corner=False):
         require(close(look[field], plain[field]), "gauge-moved", f"{name} {field} {look[field]} != {plain[field]} without usage")
 
 
+def board_has_no_limits(look, projects, name):
+    require(not re.search(r"\d+%", look["boardText"]) and set(look["bars"]) <= projects, "gauge-board-bars",
+            f"{name} the whiteboard shows a limit bar: {look['boardText']!r} bars={look['bars']}")
+
+
 def inside(box, frame, tolerance=.5):
     (x, y, w, h), (fx, fy, fw, fh) = box, frame
     return x >= fx - tolerance and y >= fy - tolerance and x + w <= fx + fw + tolerance and y + h <= fy + fh + tolerance
@@ -134,10 +141,13 @@ def windows_case(browser, url, base):
     runs += [("used missing", spoiled({"resets": 471600}), expected(CLAUDE_WEEK, CODEX_WEEK))]
     runs += [(f"resets {bad!r}", spoiled({"used": 20, "resets": bad}), expected(CLAUDE_WEEK, CODEX_WEEK)) for bad in (None, 8999, 9000, 0)]
     runs += [("resets missing", spoiled({"used": 20}), expected(CLAUDE_WEEK, CODEX_WEEK))]
+    projects = {p["project"] for p in base["today"]["projects"]}
     with scene(browser, url, case_of(), base_state(base)) as (page, current, errors):
         for name, listing, want in runs:
             refresh_fixture(page, current, errors, with_usage(current[0], listing))
-            tuples = page.evaluate(LOOK)["tuples"]
+            look = page.evaluate(LOOK)
+            board_has_no_limits(look, projects, name)
+            tuples = look["tuples"]
             require(tuples == want, "gauge-windows", f"{name} {tuples} != {want}")
         print(f"  gauge-windows {len(runs)} listings matched the table", flush=True)
         # Claude without a window keeps its status-line hint, and Codex with one keeps the fork note.
@@ -152,10 +162,12 @@ def windows_case(browser, url, base):
         with scene(browser, url, case_of(width, height), plain_state) as (page, current, errors):
             plain = page.evaluate(LOOK)
             no_gauges(plain, f"{width}x{height} plain")
+            board_has_no_limits(plain, projects, f"{width}x{height} plain")
             for name, listing in (("empty list", []), ("nothing valid", nothing)):
                 refresh_fixture(page, current, errors, with_usage(plain_state, listing))
                 look = page.evaluate(LOOK)
                 no_gauges(look, f"{width}x{height} {name}")
+                board_has_no_limits(look, projects, f"{width}x{height} {name}")
                 same_layout(look, plain, f"{width}x{height} {name}", corner=True)
 
 
@@ -222,6 +234,7 @@ def dials_case(browser, url, base, engine):
             look = page.evaluate(LOOK)
             print(f"  gauge-dials {engine} hour={hour} {json.dumps(look['tuples'])}", flush=True)
             require(look["tuples"] == expected(*MIXED), "gauge-dials", f"hour {hour} {look['tuples']}")
+            require(look["high"] == ["90%", "100%"], "gauge-dials", f"hour {hour} amber marks {look['high']}")
             evening = page.evaluate("() => document.documentElement.classList.contains('evening')")
             require(evening == (hour == 20), "gauge-dials", f"hour {hour} evening={evening}")
             ratios = page.evaluate(CONTRAST)
@@ -233,6 +246,7 @@ def dials_case(browser, url, base, engine):
                 require(phrase in look["label"], "gauge-name", f"{phrase!r} not in {look['label']!r}")
             if hour == 20:
                 continue
+
             stops = page.evaluate("() => [...document.querySelectorAll('.corner button, .corner a, .corner [tabindex]')].map(n => n.className.split(' ')[0])")
             require(stops == ["board", "sound"], "gauge-tab", f"tab stops in the corner {stops}")   # WebKit's Tab skips buttons, so the order is read, not pressed
             dials = page.evaluate(PIXELS, TIPS)
@@ -241,6 +255,10 @@ def dials_case(browser, url, base, engine):
                 require(dial["tip"] == INK, "gauge-needle", f"{used}% needle tip {tip} is {dial['tip']}")
                 require(used == 50 or dial["mirror"] != INK, "gauge-needle", f"{used}% ink at the mirrored tip")
                 require(dial["amber"] == BULB and dial["green"] == LEAF, "gauge-arc", f"{used}% arc amber {dial['amber']} green {dial['green']}")
+            edge = [{"provider": "claude", "limits": {"hours": {"used": 80, "resets": 471600}, "week": {"used": 79, "resets": 640800}}}]
+            refresh_fixture(page, current, errors, with_usage(state, edge))   # the amber mark starts at exactly 80%
+            marks = page.evaluate(LOOK)["high"]
+            require(marks == ["80%"], "gauge-dials", f"amber marks at 79 and 80%: {marks}")
 
 
 def desk_state(base, callers, usage_list):
@@ -281,6 +299,7 @@ def desk_checks(look, plain, name, counts):
 
 def desk_case(browser, url, base):
     counts, shown = {}, 0
+    projects = {p["project"] for p in base["today"]["projects"]}
     for (width, height), percent, callers in [(s, p, c) for s in SIZES for p in (100, 125) for c in CALLERS]:
         for standalone in ((False, True) if callers in (0, 6) else (False,)):
             name = f"{width}x{height}-{percent}%-{callers}{'-standalone' if standalone else ''}"
@@ -291,6 +310,7 @@ def desk_case(browser, url, base):
                 plain = page.evaluate(LOOK)
                 no_gauges(plain, name)
                 desk_checks(look, plain, name, counts)
+                board_has_no_limits(look, projects, name)
                 shown += look["strip"]
     print(f"  gauge-desk strips shown={shown} board count rows kept (rows: configs)={json.dumps(counts)}", flush=True)
     require(shown, "coverage", "gauge-desk never showed the dials")
@@ -324,6 +344,14 @@ def phone_case(browser, url, base):
                     require(look["board"][1] + look["board"][3] <= look["viewport"][1], "gauge-phone", f"{name} Today below the first screen {look['board']}")
                     seen[motion] = [look[f] for f in ("key", "calls", "board", "sound", "lobby", "zones", "gauges", "corner")]
                 require(close(seen["no-preference"], seen["reduce"]), "gauge-phone", f"standalone={standalone} waiting={waiting} warning={warned} motion moved the geometry")
+    for keys in (MIXED[:2], MIXED[2:]):   # one provider: its single row must still fit the gap
+        for waiting in (1, 3):
+            with scene(browser, url, case_of(390, 844), desk_state(base, waiting, usage(*keys))) as (page, _, _):
+                look = page.evaluate(LOOK)
+            gauges, (lobby, room) = look["gauges"], look["gap"]
+            scenes += 1
+            require(look["tuples"] == expected(*keys) and gauges[1] >= lobby - .5 and gauges[1] + gauges[3] <= room + .5, "gauge-phone",
+                    f"{keys[0][0]} only, {waiting} waiting: strip {gauges} outside the gap {lobby} to {room}")
     print(f"  gauge-phone {scenes} scenes, normal and reduced motion matched", flush=True)
 
 

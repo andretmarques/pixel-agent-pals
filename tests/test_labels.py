@@ -716,7 +716,7 @@ for (const resets of [undefined, 100, 99, NaN]) {
 }
 assert.deepStrictEqual(rowsOf([]), []);
 const codex = rowsOf([{ provider: 'codex', limits: { week: win(0, 300) } }])[0];
-assert.deepStrictEqual([codex.provider, codex.name, codex.windows[0].wording, codex.announcesLimits], ['codex', 'Codex', 'reported', true]);
+assert.deepStrictEqual([codex.name, codex.windows[0].wording, codex.announcesLimits], ['Codex', 'reported', true]);
 assert.strictEqual(usageRows({ now: 150, usage: [{ provider: 'claude', limits: { hours: win(1, 120), week: win(1, 160) } }] })[0].windows.length, 1,
   'without a time, the snapshot clock decides');
 

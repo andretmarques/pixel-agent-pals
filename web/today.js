@@ -11,7 +11,7 @@ export function usageRows(data, now = data.now ?? Date.now() / 1000) {
     });
     const announcesLimits = !claude && windows.length > 0;
     return {
-      provider, name: claude ? 'Claude' : 'Codex', windows, announcesLimits,
+      name: claude ? 'Claude' : 'Codex', windows, announcesLimits,
       label: claude ? 'Claude Code' : announcesLimits ? 'Codex log limits' : 'Codex',
       note: announcesLimits ? 'A fork can copy an older reading. Check Codex for current limits.' : claude && !windows.length
         ? 'To see how much of your Claude plan is used, turn on the status line. The README says how.' : '',
@@ -24,7 +24,7 @@ export function usageRows(data, now = data.now ?? Date.now() / 1000) {
   });
 }
 
-export function todayParts(data, { el, count, worked, resets, clockTime, familyLabel }, rows = usageRows(data)) {
+export function todayParts(data, { el, count, worked, resets, clockTime, familyLabel }, rows) {
   const t = data.today, parts = [];
   for (const { label, note, windows, tokens, reportLabel } of rows) {
     parts.push(el('section', '', el('h3', '', label),
@@ -73,12 +73,6 @@ export function todayParts(data, { el, count, worked, resets, clockTime, familyL
   return parts;
 }
 
-function boardBar(el, label, value, fill) {
-  const row = el('span', 'row bar', el('span', 'to', label), el('span', 'time', value));
-  row.style.setProperty('--fill', `${fill}%`);
-  return row;
-}
-
 /** The front-desk whiteboard. Limits live in its accessible name and in the dials, so only counts and projects fill it. */
 export function renderBoard(board, rows, t, compact, { el, count, worked, resets }) {
   const counts = rows.filter((row) => row.tokens);
@@ -92,8 +86,11 @@ export function renderBoard(board, rows, t, compact, { el, count, worked, resets
   const title = el('b', '', 'Today'), head = el('span', 'row head', title, elapsed ? el('b', 'time', elapsed) : '');
   const labels = counts.map(({ countLabel }) => el('span', 'to', countLabel));
   const countRows = counts.map(({ tokens }, i) => el('span', 'row count', labels[i], el('span', 'time', count(tokens.total))));
-  const optional = elapsed ? t.projects.map((p) => boardBar(el, p.project, worked(p.seconds),
-    Math.max(4, Math.round((100 * p.seconds) / t.projects[0].seconds)))) : [];
+  const optional = elapsed ? t.projects.map((p) => {
+    const row = el('span', 'row bar', el('span', 'to', p.project), el('span', 'time', worked(p.seconds)));
+    row.style.setProperty('--fill', `${Math.max(4, Math.round((100 * p.seconds) / t.projects[0].seconds))}%`);
+    return row;
+  }) : [];
   if (!elapsed && !counts.length) optional.push(el('span', 'row', 'No work yet'));
   board.replaceChildren(head, ...countRows, ...optional);
   if ([...labels, ...countRows].some((node) => node.scrollWidth > node.clientWidth)) {
