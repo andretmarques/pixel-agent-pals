@@ -289,10 +289,10 @@ async function openLocal() {
 }
 await openLocal();
 
-function delayedDetail() {
+function delayedDetail(id = threadId) {
   let finish;
   const pending = new Promise((resolve) => { finish = resolve; });
-  const rendering = showPanel(threadId);
+  const rendering = showPanel(id);
   body(() => pending);
   return async (detail) => { finish(detail); await rendering; };
 }
@@ -385,8 +385,8 @@ await showing;
 href(native);
 
 for (const [child, family] of [[localDesk, 'opus'], [claudeDesk, 'codex-luna']]) {
-  const parent = { ...oak, id: 'parent', name: 'Parent', family, subagents: [
-    { id: threadId, family: family === 'opus' ? 'codex-luna' : 'opus' },
+  const parent = { ...oak, id: 'parent', name: 'Parent', family, action: child.action === 'codex' ? 'claude' : 'codex', subagents: [
+    { id: threadId, family: family === 'opus' ? 'codex-luna' : 'opus', crossHost: true },
   ] };
   desk({ ...child, family: parent.subagents[0].family });
   showing = showPanel(threadId);
@@ -415,6 +415,129 @@ href();
 send(localDetail);
 await showing;
 href(native);
+
+function resetScene(reduced) {
+  for (const map of [actors, missed, fades, nodes, visits]) map.clear();
+  still.matches = reduced;
+  seen = 'yes';
+  panel.open = false;
+  openId = shown = null;
+  desk();
+}
+
+const kitchen = (...agents) => ({ rooms: [{ project: 'Kitchen', agents }], home: [] });
+function poll(...agents) {
+  data = withLeavers(kitchen(...agents));
+  layout();
+  cast();
+  labels();
+}
+
+const nodesWith = (node, className) => [
+  ...(node?.className === className ? [node] : []),
+  ...(node?.children ?? []).flatMap((child) => typeof child === 'object' ? nodesWith(child, className) : []),
+];
+const helperLabels = () => nodesWith(roomLabels, 'helper').map((node) => node.dataset.for);
+const panelText = () => JSON.stringify(parts());
+
+for (const reduced of [false, true]) for (const child of [localDesk, claudeDesk]) {
+  resetScene(reduced);
+  const c = { ...child, id: 'c', state: 'Working' };
+  const n = { ...oak, id: 'n', state: 'Working',
+    family: c.family === 'opus' ? 'codex-luna' : 'opus' };
+  const p = { ...c, id: 'p', name: 'Parent', action: c.action === 'codex' ? 'claude' : 'codex', subagents: [n] };
+  const attached = { ...p, subagents: [{ ...c, crossHost: true }, n] };
+  poll(p, c);
+  roomLabel('c', 'before attachment');
+  showing = showPanel('c');
+  const before = { ...c, message: 'Previous reply' };
+  send(before);
+  await showing;
+  complete = delayedDetail('c');
+  await Promise.resolve();
+
+  poll(attached);
+  assert.deepStrictEqual(everyone().map((a) => a.id), ['p'], 'equal-art child leaves its desk on the first poll');
+  assert.ok(!actors.has('c') && !missed.has('c'), 'attachment clears the desk actor and misses');
+  assert.deepStrictEqual(helperLabels(), ['p/c', 'p/n']);
+  assert.ok(actors.has('p/c'));
+  await showPanel('c');
+  assert.ok(panelText().includes('This agent is helping Parent.'));
+  await complete(before);
+  href();
+  assert.ok(panelText().includes('This agent is helping Parent.'));
+  assert.ok(!panelText().includes('Previous reply'));
+
+  missed.set('p', 1);
+  await showPanel('c');
+  assert.ok(!panelText().includes('helping Parent'), 'missed parent cannot own the notice');
+  missed.delete('p');
+  attached.leaving = true;
+  await showPanel('c');
+  assert.ok(!panelText().includes('helping Parent'), 'leaving parent cannot own the notice');
+  delete attached.leaving;
+  await showPanel('c');
+  assert.ok(panelText().includes('This agent is helping Parent.'));
+
+  poll(c);
+  roomLabel('c', 'first parent miss');
+  assert.deepStrictEqual(everyone().find((a) => a.id === 'p')?.subagents, reduced ? undefined : [n], 'parent ghost keeps only native helpers');
+  assert.ok(!actors.has('p/c') && !helperLabels().includes('p/c'), 'released child loses the helper actor immediately');
+  showing = showPanel('c');
+  send({ ...c, message: 'Back at the desk' });
+  await showing;
+  assert.ok(panelText().includes('Back at the desk') && !panelText().includes('helping Parent'));
+  poll(c);
+  assert.strictEqual(everyone().find((a) => a.id === 'p')?.leaving, reduced ? undefined : true);
+  assert.strictEqual(!!actors.get('p/n')?.path.length, !reduced, 'native helper walks out on the second miss');
+  poll(attached);
+  assert.deepStrictEqual(everyone().map((a) => a.id), ['p']);
+  assert.deepStrictEqual(helperLabels(), ['p/c', 'p/n']);
+  assert.ok(actors.has('p/c') && !actors.has('c') && !actors.get('p').leaving);
+  await showPanel('c');
+  assert.ok(panelText().includes('This agent is helping Parent.') && !panelText().includes('Back at the desk'));
+}
+
+for (const reduced of [false, true]) for (const marker of [{}, {crossHost: false}, {crossHost: 1}, {crossHost: 'true'}]) {
+  resetScene(reduced);
+  const c = { ...localDesk, id: 'c', family: 'codex-luna', state: 'Working' };
+  const p = { ...oak, id: 'p', name: 'Parent', action: 'claude', subagents: [] };
+  poll(p, c);
+  showing = showPanel('c');
+  send(c);
+  await showing;
+
+  poll({ ...p, subagents: [{ ...c, ...marker }] });
+  assert.strictEqual(missed.get('c'), reduced ? undefined : 1, 'native helper must not cancel the first desk miss');
+  assert.deepStrictEqual(helperLabels(), ['p/c']);
+  await showPanel('c');
+  assert.ok(panelText().includes('This agent has closed.') && !panelText().includes('helping Parent'));
+  poll(p);
+  assert.strictEqual(everyone().find((a) => a.id === 'c')?.leaving, reduced ? undefined : true);
+  const nativeHelper = actors.get('p/c');
+  if (reduced) assert.strictEqual(nativeHelper, undefined);
+  else assert.ok(nativeHelper?.leaving && nativeHelper.path.length === 1, 'native helper walks out while its room stays');
+
+  resetScene(reduced);
+  const unmarked = { ...c, ...marker };
+  poll({ ...p, subagents: [unmarked] });
+  poll();
+  assert.deepStrictEqual(everyone().find((a) => a.id === 'p')?.subagents, reduced ? undefined : [unmarked], 'parent ghost keeps a helper without a true marker');
+}
+
+resetScene(false);
+const iris = { ...ivy, id: 'iris', name: 'Weave', family: 'codex-iris', model: 'Codex Iris 6.2', action: 'codex', subagents: [] };
+const irisParent = { ...oak, subagents: [iris] };
+poll(irisParent, iris);
+const irisPlate = roomLabel('iris', 'unpainted model').button;
+assert.deepStrictEqual(nodesWith(irisPlate, 'line')[0].children[0].children[0], 'Iris');
+assert.deepStrictEqual(nodesWith(nodesWith(roomLabels, 'helper')[0], 'line')[0].children[0], 'Iris');
+showing = showPanel('iris');
+send(iris);
+await showing;
+assert.ok(panelText().includes('Iris 6.2') && !panelText().includes('Codex Iris'));
+data.today = { seconds: 60, projects: [{ project: 'Kitchen', seconds: 60, agents: [iris] }] };
+assert.ok(JSON.stringify(LISTS['#today']()).includes('Weave · Iris'));
 
 function paeth(left, above, upperLeft) {
   const prediction = left + above - upperLeft;

@@ -61,8 +61,9 @@ function effortMark(effort) {
   mark.append(EFFORTS[effort], el('span', 'hidden', ' effort'));
   return mark;
 }
+const isCodex = (family) => /^codex(-|$)/.test(family);   // the family name, not the artwork: an unpainted Codex tier wears standard art
 function displayModel(family, model) {
-  return art.isRobot(family) && family !== 'codex' ? model.replace(/^Codex /, '') : model;
+  return isCodex(family) && family !== 'codex' ? model.replace(/^Codex /, '') : model;
 }
 function modelMark({ family, model }) {
   const label = displayModel(family, model);
@@ -368,13 +369,13 @@ function cast() {
       alive.add(id);
       if (actors.get(id)?.leaving) Object.assign(actors.get(id), { leaving: false, key: null });   // listed again: walk back from where it is
       const actor = place(id, z.project, spot, 'help');
-      Object.assign(actor, { helper: h, foreign: art.isRobot(a.family) !== art.isRobot(h.family), big: z.big });
+      Object.assign(actor, { helper: h, big: z.big });
       if (fresh) { actor.x = side(z.project, spot.x); actor.path = [{ zone: z.project, ...spot }]; }
     });
   });
   for (const [id, actor] of actors) {
     if (alive.has(id)) continue;
-    if (actor.foreign) actors.delete(id);
+    if (actor.helper?.crossHost === true) actors.delete(id);
     else if (!actor.leaving) {
       if (actor.helper && !still.matches && plan.zones.some((z) => z.project === actor.zone)) Object.assign(actor, { leaving: true, path: exit(actor) });
       else actors.delete(id);
@@ -457,7 +458,7 @@ function labels() {
       }
       a.subagents.slice(0, z.places[i]).forEach((h, n) => {
         const spot = helperSpot(z, i, n), gap = z.big ? 17 : 9;
-        const label = art.isRobot(h.family) ? familyLabel(h.family) : h.model.split(' ')[0];
+        const label = isCodex(h.family) ? familyLabel(h.family) : h.model.split(' ')[0];
         const card = put(el('div', 'helper', el('b', '', h.name), el('span', 'line', label, effortMark(h.effort))), z, spot.x + gap, spot.y - (z.big ? 18 : 13));
         card.style.maxWidth = `${(edge + z.deskW - spot.x - gap) * s}px`;
         card.dataset.for = `${a.id}/${h.id}`;
@@ -773,7 +774,7 @@ async function showPanel(id) {
   if (repaint || !known) panelFloor = request;
   if (!again) shown = retained;
   if (!known) {
-    const parent = everyone().find((a) => accepted(a) && a.subagents.some((h) => h.id === id && art.isRobot(a.family) !== art.isRobot(h.family)));
+    const parent = everyone().find((a) => accepted(a) && a.subagents.some((h) => h.id === id && h.crossHost === true));
     fillPanel(shown = { name: shown.name, family: shown.family }, parent ? `This agent is helping ${parent.name}.` : 'This agent has closed.');
   } else if (repaint) fillPanel(shown = known);
   if (!panel.open) panel.showModal();
@@ -923,7 +924,7 @@ function withLeavers(next) {
   const home = new Set(next.home.map((a) => a.id));
   const rooms = next.rooms.map((r) => ({ ...r, agents: [...r.agents] }));
   const attached = new Set(rooms.flatMap((r) => r.agents.flatMap((a) =>
-    a.subagents.filter((h) => art.isRobot(a.family) !== art.isRobot(h.family)).map((h) => h.id))));
+    a.subagents.filter((h) => h.crossHost === true).map((h) => h.id))));
   for (const old of data.rooms) for (const a of old.agents) {
     if (attached.has(a.id)) {
       missed.delete(a.id); actors.delete(a.id); fades.delete(old.project);
@@ -937,7 +938,7 @@ function withLeavers(next) {
     let room = rooms.find((r) => r.project === old.project);
     if (!room) { rooms.push(room = { project: old.project, agents: [] }); rooms.sort((p, q) => (p.project.toLowerCase() < q.project.toLowerCase() ? -1 : 1)); }
     const ghost = a.leaving || !gone
-      ? { ...a, subagents: a.subagents.filter((h) => art.isRobot(a.family) === art.isRobot(h.family)) }
+      ? { ...a, subagents: a.subagents.filter((h) => h.crossHost !== true) }
       : { ...a, leaving: true, state: home.has(a.id) ? 'Going home' : 'Leaving', activity: '', subagents: [], since: null, progress: null };
     room.agents.splice(Math.min(old.agents.indexOf(a), room.agents.length), 0, ghost);   // its old seat, so a team stays beside its coordinator
   }
@@ -959,7 +960,7 @@ async function refresh() {
       const pending = next.claudePending === true;
       if (pending) claudeReturning = true;
       const suppressedClaude = new Set(claudeReturning
-        ? next.rooms.flatMap((r) => r.agents.filter((a) => !a.team && !art.isRobot(a.family)).map((a) => a.id))
+        ? next.rooms.flatMap((r) => r.agents.filter((a) => !a.team && a.action === 'claude').map((a) => a.id))
         : []);
       if (!pending && suppressedClaude.size) claudeReturning = false;
       data = withLeavers(next);

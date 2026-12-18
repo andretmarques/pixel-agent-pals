@@ -16,6 +16,7 @@ WORDS = {w: i for i, w in enumerate("zero one two three four five six seven eigh
 # Each key the page receives: README words of which one must appear, or a reason (a sentence) readers needn't know it.
 COVERED = {
     "claudePending": ("claude code’s projects folder",),
+    "crossHost": ("both mascots look alike",),
     "now": "the clock every time on the page is counted from",
     "id": "tells agents apart and identifies the published root in a Codex link",
     "rooms": ("each project is a room",), "project": ("each project is a room",), "agents": ("each agent",),
@@ -173,9 +174,15 @@ def check_refresh_reads(readme):
     return [f"README.md doesn't explain the {name}." for name, pattern in required.items() if not re.search(pattern, text, re.S)]
 
 
+def picture_casts():
+    """The extra desks _tools/pictures.py seats beside the demo cast, by name."""
+    return {n.targets[0].id: ast.literal_eval(n.value) for n in ast.parse((ROOT / "_tools/pictures.py").read_text()).body
+            if isinstance(n, ast.Assign) and getattr(n.targets[0], "id", "") in ("CROWD", "TEAM")}
+
+
 def crowd_size():
     """Rooms and agents on one screen in crowd.png: the demo plus the extra agents of _tools/pictures.py, at second 25."""
-    crowd = next(ast.literal_eval(n.value) for n in ast.parse((ROOT / "_tools/pictures.py").read_text()).body if isinstance(n, ast.Assign) and getattr(n.targets[0], "id", "") == "CROWD")
+    crowd = picture_casts()["CROWD"]
     with mock.patch.object(demo, "CAST", demo.CAST + crowd), mock.patch.object(demo, "clock", lambda: demo.LOOP + 25):
         rooms = demo.snapshot()["rooms"]
     return len(rooms), sum(not a["team"] for r in rooms for a in r["agents"])  # a coordinator is not counted as an agent here
@@ -453,6 +460,7 @@ def test_a_new_key_of_the_page_fails_until_it_is_listed():
     fails(check_keys(README, keys, {**COVERED, "message": ("an unwritten phrase",)}), "says anything about 'message'")
     fails(check_keys(README.replace("last message", "last note"), keys, COVERED), "'message'")
     for phrase, key in (("open in codex", "action"), ("open in claude", "link"), ("reported codex tokens", "tokens"),
+                        ("both mascots look alike", "crossHost"),
                         ("full title", "title"), ("working on", "request")):
         fails(check_keys(README.lower().replace(phrase, ""), keys, COVERED), f"'{key}'")
     fails(check_keys(README, {"now"}, {"now": "x", "id": "y"}), "lists 'id'")
@@ -461,6 +469,69 @@ def test_a_new_key_of_the_page_fails_until_it_is_listed():
 def test_narrow_desk_fit_order_is_required():
     phrase = "time on the task gives way before the step count"
     fails(check_keys(README.replace(phrase, ""), state_keys(), COVERED), "'since'")
+
+
+def test_demo_current_cast():
+    original = demo.CAST.copy()
+    cast = original.copy()
+    extras = picture_casts()
+    luna = ("kite", "Weave", "codex-luna", "low", 1, 2, 7, [(0, "Working", "Tie knots")])
+
+    def desk(state, index):
+        return next(a for room in state["rooms"] for a in room["agents"] if a["id"] == f"demo-{index}")
+
+    def worked(state, name):
+        return [(p, a) for p in state["today"]["projects"] for a in p["agents"] if a["name"] == name]
+
+    def capability(state, index, expected):
+        for view in (desk(state, index), demo.detail(f"demo-{index}")):
+            actual = (view["action"], view["link"], view["context"])
+            assert actual == expected, (index, actual)
+
+    def check_luna(project, seconds, total):
+        state = demo.snapshot()
+        capability(state, 11, ("codex", None, None))
+        detail = demo.detail("demo-11")
+        assert detail["steps"] == [] and detail["message"] is None
+        matches = worked(state, "Weave")
+        assert len(matches) == 1, matches
+        (p, row), = matches
+        assert p["project"] == project and row["family"] == "codex-luna"
+        assert (row["seconds"], sum(b - a for a, b in row["spans"]), p["seconds"],
+                state["today"]["seconds"]) == (seconds, seconds, seconds, total)
+
+    with mock.patch.object(demo, "CAST", cast), mock.patch.object(demo, "clock", return_value=43225):
+        cast.append(luna)
+        for _ in range(2):
+            check_luna("kite", 420, 27000)
+        cast[11] = ("loom", *luna[1:6], 8, luna[7])
+        check_luna("loom", 480, 27060)
+        assert all(p["project"] != "kite" for p in demo.snapshot()["today"]["projects"])
+        sol = cast[7]
+        cast[7] = (sol[0], "Draw the trail map", *sol[2:])
+        state = demo.snapshot()
+        assert not worked(state, sol[1]) and worked(state, "Draw the trail map")[0][1]["seconds"] == 360
+        cast[1], cast[7] = cast[7], cast[1]
+        state = demo.snapshot()
+        capability(state, 1, ("codex", None, None))
+        capability(state, 7, ("claude", "https://claude.ai/code", 0.25))
+        assert desk(state, 1)["name"] == "Draw the trail map" and desk(state, 7)["name"] == cast[7][1]
+        assert worked(state, cast[7][1])[0][1]["seconds"] == 3240
+        check_luna("loom", 480, 27060)
+        cast[:] = original
+        state = demo.snapshot()
+        assert demo.detail("demo-11") is None and not worked(state, "Weave")
+        assert worked(state, sol[1])[0][1]["seconds"] == 360
+        assert worked(state, cast[1][1])[0][1]["seconds"] == 3240
+        assert state["today"]["seconds"] == 26580
+        for extra in extras.values():
+            cast.extend(extra)
+            state = demo.snapshot()
+            assert state["today"]["seconds"] == 26580
+            for index in (11, 12):
+                capability(state, index, ("claude", "https://claude.ai/code", 0.25))
+            assert demo.detail("demo-11")["lead"] == (extra[0][8] if len(extra[0]) == 9 else None)
+            del cast[11:]
 
 
 def test_codex_cast():

@@ -294,8 +294,9 @@ def assert_link(get, parent, child, attached):
     parent_panel = panel(get, h.sid(parent))
     projected = [helper for helper in parent_panel["subagents"] if helper["id"] == h.sid(child)]
     assert bool(projected) == attached, "the published helper link has the wrong continuity"
-    if attached:
-        assert len(projected) == 1 and set(projected[0]) == h.HELPER_KEYS
+    h.assert_helpers(parent_panel["subagents"], h.sid(child) if attached else None)
+    state = f.keyed(get, "state.json", time.monotonic() + 5)
+    assert h.desks(state)[h.sid(parent)]["subagents"] == parent_panel["subagents"]
     assert get(f"agent/{h.sid(child)}.json", time.monotonic() + 5)[0] == (404 if attached else 200)
 
 

@@ -853,7 +853,7 @@ def _check_keyed_codex_pulls(initial, creation, dry_run):
 
 def test_pull_ownership():
     from test_codex_commands import PULL_URL, _pull_item
-    from test_helpers import CP, HELPER_KEYS, NOW, XC, XP, desks, mixed, sid
+    from test_helpers import CP, NOW, XC, XP, assert_helpers, desks, mixed, sid
 
     native_url = PULL_URL[:-2] + "85"
     title, request = "Review the recipe index before the cookbook goes live", "Count the imported recipe cards"
@@ -875,8 +875,8 @@ def test_pull_ownership():
             desk, panel = attached[sid(parent)], agents.detail(sid(parent))
             assert desk["pulls"] == panel["pulls"] == []
             assert panel["subagents"] == desk["subagents"]
-            assert set(next(helper for helper in panel["subagents"] if helper["id"] == child)) == HELPER_KEYS
-            assert all(set(helper) == HELPER_KEYS for helper in panel["subagents"])
+            assert any(helper["id"] == child for helper in panel["subagents"])
+            assert_helpers(panel["subagents"], child if parent == CP else None)
             assert all(value not in json.dumps(panel) for value in (title, request))
         assert PULL_URL not in json.dumps(state) and native_url not in json.dumps(state)
         f.path.unlink()

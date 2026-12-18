@@ -221,7 +221,7 @@ pixel-agent-pals attach "codex:$codex_session_id" "claude:$child_uuid"
 
 A successful command exits silently, even when the logs have yet to appear. Repeat it every 60 seconds while the child runs. Stop renewing when it exits. Use the same pair on resume and report a new pair for a new session ID. If you customize `PIXEL_AGENT_PALS_HOME`, export the same value in the launcher’s environment. Pals saves the two IDs and report time in the owner-only `helpers.txt` in its data folder.
 
-When Pals sees both sessions and the child is working without helpers of its own, the child moves beside the parent desk and appears in its panel. It keeps its name, mascot, model, effort and status. An open child panel tells you who the child is helping. Ordinary seating resumes after either session becomes ineligible, the report conflicts with another launch or the last report is more than 120 seconds old. Native Codex helper freshness comes from the time of the last log write. A session in the same folder without a launch report keeps its own desk.
+When Pals sees both sessions and the child is working without helpers of its own, the child leaves its own desk and moves beside the parent, even if both mascots look alike. The parent’s panel lists the child as a helper. It keeps its name, mascot, model, effort and status. An open child panel tells you who the child is helping. Ordinary seating resumes after either session becomes ineligible, the report conflicts with another launch or the last report is more than 120 seconds old. Native Codex helper freshness comes from the time of the last log write. A session in the same folder without a launch report keeps its own desk.
 
 ## Commands
 
