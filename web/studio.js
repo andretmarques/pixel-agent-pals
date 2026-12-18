@@ -5,7 +5,7 @@ import { closeUp, focusArrivedCall, restoreStageFocus } from './spotlight.js';
 import { gaugeRows, renderBoard, todayParts, usageRows } from './today.js';
 
 const REFRESH = 10000, FPS = 12, WALK = 46, WAVE = 1.6, DARK = 0.8, VISIT = 6, STROLL = 4;   // seconds: the goodbye wave, the lights going out, a coordinator's stop at a desk, and its pause between steps in its spot
-const LOBBY = 52, HIGH_WALL = 100, BOARD_INSET = 4;      // art pixels
+const LOBBY = 52, HIGH_WALL = 100, BOARD_INSET = 4, STRIP_GAP = 8;      // art pixels
 const PLATE = 6.5, BOARD = 19.5, SOUND = 5.5, CALL = 8, ASK = 5.6, GAUGE_ROW = 2.25;   // rem: name plate height, whiteboard with its button, button alone, narrowest question, a call's name and three lines of its question with its padding, one provider's dials in the phone gap
 // Roomy first. When a screen such as a tablet can't hold every room, desks narrow and walls drop until it does,
 // so the rooms never scroll away from the front desk: [narrowest desk in rem, lowest wall in art pixels, pixel sizes, air under each row, name plate height in rem (PLATE when left out)].
@@ -162,7 +162,7 @@ function pack(scale, [desk, wall, , , plate = PLATE] = FITS[0], counted, allowan
   const note = phone && data.home.length ? Math.ceil((3 * rem) / scale) : 0;   // the "gone home" sign takes a line of its own on a phone
   const callH = phone ? 32 : Math.max(34, Math.ceil((ASK * rem) / scale));   // the front desk grows with the call, waiting or not, so the rooms don't jump
   const lobbyH = phone ? 20 + note + 36 * Math.max(1, waiting) + Math.ceil((7 * rem) / scale) : LOBBY + callH - 34;
-  const gap = phone && dials ? Math.ceil((dials * GAUGE_ROW * rem + 8) / scale) : 0;   // the strip starts 8 px below the lobby; a phone scrolls anyway, so it costs no fit
+  const gap = phone && dials ? Math.ceil((dials * GAUGE_ROW * rem + STRIP_GAP) / scale) : 0;   // the strip starts STRIP_GAP px below the lobby; a phone scrolls anyway, so it costs no fit
   return { scale, w, wall, phone, callH, front, lineH, leadStep, rows, board, compact: compactDesk, from, calls, note, lobbyH, gap, band, min: (counted ? band : 0) + lobbyH + rows.reduce((sum, r) => sum + r.min, 0) };
 }
 const phoneBoardOverflows = () => stage.offsetTop + (plan.band + plan.lobbyH - BOARD_INSET) * plan.scale > innerHeight;
@@ -894,7 +894,7 @@ function render() {
   const strip = $('.gauges');
   strip.replaceChildren(...dialRows);
   strip.hidden = !plan.strip;
-  strip.style.top = plan.phone ? `calc(100% + var(--s2) + ${BOARD_INSET * plan.scale}px)` : '';   // below the lobby, which ends this far under the corner
+  strip.style.top = plan.phone ? `calc(100% + ${STRIP_GAP + BOARD_INSET * plan.scale}px)` : '';   // below the lobby, which ends this far under the corner
   labels();
   renderBoard($('.board'), rows, data.today, plan.compact, { el, count, worked, resets });
   draw(last / 1000);   // resizing a canvas clears it, so repaint before the browser shows it

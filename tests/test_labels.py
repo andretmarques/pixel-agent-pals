@@ -711,7 +711,7 @@ assert.deepStrictEqual(kept.map(({ key, short, used, wording }) => [key, short, 
 for (const bad of [null, NaN, -1, 101, '5', undefined]) {
   assert.deepStrictEqual(claudeWith({ week: win(bad, 200) })[0].windows.map((w) => w.key), ['hours'], `used ${bad} is dropped alone`);
 }
-for (const resets of [undefined, 100, 99, NaN]) {
+for (const resets of [undefined, 100, 99, NaN, 1e13, 1e16]) {
   assert.deepStrictEqual(claudeWith({ week: win(50, resets) })[0].windows.map((w) => w.key), ['hours'], `resets ${resets} is dropped alone`);
 }
 assert.deepStrictEqual(rowsOf([]), []);

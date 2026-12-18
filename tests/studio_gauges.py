@@ -139,7 +139,7 @@ def windows_case(browser, url, base):
     # JSON cannot carry NaN, so the string stands in for it here, and test_labels covers the number.
     runs += [(f"used {bad!r}", spoiled({"used": bad, "resets": 471600}), expected(CLAUDE_WEEK, CODEX_WEEK)) for bad in (None, "5", "NaN", -1, 101)]
     runs += [("used missing", spoiled({"resets": 471600}), expected(CLAUDE_WEEK, CODEX_WEEK))]
-    runs += [(f"resets {bad!r}", spoiled({"used": 20, "resets": bad}), expected(CLAUDE_WEEK, CODEX_WEEK)) for bad in (None, 8999, 9000, 0)]
+    runs += [(f"resets {bad!r}", spoiled({"used": 20, "resets": bad}), expected(CLAUDE_WEEK, CODEX_WEEK)) for bad in (None, 8999, 9000, 0, 1e13, 1e16)]
     runs += [("resets missing", spoiled({"used": 20}), expected(CLAUDE_WEEK, CODEX_WEEK))]
     projects = {p["project"] for p in base["today"]["projects"]}
     with scene(browser, url, case_of(), base_state(base)) as (page, current, errors):
@@ -163,6 +163,8 @@ def windows_case(browser, url, base):
             plain = page.evaluate(LOOK)
             no_gauges(plain, f"{width}x{height} plain")
             board_has_no_limits(plain, projects, f"{width}x{height} plain")
+            if width == 1180:
+                require(set(plain["bars"]) == projects, "gauge-board-bars", f"the plain board shows {plain['bars']}, not the project bars {projects}")
             for name, listing in (("empty list", []), ("nothing valid", nothing)):
                 refresh_fixture(page, current, errors, with_usage(plain_state, listing))
                 look = page.evaluate(LOOK)
@@ -246,7 +248,6 @@ def dials_case(browser, url, base, engine):
                 require(phrase in look["label"], "gauge-name", f"{phrase!r} not in {look['label']!r}")
             if hour == 20:
                 continue
-
             stops = page.evaluate("() => [...document.querySelectorAll('.corner button, .corner a, .corner [tabindex]')].map(n => n.className.split(' ')[0])")
             require(stops == ["board", "sound"], "gauge-tab", f"tab stops in the corner {stops}")   # WebKit's Tab skips buttons, so the order is read, not pressed
             dials = page.evaluate(PIXELS, TIPS)
