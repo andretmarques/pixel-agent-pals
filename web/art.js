@@ -1,6 +1,6 @@
 // Pixel art for the studio. Everything is drawn in whole "art pixels" on a low-resolution canvas.
 
-const INK = '#2a1c17';
+const INK = '#2a1c17', CREAM = '#fff6d8', LEAF = '#4f9450';
 
 export const WALLS = [
   { base: '#8fb09a', dot: '#9dbca7', panel: '#6f9480', line: '#5b7d6b' }, // sage
@@ -19,7 +19,7 @@ const COATS = {
   sonnet: { body: '#55b8ab', hi: '#7acfc3', lo: '#3b9589', hat: '#a63d5f', trim: '#c9587c' },
   haiku: { body: '#f0bf57', hi: '#fad583', lo: '#cf9932', hat: '#4f9a42', trim: '#7cc267' },
   lead: { body: '#a58fd8', hi: '#bdaae8', lo: '#8470bb', hat: '#cfd6da', trim: '#f5c84f' },
-  'codex-astra': { body: '#31406a', hi: '#8aa3c8', lo: '#2a2f5e', hat: '#fff6d8', trim: '#8fe3ff' },
+  'codex-astra': { body: '#31406a', hi: '#8aa3c8', lo: '#2a2f5e', hat: CREAM, trim: '#8fe3ff' },
   'codex-sol': { body: '#ffa12e', hi: '#ffd984', lo: '#d19a2c', hat: '#ffd36b', trim: '#d9473a' },
   'codex-terra': { body: '#5fa85c', hi: '#8fd487', lo: '#3f7a41', hat: '#4a8c4b', trim: '#eef2f4' },
   'codex-luna': { body: '#c9587c', hi: '#f08aa0', lo: '#a63d5f', hat: '#f6efcf', trim: '#b9c7ff' },
@@ -65,6 +65,23 @@ function surface(w, h) {
   const el = document.createElement('canvas');
   el.width = w; el.height = h;
   return el;
+}
+
+export function limitDial(used) {
+  const dial = surface(21, 11), c = dial.getContext('2d');
+  for (let x = -10; x <= 10; x++) {
+    const rise = Math.round(Math.sqrt(100 - x * x));
+    rect(c, 10 + x, 10 - rise, 1, rise + 1, CREAM);
+  }
+  const dot = (angle, radius, color) =>
+    rect(c, 10 + radius * Math.cos(angle), 10 + radius * Math.sin(angle), 1, 1, color);
+  for (let step = 0; step <= 180; step++) {
+    dot(Math.PI * (1 + step / 180), 10, step < 144 ? LEAF : LIGHT.bulb);
+  }
+  for (const radius of [9, 10]) dot(Math.PI * 1.8, radius, INK);
+  const angle = Math.PI * (1 + used / 100);
+  for (let radius = 0; radius <= 8; radius++) dot(angle, radius, INK);
+  return dial;
 }
 
 /* ---------- Mascots: painted on a 20x20 grid, then doubled with smoothed corners ---------- */
@@ -238,7 +255,7 @@ export function stringLights(c, w, t, evening) {
     if (x % 32 === 0) continue;
     const y = 8 + Math.round(3 * Math.sin(Math.PI * ((x % 32) / 32)));
     rect(c, x - 1, y, 2, 3, bulbs[i % 5]);
-    if (evening && (i + Math.floor(t)) % 7) rect(c, x - 1, y, 1, 1, '#fff6d8');
+    if (evening && (i + Math.floor(t)) % 7) rect(c, x - 1, y, 1, 1, CREAM);
   }
 }
 export const bulbSpots = (w) => Array.from({ length: Math.floor(w / 8) }, (_, i) => 8 + i * 8).filter((x) => x % 32);
@@ -257,7 +274,7 @@ export function shelf(c, x, y, w, kind = 'books') {
   if (kind === 'plants') {
     for (let px = x + 3, i = 0; px < x + w - 5; px += 9, i++) {
       rect(c, px, y - 4, 6, 4, ['#d98a5b', '#e9ddc8', '#c07247'][i % 3]); rect(c, px, y - 4, 6, 1, '#eaa67b');
-      rect(c, px + 1, y - 8 - (i % 2), 2, 4 + (i % 2), '#4f9450'); rect(c, px + 3, y - 9, 2, 5, '#6cb868'); rect(c, px - 1, y - 6, 2, 2, '#5fa85c'); rect(c, px + 5, y - 7, 2, 2, '#7cc574');
+      rect(c, px + 1, y - 8 - (i % 2), 2, 4 + (i % 2), LEAF); rect(c, px + 3, y - 9, 2, 5, '#6cb868'); rect(c, px - 1, y - 6, 2, 2, '#5fa85c'); rect(c, px + 5, y - 7, 2, 2, '#7cc574');
     }
     rect(c, x, y, w, 2, WOOD.light); rect(c, x, y + 2, w, 1, WOOD.deep);
     rect(c, x + 3, y + 3, 1, 2, WOOD.deep); rect(c, x + w - 4, y + 3, 1, 2, WOOD.deep);
@@ -307,7 +324,7 @@ export function poster(c, x, y, kind) {
   } else if (kind === 'mountain') {
     rect(c, x, y, 16, 20, '#bde3f3');
     for (let i = 0; i < 9; i++) { rect(c, x + i, y + 16 - i, 1, 4 + i, '#6a9f62'); rect(c, x + 15 - i, y + 17 - i, 1, 3 + i, '#86b779'); }
-    rect(c, x + 7, y + 8, 3, 2, '#fff'); rect(c, x, y + 18, 16, 2, '#4f9450'); rect(c, x + 2, y + 3, 3, 1, '#fff'); rect(c, x + 3, y + 2, 2, 1, '#fff');
+    rect(c, x + 7, y + 8, 3, 2, '#fff'); rect(c, x, y + 18, 16, 2, LEAF); rect(c, x + 2, y + 3, 3, 1, '#fff'); rect(c, x + 3, y + 2, 2, 1, '#fff');
   } else {
     rect(c, x, y, 16, 20, '#f0a35e'); rect(c, x, y + 8, 16, 12, '#d9705a'); rect(c, x + 5, y + 4, 6, 6, '#ffe2a0');
     for (let i = 0; i < 8; i++) { rect(c, x + i, y + 17 - i, 1, 3 + i, '#3d4f78'); rect(c, x + 15 - i, y + 18 - i, 1, 2 + i, '#31406a'); }
@@ -325,7 +342,7 @@ export function plant(c, x, y, t) {
   const sway = Math.round(Math.sin(t * 0.8) * 0.6);
   const leaf = (dx, dy, w, h, col) => rect(c, x + dx + (dy < -20 ? sway : 0), y + dy, w, h, col);
   leaf(-1, -22, 2, 14, '#3f7a41');
-  for (const [dx, dy, w, h, col] of [[-9, -20, 7, 4, '#4f9450'], [-11, -18, 4, 4, '#4f9450'], [2, -23, 7, 4, '#5fa85c'], [6, -21, 5, 5, '#5fa85c'], [-6, -27, 5, 6, '#6cb868'], [1, -30, 4, 7, '#7cc574'], [-10, -13, 8, 3, '#3f7f45'], [3, -14, 8, 4, '#4a8c4b']]) leaf(dx, dy, w, h, col);
+  for (const [dx, dy, w, h, col] of [[-9, -20, 7, 4, LEAF], [-11, -18, 4, 4, LEAF], [2, -23, 7, 4, '#5fa85c'], [6, -21, 5, 5, '#5fa85c'], [-6, -27, 5, 6, '#6cb868'], [1, -30, 4, 7, '#7cc574'], [-10, -13, 8, 3, '#3f7f45'], [3, -14, 8, 4, '#4a8c4b']]) leaf(dx, dy, w, h, col);
   leaf(-7, -19, 4, 1, '#7cc574'); leaf(4, -22, 4, 1, '#8fd487'); leaf(5, -13, 4, 1, '#6cb868');
   rect(c, x - 7, y - 9, 14, 3, '#d98a5b'); rect(c, x - 6, y - 6, 12, 6, '#c07247'); rect(c, x + 3, y - 6, 3, 6, '#a35c36'); rect(c, x - 7, y - 9, 14, 1, '#eaa67b');
 }

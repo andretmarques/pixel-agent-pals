@@ -102,5 +102,17 @@ export function renderBoard(board, rows, t, compact, { el, count, worked, resets
   }
   // Project bars give way first, then the count rows, last first. The head stays.
   const prune = [...countRows, ...optional];
-  while (prune.length && board.scrollHeight > board.clientHeight) prune.pop().remove();
+  const cut = () => board.scrollHeight > board.clientHeight || board.lastElementChild.getBoundingClientRect().bottom > board.getBoundingClientRect().bottom + 0.25;   // scrollHeight rounds, so a fraction of a pixel needs the box
+  while (prune.length && cut()) prune.pop().remove();
+}
+
+// A fixed locale prints the same reset words in every browser.
+const resetTime = new Intl.DateTimeFormat('en-GB', { weekday: 'short', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
+
+/** One strip row per provider that reports a live window: its name, then a dial with percent and reset for each window. */
+export function gaugeRows(rows, { el, dial }) {
+  return rows.filter(({ windows }) => windows.length).map(({ name, windows }) => el('span', 'gauge-row', el('b', 'gauge-provider', name),
+    ...windows.map(({ key, short, used, resets }) => el('span', `gauge ${key}${used >= 80 ? ' high' : ''}`,
+      el('span', 'gauge-reading', dial(used), el('span', '', short), el('b', '', `${used}%`)),
+      el('span', '', resetTime.format(resets * 1000).replace(/,/g, ''))))));
 }

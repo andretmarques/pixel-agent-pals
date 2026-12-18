@@ -2,11 +2,11 @@ import * as art from './art.js';
 import { fitActivityBubbles, fitRoomQuestion } from './bubbles.js';
 import { panelAction } from './panel-action.js';
 import { closeUp, focusArrivedCall, restoreStageFocus } from './spotlight.js';
-import { renderBoard, todayParts, usageRows } from './today.js';
+import { gaugeRows, renderBoard, todayParts, usageRows } from './today.js';
 
 const REFRESH = 10000, FPS = 12, WALK = 46, WAVE = 1.6, DARK = 0.8, VISIT = 6, STROLL = 4;   // seconds: the goodbye wave, the lights going out, a coordinator's stop at a desk, and its pause between steps in its spot
 const LOBBY = 52, HIGH_WALL = 100, BOARD_INSET = 4;      // art pixels
-const PLATE = 6.5, BOARD = 19.5, SOUND = 5.5, CALL = 8, ASK = 5.6;   // rem: name plate height, whiteboard with its button, button alone, narrowest question, a call's name and three lines of its question with its padding
+const PLATE = 6.5, BOARD = 19.5, SOUND = 5.5, CALL = 8, ASK = 5.6, GAUGE_ROW = 2.25;   // rem: name plate height, whiteboard with its button, button alone, narrowest question, a call's name and three lines of its question with its padding, one provider's dials in the phone gap
 // Roomy first. When a screen such as a tablet can't hold every room, desks narrow and walls drop until it does,
 // so the rooms never scroll away from the front desk: [narrowest desk in rem, lowest wall in art pixels, pixel sizes, air under each row, name plate height in rem (PLATE when left out)].
 // At the smallest pixels, desks first close up (8.75rem keeps the 124 px plate), then narrow, then the walls and plates drop.
@@ -21,7 +21,7 @@ const stage = $('.studio'), canvas = $('.studio > canvas'), ctx = canvas.getCont
 lost.classList.toggle('standalone', standalone);
 
 let data = { rooms: [], home: [], today: null }, clockSkew = 0, seen = '';
-let plan = null, last = 0;
+let plan = null, last = 0, dials = 0;   // dials: provider rows that report a live limit window
 const backdrop = document.createElement('canvas');
 const actors = new Map();   // agent or helper id -> { x, y, zone, path, spot, leaving, wave }
 const walking = (id) => !!actors.get(id)?.path.length;   // a walking mascot's call and labels are hidden
@@ -162,7 +162,8 @@ function pack(scale, [desk, wall, , , plate = PLATE] = FITS[0], counted, allowan
   const note = phone && data.home.length ? Math.ceil((3 * rem) / scale) : 0;   // the "gone home" sign takes a line of its own on a phone
   const callH = phone ? 32 : Math.max(34, Math.ceil((ASK * rem) / scale));   // the front desk grows with the call, waiting or not, so the rooms don't jump
   const lobbyH = phone ? 20 + note + 36 * Math.max(1, waiting) + Math.ceil((7 * rem) / scale) : LOBBY + callH - 34;
-  return { scale, w, wall, phone, callH, front, lineH, leadStep, rows, board, compact: compactDesk, from, calls, note, lobbyH, band, min: (counted ? band : 0) + lobbyH + rows.reduce((sum, r) => sum + r.min, 0) };
+  const gap = phone && dials ? Math.ceil(dials * GAUGE_ROW * rem / scale) : 0;   // a phone scrolls anyway, so the dials' strip costs no fit
+  return { scale, w, wall, phone, callH, front, lineH, leadStep, rows, board, compact: compactDesk, from, calls, note, lobbyH, gap, band, min: (counted ? band : 0) + lobbyH + rows.reduce((sum, r) => sum + r.min, 0) };
 }
 const phoneBoardOverflows = () => stage.offsetTop + (plan.band + plan.lobbyH - BOARD_INSET) * plan.scale > innerHeight;
 function layout() {
@@ -189,12 +190,12 @@ function layout() {
     if (!plan.band || plan.phone || plan.min <= full()) break;
   }
   if (!counted && plan.min <= full()) plan.band = 0;
-  const { scale, w, front, lineH, leadStep, rows, lobbyH, phone, band } = plan;
+  const { scale, w, front, lineH, leadStep, rows, lobbyH, phone, band, gap } = plan;
   const scrolls = phone || plan.min > full();
   stage.classList.toggle('scrolls', scrolls);
   if (phone) plan.compact = phoneBoardOverflows();
   const spare = scrolls ? (phone ? 44 : 20) : Math.floor((full() - plan.min) / Math.max(1, rows.length));
-  let y = band + (scrolls ? lobbyH : 0);
+  let y = band + (scrolls ? lobbyH : 0) + gap;
   const zones = [];
   rows.forEach((row) => {
     const floor = Math.min(Math.round(spare * 0.65), 2 * HELPER.big), wallH = Math.min(HIGH_WALL, plan.wall + spare - floor), h = row.min + spare;
@@ -242,6 +243,7 @@ function layout() {
   backdrop.width = w; backdrop.height = plan.h;
   const b = backdrop.getContext('2d');
   art.beam(b, w, band);
+  if (gap) { b.save(); b.translate(0, band + lobbyH); art.beam(b, w, gap); b.restore(); }
   for (const z of [...zones, plan.lobby]) {
     b.save(); b.translate(z.x, z.y); b.beginPath(); b.rect(0, 0, z.w, z.h); b.clip();
     art.shell(b, z.w, z.h, z.wallH, z.lobby ? art.WALLS[4] : art.WALLS[z.wall]);
@@ -505,8 +507,14 @@ function labels() {
   if (phone && compact) note.style.maxWidth = `calc(${note.style.maxWidth} - var(--sound-width) - var(--s3))`;
   const corner = $('.corner');
   corner.classList.toggle('compact', compact);
-  if (compact) put(corner, lobby, phone ? BOARD_INSET : lobby.w - board, BOARD_INSET,
-    phone ? lobby.w - 2 * BOARD_INSET : board - BOARD_INSET, lobby.h - 2 * BOARD_INSET);
+  corner.classList.toggle('has-gauges', plan.strip && !phone);
+  corner.classList.toggle('phone-gauges', plan.strip && phone);
+  corner.style.setProperty('--lobby-edge', `${BOARD_INSET * s}px`);   // the strip starts below the lobby, which ends this far under the corner
+  if (compact || (plan.strip && !phone)) {
+    const top = !phone && !compact && !plan.zones.length ? lobby.h - plan.lobbyH + BOARD_INSET : BOARD_INSET;   // no rooms: the front desk is the bottom of a taller lobby
+    put(corner, lobby, phone ? BOARD_INSET : lobby.w - board, top,
+      phone ? lobby.w - 2 * BOARD_INSET : board - BOARD_INSET, lobby.h - top - BOARD_INSET);
+  }
   else if (phone) put(corner, lobby, 4, lobby.h - BOARD_INSET - 30, lobby.w - 8, 30);
   else put(corner, lobby, lobby.w - board, lobby.h - 42, board - 4, 36);
   if (focused?.dataset?.open && focused !== document.activeElement) restoreStageFocus(stage, focused, walking);
@@ -657,7 +665,10 @@ function loop(now) {
     const dt = Math.min((now - last) / 1000, 0.25);
     last = now;
     document.documentElement.classList.toggle('evening', isEvening());
-    if (plan) { advance(dt); draw(now / 1000); }
+    if (plan) {
+      advance(dt); draw(now / 1000);
+      if (usageNow() >= expires) { render(); if (openId === '#today' && panel.open) showPanel(openId); }
+    }
   }
   requestAnimationFrame(loop);   // browsers pause this while the page is hidden
 }
@@ -847,7 +858,7 @@ function swap(inside, close) {
 
 /** Each list in the dialog: the id of the button that opens it, and its title and rows. */
 const LISTS = {
-  '#today': () => [heading('Today'), ...todayParts(data, { el, count, worked, resets, clockTime, familyLabel })],
+  '#today': () => [heading('Today'), ...todayParts(data, { el, count, worked, resets, clockTime, familyLabel }, usageRows(data, usageNow()))],
   '#home': () => [heading('Gone home'), data.home.length
     ? el('ul', '', ...data.home.map((a) => {
       const row = el('button', 'pick', el('b', 'to', a.name), el('span', 'time', `idle ${ago(a.since)}`), el('span', 'sub', `${a.project} · ${displayModel(a.family, a.model)}`));
@@ -874,10 +885,17 @@ panel.addEventListener('close', () => {
 /* ---------- Refresh ---------- */
 
 function render() {
+  const rows = usageRows(data, usageNow());
+  dials = rows.filter((row) => row.windows.length).length;
+  expires = Math.min(Infinity, ...rows.flatMap((row) => row.windows.map((w) => w.resets)));
   layout();
   cast();
+  plan.strip = dials > 0 && (plan.phone || !plan.compact);   // the dials step aside while calls crowd a desktop front desk
+  const strip = $('.gauges');
+  strip.replaceChildren(...gaugeRows(rows, { el, dial: art.limitDial }));
+  strip.hidden = !plan.strip;
   labels();
-  renderBoard($('.board'), usageRows(data), data.today, plan.compact, { el, count, worked, resets });
+  renderBoard($('.board'), rows, data.today, plan.compact, { el, count, worked, resets });
   draw(last / 1000);   // resizing a canvas clears it, so repaint before the browser shows it
 }
 
@@ -909,6 +927,14 @@ function withLeavers(next) {
   }
   next.rooms = rooms;
   return next;
+}
+
+let usageStamp = null, usageAt = 0, usageTime = 0, expires = Infinity;
+/** Limit windows count from the snapshot's clock, aged by the browser since that snapshot arrived, so a retained snapshot still expires. Never runs backward. */
+function usageNow() {
+  const browser = Date.now() / 1000;
+  if (data.now !== usageStamp) { usageStamp = data.now; usageAt = browser; usageTime = 0; }
+  return usageTime = Math.max(usageTime, (usageStamp ?? browser) + browser - usageAt);
 }
 
 let busy = false, claudeReturning = false;
