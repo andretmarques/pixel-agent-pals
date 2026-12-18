@@ -840,7 +840,6 @@ def _check_panel_fields(cases, phrase):
     from test_refresh_availability import claude_log, keyed, studio
 
     with studio() as (root, home, run, get):
-        deadline = time.monotonic() + 10
         path = claude_log(root, run, root, [], sid="one")
         (agents.SESSIONS / "one.json").write_text('{"sessionId":"one","nameSource":"derived"}')
         index = home / "session_index.jsonl"
@@ -869,6 +868,7 @@ def _check_panel_fields(cases, phrase):
                 path.write_text("".join(compact(record) + "\n" for record in records))
                 write_log(home, "two", codex_records, time.time())
                 board.refresh()
+                deadline = time.monotonic() + 10  # per row: load slows the loop, never one reply
                 for sid in ("one", "two"):
                     detail = keyed(get, f"agent/{sid}.json", deadline)
                     key = "request" if field in ("request", "previous") else "title"
