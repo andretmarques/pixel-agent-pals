@@ -714,6 +714,8 @@ for (const bad of [null, NaN, -1, 101, '5', undefined]) {
 for (const resets of [undefined, 100, 99, NaN, 1e13, 1e16]) {
   assert.deepStrictEqual(claudeWith({ week: win(50, resets) })[0].windows.map((w) => w.key), ['hours'], `resets ${resets} is dropped alone`);
 }
+assert.deepStrictEqual(claudeWith({ week: win(50, 253402300799) })[0].windows.map((w) => w.key), ['hours', 'week'], 'the last second of 9999 stays');
+assert.deepStrictEqual(claudeWith({ week: win(50, 253402300800) })[0].windows.map((w) => w.key), ['hours'], 'the first second of 10000 drops');
 assert.deepStrictEqual(rowsOf([]), []);
 const codex = rowsOf([{ provider: 'codex', limits: { week: win(0, 300) } }])[0];
 assert.deepStrictEqual([codex.name, codex.windows[0].wording, codex.announcesLimits], ['Codex', 'reported', true]);

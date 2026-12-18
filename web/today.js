@@ -6,7 +6,7 @@ export function usageRows(data, now = data.now ?? Date.now() / 1000) {
     const claude = provider === 'claude';
     const windows = Object.entries(PLAN).flatMap(([key, [label, short]]) => {
       const { used, resets } = limits?.[key] ?? {};
-      return Number.isFinite(used) && used >= 0 && used <= 100 && Number.isFinite(resets) && resets > now && resets <= 253402300799   // the last second Intl formats
+      return Number.isFinite(used) && used >= 0 && used <= 100 && Number.isFinite(resets) && resets > now && resets <= 253402300799   // the last second of 9999, the cap codex.py uses for Codex resets
         ? [{ key, label, short, used, resets, wording: claude ? 'used' : 'reported' }] : [];
     });
     const announcesLimits = !claude && windows.length > 0;

@@ -22,7 +22,7 @@ INK, LEAF, BULB = [42, 28, 23, 255], [79, 148, 80, 255], [255, 181, 90, 255]   #
 TIPS = [(2, 10), (10, 2), (18, 8), (18, 10)]                                    # where the needles for 0, 50, 90 and 100% end on a 21x11 dial
 SIZES = ((600, 820), (760, 900), (834, 1178), (834, 1078), (900, 820), (1180, 820), (1194, 802))
 CALLERS = (0, 1, 2, 3, 6, "pair")
-ACCESSOR = BUBBLE_ACCESSOR + "Object.assign(window.studioLayout, {render, loop});\n"
+ACCESSOR = BUBBLE_ACCESSOR + "Object.assign(window.studioLayout, {render, loop, setUsage: (list) => { data.usage = list; render(); }});\n"
 TV_ACCESSOR = TV + """
 tvGeometry.zoom = () => { getComputedStyle(stage).transform; transformTransition()?.finish(); return new DOMMatrixReadOnly(getComputedStyle(stage).transform).a; };
 """ + ACCESSOR
@@ -113,6 +113,7 @@ def base_state(base, rooms=2, desks=3):
 def no_gauges(look, name):
     require(look["hidden"] and look["empty"] and not look["tuples"] and not look["strip"], "gauge-none",
             f"{name} tuples={look['tuples']} hidden={look['hidden']} empty={look['empty']}")
+    require(not re.search(r"%|limit", look["label"], re.I), "gauge-label", f"{name} the board's name speaks of limits: {look['label']!r}")
 
 
 def same_layout(look, plain, name, corner=False):
@@ -136,7 +137,6 @@ def windows_case(browser, url, base):
 
     runs = [("claude", usage(*MIXED[:2]), expected(*MIXED[:2])), ("codex", usage(*MIXED[2:]), expected(*MIXED[2:])),
             ("mixed", usage(*MIXED), expected(*MIXED)), ("partial", usage(MIXED[0], CODEX_WEEK), expected(MIXED[0], CODEX_WEEK))]
-    # JSON cannot carry NaN, so the string stands in for it here, and test_labels covers the number.
     runs += [(f"used {bad!r}", spoiled({"used": bad, "resets": 471600}), expected(CLAUDE_WEEK, CODEX_WEEK)) for bad in (None, "5", "NaN", -1, 101)]
     runs += [("used missing", spoiled({"resets": 471600}), expected(CLAUDE_WEEK, CODEX_WEEK))]
     runs += [(f"resets {bad!r}", spoiled({"used": 20, "resets": bad}), expected(CLAUDE_WEEK, CODEX_WEEK)) for bad in (None, 8999, 9000, 0, 1e13, 1e16)]
@@ -150,6 +150,11 @@ def windows_case(browser, url, base):
             tuples = look["tuples"]
             require(tuples == want, "gauge-windows", f"{name} {tuples} != {want}")
         print(f"  gauge-windows {len(runs)} listings matched the table", flush=True)
+        for bad in ("used", "resets"):   # a numeric NaN, which JSON cannot carry
+            page.evaluate("""bad => { const hours = {used: 20, resets: 471600}; hours[bad] = NaN;
+                studioLayout.setUsage([{provider: 'claude', limits: {hours, week: {used: 50, resets: 640800}}}, {provider: 'codex', limits: {week: {used: 100, resets: 208800}}}]); }""", bad)
+            tuples = page.evaluate(LOOK)["tuples"]
+            require(tuples == expected(CLAUDE_WEEK, CODEX_WEEK) and not errors, "gauge-windows", f"numeric NaN in {bad}: {tuples} errors={errors}")
         # Claude without a window keeps its status-line hint, and Codex with one keeps the fork note.
         refresh_fixture(page, current, errors, with_usage(current[0], [{"provider": "claude", "limits": {}}, *usage(CODEX_WEEK)]))
         page.evaluate("() => document.querySelector('.board').click()")
@@ -176,6 +181,8 @@ def windows_case(browser, url, base):
 def expiry_case(browser, url, base):
     state = with_usage(base_state(base), [{"provider": "claude", "limits": {"hours": {"used": 40, "resets": CLOCK + 20}}},
                                           {"provider": "codex", "limits": {"week": {"used": 60, "resets": CLOCK + 30}}}])
+    projects = [{"project": f"project-{i}", "seconds": 600 - i, "agents": [{"name": f"Agent {i}", "family": "opus", "seconds": 600 - i, "spans": [[CLOCK - 500, CLOCK - 10]]}]} for i in range(30)]
+    state["today"] = {"seconds": sum(p["seconds"] for p in projects), "projects": projects}   # a dialog long enough to scroll
     tick = [0]
 
     def at(page, seconds):   # the browser clock moves, and the frame loop runs once
@@ -187,6 +194,10 @@ def expiry_case(browser, url, base):
         codex = "Codex log limits: Weekly limit" in look["label"] and "Weekly limit" in look["panel"]
         return [[t[0] for t in look["tuples"]], claude, codex, look["hidden"]], look
 
+    def dialog_kept(page, when):   # the dialog keeps its scroll place and the focused Close button through a repaint
+        scroll, close = page.evaluate("() => { const p = document.querySelector('.panel'), a = document.activeElement; return [p.scrollTop, a.matches('.panel .close') && a.isConnected]; }")
+        require(abs(scroll - 400) <= 1 and close, "gauge-expiry", f"{when}: scrollTop {scroll}, Close focused {close}")
+
     both, only_codex, none = [["Claude", "Codex"], True, True, False], [["Codex"], False, True, False], [[], False, False, True]
 
     def fetch_fails(page):
@@ -197,11 +208,16 @@ def expiry_case(browser, url, base):
         page.focus(".board")
         page.keyboard.press("Enter")
         page.wait_for_function("() => document.querySelector('.panel').open")
+        room = page.evaluate("() => { const p = document.querySelector('.panel'); p.scrollTop = 400; p.querySelector('.close').focus(); return p.scrollHeight - p.clientHeight; }")
+        require(room > 600, "gauge-expiry", f"the dialog scrolls only {room} px")
         require(at(page, CLOCK + 19.999)[0] == both, "gauge-expiry", "t+19.999")
         refresh_fixture(page, current, errors, state)   # the same snapshot again keeps the clock running
         for seconds in (CLOCK + 20, CLOCK + 29.999):
             shape = at(page, seconds)[0]
             require(shape == only_codex, "gauge-expiry", f"t+{seconds - CLOCK} {shape}")
+            dialog_kept(page, f"t+{seconds - CLOCK} expiry")
+        refresh_fixture(page, current, errors, state)
+        dialog_kept(page, "refresh after the expiry")
         fetch_fails(page)   # the retained snapshot still expires
         try:
             shape, look = at(page, CLOCK + 30)
