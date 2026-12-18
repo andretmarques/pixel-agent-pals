@@ -142,7 +142,8 @@ def scene(browser, url, case, state):
 
         accessor += BUBBLE_ACCESSOR
     context = browser.new_context(viewport={k: case[k] for k in ("width", "height")},
-                                  reduced_motion="no-preference", service_workers="block")
+                                  reduced_motion=case.get("motion", "no-preference"), timezone_id=case.get("timezone"),
+                                  service_workers="block")
     errors = []
     try:
         page = context.new_page()

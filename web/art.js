@@ -1,6 +1,6 @@
 // Pixel art for the studio. Everything is drawn in whole "art pixels" on a low-resolution canvas.
 
-const INK = '#2a1c17';
+const INK = '#2a1c17', CREAM = '#fff6d8', LEAF = '#4f9450';
 
 export const WALLS = [
   { base: '#8fb09a', dot: '#9dbca7', panel: '#6f9480', line: '#5b7d6b' }, // sage
@@ -65,6 +65,23 @@ function surface(w, h) {
   const el = document.createElement('canvas');
   el.width = w; el.height = h;
   return el;
+}
+
+export function limitDial(used) {
+  const dial = surface(21, 11), c = dial.getContext('2d');
+  for (let x = -10; x <= 10; x++) {
+    const rise = Math.round(Math.sqrt(100 - x * x));
+    rect(c, 10 + x, 10 - rise, 1, rise + 1, CREAM);
+  }
+  const dot = (angle, radius, color) =>
+    rect(c, 10 + radius * Math.cos(angle), 10 + radius * Math.sin(angle), 1, 1, color);
+  for (let step = 0; step <= 180; step++) {
+    dot(Math.PI * (1 + step / 180), 10, step < 144 ? LEAF : LIGHT.bulb);
+  }
+  for (const radius of [9, 10]) dot(Math.PI * 1.8, radius, INK);
+  const angle = Math.PI * (1 + used / 100);
+  for (let radius = 0; radius <= 8; radius++) dot(angle, radius, INK);
+  return dial;
 }
 
 /* ---------- Mascots: painted on a 20x20 grid, then doubled with smoothed corners ---------- */

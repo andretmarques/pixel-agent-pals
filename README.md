@@ -133,6 +133,8 @@ When several coordinators share a room, they pace in separate spots beside the d
 
 Tap **Today** to see how long your agents worked today and on which projects. On larger screens, when calls crowd the front desk, look for the small **Today** button above sound. The Today button’s screen reader summary includes the available token totals, even when the button is compact. The panel labels each provider and keeps one timeline for both. Claude Code shows its token counts and gets its plan limits from the optional [status line](#claude-code-plan-figures). Codex can show five-hour and weekly percentages from recent local logs without extra setup. Today shows when each limit resets and clears the reading at that time. A fork can copy an older reading, so check Codex for your current limits.
 
+Each limit that Claude Code or Codex reports also shows as a small dial in the front-desk corner, beneath **Today** and sound. A dial names the provider and window (`5h` or `7d`), gives the percent used and the day and time of the reset, and turns amber from 80%. It disappears when its window resets and returns with the next reading. The dials step aside while calls crowd the desktop front desk. When the corner is short, as with mixed Claude Code and Codex readings at small pixel sizes, the board's token counts give way to the dials. The Today button’s screen reader summary and the Today panel still carry every count and limit.
+
 Reported Codex tokens cover responses recorded for the studio host’s local day. Pals adds input and output tokens and subtracts the cached input recorded for each response. A report can record zero cached input, and some replies have no report. Pals skips copied or conflicting records when it can identify them. Counts can fall as logs leave the read window or disappear if reads hit a limit. The token total and rate-limit readings are available independently.
 
 ![The Today panel shows Claude Code token and plan figures, reported Codex tokens and limits, and one shared project timeline](docs/today.png)
@@ -151,7 +153,7 @@ An agent that has been idle for 30 minutes goes home when its helpers have finis
 
 ### Use a phone, tablet or spare screen
 
-Use the same link on a phone or a tablet. Calls come first on a phone, with the rooms below. If the full whiteboard extends below the first screen, **Today** moves to the top right. Connection warnings get a row above the front desk. Scroll to the rooms, or tap a call to open the full text. When you close an agent panel with Escape, focus returns to the control that opened it. If the call has left the queue and the same agent’s desk is still visible, focus moves to that desk. On larger screens the studio narrows desks and lowers walls to keep the rooms in view when they fit. For a shortcut, choose **Add to Home Screen** in the iPhone or iPad Share menu or in the Android browser menu. In the iPhone or iPad Home Screen app, a thin band leaves space below the system overlay when the studio fits with it, and sits above the front desk whenever the page scrolls. Warnings get their own row above the studio until it recovers.
+Use the same link on a phone or a tablet. Calls come first on a phone, with the rooms below. The dials sit in a gap below the front desk, reached by scrolling. If the full whiteboard extends below the first screen, **Today** moves to the top right. Connection warnings get a row above the front desk. Scroll to the rooms, or tap a call to open the full text. When you close an agent panel with Escape, focus returns to the control that opened it. If the call has left the queue and the same agent’s desk is still visible, focus moves to that desk. On larger screens the studio narrows desks and lowers walls to keep the rooms in view when they fit. For a shortcut, choose **Add to Home Screen** in the iPhone or iPad Share menu or in the Android browser menu. In the iPhone or iPad Home Screen app, a thin band leaves space below the system overlay when the studio fits with it, and sits above the front desk whenever the page scrolls. Warnings get their own row above the studio until it recovers.
 
 ![Three phone views show a front-desk call, project rooms and a question opened in its own panel](docs/phones.png)
 
@@ -180,13 +182,14 @@ On a spare screen, the lamps come on at 19:00 and the rooms dim further at 21:00
 | Green flag | The agent finished its turn with a result. |
 | Typing hands and bright laptop | The seated agent is working. |
 | Smoke or a red laptop flash | The last test or build Pals recognized for this Claude Code or Codex agent failed. Lint failures count too. Pals uses the logged command to recognize checks and the reported result to set or clear the warning. Commands Pals doesn't recognize as checks leave the warning as it was. |
-| Mug | The space left in the agent’s context window, when the session reports usage. It drains as the window fills and turns red near the limit. Open the desk panel to see the percentage used. |
+| Mug | The space left in the agent’s context window, when the session reports usage. It drains as the window fills and turns red near the limit. Open the desk panel to see the percentage used. The limit dials track plan usage across sessions. |
 | Trophy or two cups | The agent reported one pull request or more than one. Cups appear when the desk has room and that spot is free of a helper. Open the panel for the links. |
 | Sleeping Zs | The seated agent is idle. |
 | Gone home sign | The number of idle agents away from their desks. Tap it for the list. |
 | Front desk and bell | Agents go here when the studio can see they need you. The bell moves while an agent waits. |
 | Call card | The waiting agent's question or approval text. Tap it to read the full text. |
-| Today whiteboard | Time worked by project, with token and plan rows where available. Tap it for the timeline. When space is tight, tap the small **Today** button. |
+| Today whiteboard | Time worked by project, with token rows where available. Tap it for the timeline. When space is tight, tap the small **Today** button. |
+| Limit dials | One dial for each live 5-hour or weekly window: provider, window, percent used and reset time, amber from 80%, gone at the reset. They step aside while calls crowd the desktop front desk. |
 | Sound button | Turn question and completion chimes on or off on this screen. |
 | Violet coordinator with a light slate headset and project tag | A Claude project coordinator. Tap the tag for its threads. |
 | Coordinator clipboard | The coordinator is standing by or checking a thread that changed status. |
@@ -245,7 +248,7 @@ If another app takes the port while the demo starts, rerun the same command with
 
 ### Claude Code plan figures
 
-Add the Pals status line to `~/.claude/settings.json` to see how much of your Claude plan's 5-hour and weekly limits you have used. Codex limit reports come from recent local logs and need no status-line setup. Today keeps the last valid reading for each Claude Code limit until that limit resets.
+Add the Pals status line to `~/.claude/settings.json` to see how much of your Claude plan's 5-hour and weekly limits you have used. Codex limit reports come from recent local logs and need no status-line setup. Today and the front-desk dials keep the last valid reading for each Claude Code limit until that limit resets.
 
 ```json
 "statusLine": { "type": "command", "command": "pixel-agent-pals statusline" }
@@ -270,7 +273,7 @@ Export the same `PIXEL_AGENT_PALS_HOME` in every fresh shell that reopens, updat
 
 ## Privacy
 
-Pals reads the tools' files on your computer and serves a local read-only page. Use Claude Code or Codex to reply to questions, approve commands or change files. Today can show Claude Code token totals and plan figures, and the limit percentages and reset times reported by Codex logs. Pals uses Codex logs updated in the last 24 hours. For reported Codex tokens, the keyed page receives only aggregate counts and safe project labels. Codex details can show up to eight recent actions. Commands use fixed labels. A file action can reveal its cleaned file name. The action list appears only in the matching keyed detail. Raw response counts and response IDs stay on your computer.
+Pals reads the tools' files on your computer and serves a local read-only page. Use Claude Code or Codex to reply to questions, approve commands or change files. The front desk and Today can show Claude Code token totals and plan figures, and the limit percentages and reset times reported by Codex logs. Pals uses Codex logs updated in the last 24 hours. For reported Codex tokens, the keyed page receives only aggregate counts and safe project labels. Codex details can show up to eight recent actions. Commands use fixed labels. A file action can reveal its cleaned file name. The action list appears only in the matching keyed detail. Raw response counts and response IDs stay on your computer.
 
 The link contains a random key. Anyone who can reach your studio and has the link can see project names, agent activity, and the cleaned title, latest request and last message shown in a panel. Reported pull request links reveal the GitHub owner, repository and number, even for private repositories. Pals reads these links locally. Opening one contacts GitHub. The studio rejects requests with the wrong key. It uses plain HTTP, so someone on an untrusted network could read the traffic and the key. Use `pixel-agent-pals start --local` on those networks. Each running studio can still accept its old key. To reset the key, first press Ctrl+C in every terminal running `pixel-agent-pals serve`. Run `pixel-agent-pals uninstall`. If `app.new` remains in the data folder, inspect it and move anything you need out of it. The installer deletes `app.new` and everything inside it. Move any reported directory that uses a filename Pals needs, such as `key` or `settings.json`, out of the data folder. Then install again to get a new key. [Exactly what the studio reads and shares](SECURITY.md)
 
