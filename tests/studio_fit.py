@@ -4,6 +4,7 @@ from itertools import combinations, product
 from math import isfinite
 
 from studio_bubbles import ACTS, Q, bubble_fixture
+from studio_scene import coverage, require, scene
 
 FOUR_BY_FIVE = (5,) * 4
 FIVE_BY_FOUR = (4,) * 5
@@ -165,7 +166,7 @@ def positive_box(box):
     return len(box) == 4 and all(isfinite(value) for value in box) and min(box[2:]) > 0
 
 
-def geometry(actual, state, require):
+def geometry(actual, state):
     expected = [(room["project"], sorted(a["id"] for a in room["agents"])) for room in state["rooms"]]
     rooms = actual["rooms"]
     measured = [(room["signs"][0][0] if len(room["signs"]) == 1 else None,
@@ -211,7 +212,7 @@ def scaled(zone, scale):
     return [zone[field] * scale for field in ("x", "y", "w", "h")]
 
 
-def lobby_bounds(actual, require):
+def lobby_bounds(actual):
     lobby = actual["lobby"]
     bounds = scaled(lobby, actual["scale"])
     require(lobby["h"] >= 52 and positive_box(bounds) and inside(bounds, actual["canvasRect"])
@@ -221,7 +222,7 @@ def lobby_bounds(actual, require):
     return bounds
 
 
-def check_activity(side, label, require):
+def check_activity(side, label):
     rows = [row for room in side["rooms"] for row in room["bubbles"]]
     activity = side.get("activity")
     clip = activity and activity.get("clip")
@@ -237,7 +238,7 @@ def check_activity(side, label, require):
     return rows[0], activity
 
 
-def check_band(tab: dict, standalone: dict, require, case_id: str) -> None:
+def check_band(tab: dict, standalone: dict, case_id: str) -> None:
     size = tuple(tab["viewport"])
     details = f"actual tab={scroll(tab)} standalone={scroll(standalone)}"
     fitted = not tab["scrolls"] and tab["overflow"] <= 1
@@ -266,8 +267,8 @@ def check_band(tab: dict, standalone: dict, require, case_id: str) -> None:
                 f"expected standalone band=24 CSS px, {details} scale={standalone['scale']}")
     else:
         if case_id == DROPPED_BAND_CASE:
-            tab_row = check_activity(tab, "tab", require)
-            standalone_row = check_activity(standalone, "standalone", require)
+            tab_row = check_activity(tab, "tab")
+            standalone_row = check_activity(standalone, "standalone")
         for kind in ("signs", "plates", "bubbles"):
             before, after = ({row[0]: row[1] for room in side["rooms"] for row in room[kind]}
                              for side in (tab, standalone))
@@ -281,7 +282,7 @@ def check_band(tab: dict, standalone: dict, require, case_id: str) -> None:
             print(f"  {case_id} tab={tab_row} standalone={standalone_row}", flush=True)
 
     for actual in (tab, standalone):
-        lobby_bounds(actual, require)
+        lobby_bounds(actual)
         lobby, scale, zones = actual["lobby"], actual["scale"], actual["zones"]
         first = actual["band"] + (lobby["h"] if actual["scrolls"] else 0)
         require(min(z["y"] for z in zones) == first
@@ -296,7 +297,7 @@ def check_band(tab: dict, standalone: dict, require, case_id: str) -> None:
                             f"expected {kind} {key} below {first * scale} CSS px, actual={rect}")
 
 
-def check_evening(tab, standalone, require):
+def check_evening(tab, standalone):
     for actual, band, expected in ((tab, 0, [90, 50, 34, 255]), (standalone, 8, [67, 35, 25, 255])):
         require((actual["scale"], actual["canvas"], actual["band"], actual["zones"][0]["y"])
                 == (3, [398, 268], band, band), "band-geometry",
@@ -316,7 +317,7 @@ def overlaps(a, b):
                 or a[1] + a[3] <= b[1] + .2 or b[1] + b[3] <= a[1] + .2)
 
 
-def check_board(actual: dict, case_id: str, require) -> None:
+def check_board(actual: dict, case_id: str) -> None:
     plates = [plate for room in actual["rooms"] for plate in room["plates"]]
     require(not actual["scrolls"] and actual["overflow"] <= 1, "fit-scroll",
             f"expected fitted tab with 20 plates, actual={scroll(actual)} plates={len(plates)}")
@@ -335,7 +336,7 @@ def check_board(actual: dict, case_id: str, require) -> None:
         require(actual["scale"] == 2 and min_width == 102, "scale-two", detail)
         print(f"  scale-two 1194x802 4x5 {detail}", flush=True)
 
-    lobby = lobby_bounds(actual, require)
+    lobby = lobby_bounds(actual)
     for room, zone in zip(actual["rooms"], actual["zones"]):
         sign, box, clipped = room["signs"][0]
         require(clipped == 0 and inside(box, scaled(zone, actual["scale"]))
@@ -350,7 +351,7 @@ def check_board(actual: dict, case_id: str, require) -> None:
         require(not overlaps(a, b), "fit-overlap", f"expected disjoint plates, actual={aid}:{a} {bid}:{b}")
 
 
-def check_calls(actual: dict, require) -> None:
+def check_calls(actual: dict) -> None:
     require(not actual["scrolls"] and actual["overflow"] <= 1, "call-scroll",
             f"expected fitted tab, actual={scroll(actual)}")
     calls = actual["calls"]
@@ -359,7 +360,7 @@ def check_calls(actual: dict, require) -> None:
     measured = [(call["id"], call.get("name"), call.get("text")) for call in calls]
     require(measured == wanted, "call-identity", f"expected={wanted} actual={measured}")
 
-    lobby = lobby_bounds(actual, require)
+    lobby = lobby_bounds(actual)
     scale = actual["scale"]
     obstacles = [actual["corner"], *(scaled(zone, scale) for zone in actual["zones"])]
     for call in calls:
@@ -391,7 +392,7 @@ def check_calls(actual: dict, require) -> None:
                     f"expected call {key} clear of neighbors, rooms and corner, actual={rect} obstacle={other}")
 
 
-def check_warning(page, url, standalone, require, case, warnings):
+def check_warning(page, url, standalone, case, warnings):
     transport = "Can't reach your computer. This may be out of date, and will update when it's back."
     measure = """() => {
         const warning = document.querySelector('.lost'), stage = document.querySelector('.studio');
@@ -470,7 +471,7 @@ def check_warning(page, url, standalone, require, case, warnings):
                      "standalone" if standalone else "tab"))
 
 
-def check_fit(browser, url: str, case: dict, base: dict, scene, require, observations: list, warnings: list) -> None:
+def check_fit(browser, url: str, case: dict, base: dict, observations: list, warnings: list) -> None:
     expected_id = case_id(case["group"], (case["width"], case["height"]), case["shape"])
     if case["id"] != expected_id:
         raise ValueError(f"malformed fit case ID {case['id']}, expected {expected_id}")
@@ -488,32 +489,32 @@ def check_fit(browser, url: str, case: dict, base: dict, scene, require, observa
         with scene(browser, url, dict(case, accessor=ACCESSOR, input=inputs), state) as (page, _, _):
             actual = page.evaluate(MEASURE, options)
             if evening or case["id"] in (DROPPED_BAND_CASE, "band-1194x688-5x4"):
-                check_warning(page, url, standalone, require, case, warnings)
+                check_warning(page, url, standalone, case, warnings)
         if evening:
             phone = dict(case, width=390, height=844, accessor=ACCESSOR, input=inputs)
             with scene(browser, url, phone, state) as (page, _, _):
-                check_warning(page, url, standalone, require, phone, warnings)
+                check_warning(page, url, standalone, phone, warnings)
         require(actual["viewport"] == [case["width"], case["height"]]
                 and actual["standalone"] is standalone
                 and (actual["hour"], actual["dusk"], actual["night"]) == (hour, evening, False),
                 "fit-identity", f"expected viewport, flag and clock, actual={actual}")
         sides.append(actual)
     for side in sides:
-        geometry(side, state, require)
+        geometry(side, state)
         if not calls:
             require(not side["calls"], "fit-identity", f"expected zero calls, actual={side['calls']}")
     if calls:
-        check_calls(sides[0], require)
+        check_calls(sides[0])
     elif (case["width"], case["height"]) in BOARD_SIZES and case["shape"] in BOARD_SHAPES:
-        check_board(sides[0], case["id"], require)
+        check_board(sides[0], case["id"])
     if len(sides) == 2:
-        check_band(*sides, require, case["id"])
+        check_band(*sides, case["id"])
     if evening:
-        check_evening(*sides, require)
+        check_evening(*sides)
     observations.extend((case["id"], side["standalone"]) for side in sides)
 
 
-def check_matrix(observations, warnings, coverage):
+def check_matrix(observations, warnings):
     pairs = {case_id("band", size, shape) for size, shape in product(BAND_SIZES, BAND_SHAPES)}
     pairs.update((DROPPED_BAND_CASE, "band-1194x690-5x4", "band-1194x688-5x4"))
     pairs.add(case_id("evening", *DUSK))
@@ -640,7 +641,7 @@ def coordinator_fixture(base, shape):
     return state
 
 
-def check_coordinator_geometry(actual, size, shape, ids, require, coverage):
+def check_coordinator_geometry(actual, size, shape, ids):
     scale, minimum = actual["scale"], actual["minimum"]
     zones = actual["zones"]
     plates = [p for zone in zones for p in zone["plates"]]
@@ -668,7 +669,7 @@ def check_coordinator_geometry(actual, size, shape, ids, require, coverage):
                 f"zone=({x},{y}) width={available} columns={cols} pitch={slot}")
 
 
-def check_coordinator_motion(frames, ids, geometry, require, coverage):
+def check_coordinator_motion(frames, ids, geometry):
     tags = {tag["id"]: tag["box"] for zone in geometry["zones"] for tag in zone["tags"]}
     positions = {aid: [] for aid in ids}
     require(len(frames) == 121, "coordinator-frames", f"measured {len(frames)} frames")
@@ -699,7 +700,7 @@ def check_coordinator_motion(frames, ids, geometry, require, coverage):
         require(min(steps) < 0 < max(steps), "coordinator-pacing", f"{aid}: x={min(xs)} to {max(xs)}")
 
 
-def check_coordinators(browser, url, base, scene, require, measure, coverage):
+def check_coordinators(browser, url, base, measure):
     sizes = ((1180, 820), (820, 1180), (390, 844))
     cases = [(size, ((5, count), (5, 0), (5, 0))) for size, count in product(sizes, (2, 4))]
     cases += [((1180, 820), ((1, 1), (8, 2), (7, 2))), ((360, 800), ((5, 4), (5, 0), (5, 0)))]
@@ -713,22 +714,22 @@ def check_coordinators(browser, url, base, scene, require, measure, coverage):
         case = dict(width=w, height=h, percent=100, accessor=COORDINATOR_ACCESS, input=COORDINATOR_INPUT)
         if size == (390, 844) and shape[0] == (5, 4):
             with measure(f"{label}-phone-return"), scene(browser, url, case, state) as (page, current, _):
-                check_coordinator_return(page, current, state, require, phone=True)
+                check_coordinator_return(page, current, state, phone=True)
         with scene(browser, url, case, state) as (page, current, _):
             actual = page.evaluate("window.coordinatorLayout.geometry()")
             with measure(f"{label}-geometry"):
-                check_coordinator_geometry(actual, size, shape, ids, require, coverage)
+                check_coordinator_geometry(actual, size, shape, ids)
             if size in sizes and shape[1] == (5, 0):
                 with measure(f"{label}-motion"):
                     frames = page.evaluate(COORDINATOR_FRAMES)
-                    check_coordinator_motion(frames, ids[1], actual, require, coverage)
+                    check_coordinator_motion(frames, ids[1], actual)
             if size == (390, 844) and shape[0] == (5, 4):
                 with measure(f"{label}-resize"):
-                    check_coordinator_resize(page, require)
+                    check_coordinator_resize(page)
                 with measure(f"{label}-return"):
-                    check_coordinator_return(page, current, state, require)
+                    check_coordinator_return(page, current, state)
                 with measure(f"{label}-buttons"):
-                    check_coordinator_buttons(page, rows, require)
+                    check_coordinator_buttons(page, rows)
         measured.append((size, shape))
     with measure("coordinator-cases"):
         coverage(measured, cases, "coordinator cases")
@@ -755,7 +756,7 @@ SETTLE_COORDINATOR = """visit => {
 }"""
 
 
-def check_coordinator_resize(page, require):
+def check_coordinator_resize(page):
     move = "() => window.coordinatorLayout.motion('0-8')"
     walking = page.evaluate(START_PACING, "0-8")
     require(walking["path"], "coordinator-resize", "expected an in-flight pace before resize")
@@ -773,7 +774,7 @@ def check_coordinator_resize(page, require):
             "coordinator-refresh", f"resized={resized}, refreshed={refreshed}")
 
 
-def check_coordinator_return(page, current, state, require, *, phone=False):
+def check_coordinator_return(page, current, state, *, phone=False):
     before = page.evaluate(HOME_GEOMETRY)
     if phone:
         plates, tags = before[0]
@@ -831,7 +832,7 @@ def check_coordinator_return(page, current, state, require, *, phone=False):
         page.evaluate(ADVANCE_COORDINATORS, 50)
 
 
-def check_coordinator_buttons(page, rows, require):
+def check_coordinator_buttons(page, rows):
     geometry = page.evaluate("window.coordinatorLayout.geometry()")
     tags = [t for z in geometry["zones"] for t in z["tags"]]
     plates = [p for z in geometry["zones"] for p in z["plates"]]
@@ -863,138 +864,3 @@ def check_coordinator_buttons(page, rows, require):
     today.click()
     require(page.locator("#panel-name").text_content() == "Today", "coordinator-today", "Today did not open")
     page.keyboard.press("Escape")
-
-PANEL_ACCESSOR = """
-const panels = window.panelFixture = {
-    closes: [], shows: [],
-    plate: id => document.querySelector(`.plate[data-open="${id}"]`),
-    state: () => [openId, panelRequest, panelFloor, panel.open, opener && opener === panels.plate(openId)],
-    view: () => [panels.detail(), document.activeElement === panel.querySelector('.close')],
-    detail() {
-        const section = name => [...panel.querySelectorAll('section')].find(s => s.firstChild.textContent === name);
-        const said = name => section(name)?.querySelector('.said')?.textContent ?? null;
-        return [panel.querySelector('#panel-name')?.textContent ?? null, said('Working on'), said('Last message'),
-            [...(section('Recent steps')?.querySelectorAll('ol li') ?? [])].map(li => li.textContent)];
-    },
-    reopen(id) {
-        panel.querySelector('.close').click();
-        const closed = !panel.open, target = panels.plate(id);
-        target.focus();
-        target.click();
-        return [closed, panels.closes.length, panels.state(), panels.detail()];
-    },
-    hook(path, handle) {
-        const original = get;
-        get = async url => {
-            if (url !== path) return original(url);
-            get = original;
-            const response = await original(url), json = response.json.bind(response);
-            response.json = async () => handle(await json());
-            return response;
-        };
-    }
-};
-const showDesk = showPanel;
-showPanel = id => {
-    const pending = showDesk(id);
-    panels.shows.push(pending);
-    return pending;
-};
-panel.addEventListener('close', event => panels.closes.push([event.isTrusted, panels.state()]));
-"""
-
-
-def panel_response(page, url, detail, action, require, *, parked=False):
-    address = f"{url}agent/{detail['id']}.json"
-    def deliver(route):
-        try:
-            if parked:
-                page.wait_for_function("() => panelFixture.closes.length === 1", polling=25)
-        finally:
-            route.fulfill(json=detail)
-
-    page.route(address, deliver, times=1)
-    with page.expect_response(address) as receipt:
-        result = action()
-    response = receipt.value
-    require(response.url == address and response.request.method == "GET"
-            and response.request.resource_type == "fetch" and response.status == 200 and response.json() == detail,
-            "panel-receipt", f"{detail['id']}: {detail['title']} receipt mismatch")
-    return result
-
-
-def check_panel_refresh(page, require):
-    before, during, count = page.evaluate("""async () => {
-        let closed;
-        panelFixture.hook('state.json', body => {
-            document.querySelector('.panel .close').click();
-            closed = panelFixture.state();
-            return body;
-        });
-        await studioLayout.refresh();
-        const refreshed = panelFixture.state();
-        await Promise.all(panelFixture.shows);
-        return [closed, refreshed, panelFixture.shows.length];
-    }""")
-    page.wait_for_function("() => panelFixture.closes.length === 1", polling=25)
-    after = page.evaluate("() => panelFixture.closes[0]")
-    require(before == during == ["0-0", 2, 2, False, True]
-            and after == [True, [None, 3, 3, False, None]] and count == 2,
-            "panel-refresh", f"0-0 dismissed refresh: closed={before}, refreshed={during}, close={after}, details={count}")
-
-
-def check_panel_reopen(browser, url, base, scene, require, measure, coverage):
-    modes = ("same", "different", "same-stale", "different-stale", "dismissed-refresh")
-    cases, measured = list(product(((820, 900), (390, 844)), modes)), []
-    state = bubble_fixture(dict(rooms=1, desks=2, activity="short", mode="questions"), base)
-    first, second = state["rooms"][0]["agents"]
-    for (width, height), mode in cases:
-        case = dict(width=width, height=height, percent=200, accessor=PANEL_ACCESSOR)
-        with measure(f"panel-{mode}-{width}x{height}"), scene(browser, url, case, state) as (page, _, _errors):
-            target = second if mode.startswith("different") else first
-            aid, stale, refresh = target["id"], mode.endswith("-stale"), mode == "dismissed-refresh"
-            old, new = (dict(row, title=f"Title {label}", request=f"Request {label}", message=f"Reply {label}",
-                             steps=[f"First {label}", f"Second {label}"])
-                        for row, label in ((first, "0-0 old"), (target, f"{aid} new")))
-            fields = ("title", "request", "message", "steps")
-            requests = []
-            page.on("request", lambda request: requests.append(request.url) if "/agent/" in request.url else None)
-            try:
-                if stale:
-                    page.evaluate("""() => {
-                        const gate = new Promise(resolve => { panelFixture.release = resolve; });
-                        panelFixture.hook('agent/0-0.json', body => {
-                            panelFixture.parked = true;
-                            return gate.then(() => body);
-                        });
-                    }""")
-                panel_response(page, url, old, page.locator('.plate[data-open="0-0"]').click, require)
-                if stale:
-                    page.wait_for_function("() => panelFixture.parked", polling=25)
-                else:
-                    require(page.evaluate("async () => { await panelFixture.shows[0]; return panelFixture.detail(); }")
-                            == [old[field] for field in fields], "panel-initial", "0-0 first detail did not paint")
-                action = "() => studioLayout.refresh()" if refresh else "id => panelFixture.reopen(id)"
-                summary = panel_response(page, url, new, lambda: page.evaluate(action, aid), require, parked=not refresh)
-                detail = page.evaluate("async () => { await panelFixture.shows[1]; return panelFixture.view(); }")
-            finally:
-                page.evaluate("async () => { panelFixture.release?.(); await panelFixture.shows[0]; }")
-            expected = [new[field] for field in fields]
-            if refresh:
-                require(detail[0] == expected, "panel-refresh-open", "0-0 open refresh did not paint")
-                page.route(f"{url}agent/0-0.json", lambda route: route.fulfill(json=new))
-                check_panel_refresh(page, require)
-            else:
-                active, after = [aid, 2, 2, True, True], page.evaluate("() => panelFixture.closes[0]")
-                require(summary == [True, 0, active, [target["name"], None, None, []]] and after == [True, active],
-                        "panel-reopen", f"{aid}: summary state={summary[:3]}, native close={after}")
-                require(detail == [expected, True] == page.evaluate("() => panelFixture.view()"),
-                        "panel-detail", f"{aid}: current detail or focus changed")
-                page.locator(".panel .close").press("Escape" if aid == "0-1" else "Enter")
-                page.wait_for_function("() => panelFixture.closes.length === 2", polling=25)
-                require(page.evaluate("id => panelFixture.closes[1][0] && document.activeElement === panelFixture.plate(id)", aid),
-                        "panel-focus", f"{aid}: dismissal did not focus the plate")
-            require(requests == [f"{url}agent/0-0.json", f"{url}agent/{aid}.json"],
-                    "panel-requests", f"{aid}: expected two detail GETs, saw {len(requests)}")
-        measured.append(((width, height), mode))
-    coverage(measured, cases, "panel race cases")

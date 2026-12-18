@@ -4,7 +4,8 @@ from copy import deepcopy
 from math import dist
 
 from studio_bubbles import bubble_fixture
-from studio_fit import PANEL_ACCESSOR, panel_response
+from studio_panel import PANEL_ACCESSOR, panel_response
+from studio_scene import coverage, refresh_fixture, require, scene
 
 
 CASES = ("focus-moving", "focus-settled", "focus-moved-on", "focus-vanished", "tv-standard", "tv-reduced")
@@ -66,7 +67,7 @@ spotlight = (id) => {
 """
 
 
-def check_focus(browser, url, base, scene, require, refresh_fixture, mode):
+def check_focus(browser, url, base, mode):
     state = bubble_fixture(dict(rooms=1, desks=2, activity="short", mode="ordinary"), base)
     first = state["rooms"][0]["agents"][0]
     first.update(state="Needs you", since=base["now"] - 100, activity="Use the blue cover?")
@@ -82,9 +83,9 @@ def check_focus(browser, url, base, scene, require, refresh_fixture, mode):
             require(record["path"] == 1 and record["visibility"] == "hidden" and record["connected"],
                     "focus-fixture", f"call not hidden mid-walk: {record}")
 
-        panel_response(page, url, detail, page.locator(CALL).click, require)
+        panel_response(page, url, detail, page.locator(CALL).click)
         page.evaluate("panelFixture.shows[0]")
-        panel_response(page, url, detail, lambda: refresh_fixture(page, current, errors, changed), require)
+        panel_response(page, url, detail, lambda: refresh_fixture(page, current, errors, changed))
         page.evaluate("panelFixture.shows[1]")
         step()
         hidden(look())
@@ -118,7 +119,7 @@ def check_focus(browser, url, base, scene, require, refresh_fixture, mode):
         require(ok, "focus-return", f"at close {closed}, settled {final}, later focus {later}")
 
 
-def check_tv(browser, url, base, scene, require, refresh_fixture, mode):
+def check_tv(browser, url, base, mode):
     state = bubble_fixture(dict(rooms=1, desks=2, activity="short", mode="ordinary"), base)
     for row in state["rooms"][0]["agents"]:
         row.update(state="Working", done=False)
@@ -151,11 +152,11 @@ def check_tv(browser, url, base, scene, require, refresh_fixture, mode):
     require(offset < 4, "tv-origin", f"{offset:.3f} CSS px at stage scale {again['scale']:.5f}")
 
 
-def check_spotlight(browser, url, base, scene, require, measure, coverage, refresh_fixture):
+def check_spotlight(browser, url, base, measure):
     measured = []
     for mode in CASES:
         check = check_tv if mode.startswith("tv-") else check_focus
         with measure(mode):
-            check(browser, url, base, scene, require, refresh_fixture, mode)
+            check(browser, url, base, mode)
         measured.append(mode)
     coverage(measured, CASES, "spotlight cases")
