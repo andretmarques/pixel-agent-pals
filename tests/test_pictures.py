@@ -73,6 +73,7 @@ class Chromium:
 
             page.screenshot.side_effect = screenshot
             page.locator.return_value.screenshot.side_effect = screenshot
+            page.locator.return_value.count.return_value = 1   # the question shot's one amber dial
             self.pages.append((browser, page, settings))
             return page
 
