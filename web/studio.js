@@ -509,7 +509,6 @@ function labels() {
   corner.classList.toggle('compact', compact);
   corner.classList.toggle('has-gauges', plan.strip && !phone);
   corner.classList.toggle('phone-gauges', plan.strip && phone);
-  corner.style.setProperty('--lobby-edge', `${BOARD_INSET * s}px`);   // the strip starts below the lobby, which ends this far under the corner
   if (compact || (plan.strip && !phone)) {
     const top = !phone && !compact && !plan.zones.length ? lobby.h - plan.lobbyH + BOARD_INSET : BOARD_INSET;   // no rooms: the front desk is the bottom of a taller lobby
     put(corner, lobby, phone ? BOARD_INSET : lobby.w - board, top,
@@ -894,6 +893,7 @@ function render() {
   const strip = $('.gauges');
   strip.replaceChildren(...gaugeRows(rows, { el, dial: art.limitDial }));
   strip.hidden = !plan.strip;
+  strip.style.top = plan.phone ? `calc(100% + var(--s2) + ${BOARD_INSET * plan.scale}px)` : '';   // below the lobby, which ends this far under the corner
   labels();
   renderBoard($('.board'), rows, data.today, plan.compact, { el, count, worked, resets });
   draw(last / 1000);   // resizing a canvas clears it, so repaint before the browser shows it

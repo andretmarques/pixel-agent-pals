@@ -102,7 +102,7 @@ export function renderBoard(board, rows, t, compact, { el, count, worked, resets
   }
   // Project bars give way first, then the count rows, last first. The head stays.
   const prune = [...countRows, ...optional];
-  const cut = () => board.scrollHeight > board.clientHeight || board.lastElementChild.getBoundingClientRect().bottom > board.getBoundingClientRect().bottom + 0.25;   // scrollHeight rounds, so a fraction of a pixel needs the box
+  const cut = () => board.scrollHeight > board.clientHeight || (board.lastElementChild && board.lastElementChild.getBoundingClientRect().bottom > board.getBoundingClientRect().bottom + 0.25);   // scrollHeight rounds, so a fraction of a pixel needs the box
   while (prune.length && cut()) prune.pop().remove();
 }
 
