@@ -10,10 +10,8 @@ import time
 from pathlib import Path
 from tempfile import mkdtemp
 
-require = r.require  # check_linux_install.creator_checks() sets r before this runs
 
-
-def creator_sample(account, *, deadline) -> str:
+def creator_sample(r, account, *, deadline) -> str:
     rows = {}
     try:
         result = r.run("/usr/bin/ps", "-e", "-o", "pid=,ppid=,s=,comm=", timeout=1, deadline=deadline)
@@ -21,7 +19,7 @@ def creator_sample(account, *, deadline) -> str:
             if re.search(rb"[\x00-\x1f\x7f]", line):
                 return "unavailable"
             pid, parent, state, command = line.split(None, 3)
-            if not (pid.isdigit() and parent.isdigit() and re.fullmatch(rb"[DIRSTtWXZ]", state)):
+            if not (pid.isdigit() and parent.isdigit() and re.fullmatch(rb"[A-Za-z]", state)):
                 return "unavailable"
             pid, parent = int(pid), int(parent)
             if not pid or pid == parent or pid in rows:
@@ -55,11 +53,11 @@ def creator_sample(account, *, deadline) -> str:
             return "unavailable"
         presence = "child" if any(parent == pid for parent, _, _ in rows.values()) else "live"
         label = f"{presence} {status}"
-    phase = creator_diagnostic(account, deadline=deadline)
+    phase = creator_diagnostic(r, account, deadline=deadline)
     return f"{label} phase {phase}" if time.monotonic() < deadline else "unavailable"
 
 
-def creator_diagnostic(account, passwd_path=Path("/etc/passwd"), *, deadline=None):
+def creator_diagnostic(r, account, passwd_path=Path("/etc/passwd"), *, deadline=None):
     data = json.dumps((account.name, account.uid, str(account.home), str(passwd_path))).encode()
     try:
         result = r.run(sys.executable, "-IB", r.__file__, "--creator-diagnostic",
@@ -72,7 +70,7 @@ def creator_diagnostic(account, passwd_path=Path("/etc/passwd"), *, deadline=Non
     return "unavailable"
 
 
-def observe_creator():
+def observe_creator(r):
     name, uid, home, passwd_path = json.load(sys.stdin)
     expected = os.fsencode(name), uid, os.fsencode(home)
     matches = 0
@@ -80,9 +78,9 @@ def observe_creator():
     with open(passwd_path, "rb") as local_passwd:
         for line in local_passwd:
             fields = line.rstrip(b"\n").split(b":")
-            require(len(fields) == 7 and fields[0] and b"\0" not in line and b"\r" not in line
-                    and fields[2].isdigit() and int(fields[2]) <= 4294967295
-                    and fields[3].isdigit() and int(fields[3]) <= 4294967295)
+            r.require(len(fields) == 7 and fields[0] and b"\0" not in line and b"\r" not in line
+                      and fields[2].isdigit() and int(fields[2]) <= 4294967295
+                      and fields[3].isdigit() and int(fields[3]) <= 4294967295)
             record = fields[0], int(fields[2]), fields[5]
             if record[0] == expected[0] or record[1] == uid:
                 matches += 1
@@ -98,44 +96,48 @@ def observe_creator():
     return "mismatch"
 
 
-def provision(account) -> None:
-    require(re.fullmatch(r"pals[a-f0-9]{12}", account.name)
-            and 20000 <= account.uid <= 29999 and account.uid != os.getuid()
-            and account.home == Path("/home") / account.name)
-    require(r.records(account) == (None, None) and not any(
+def provision(r, account) -> None:
+    r.require(re.fullmatch(r"pals[a-f0-9]{12}", account.name)
+              and 20000 <= account.uid <= 29999 and account.uid != os.getuid()
+              and account.home == Path("/home") / account.name)
+    r.require(r.records(account) == (None, None) and not any(
         r.present(path) for path in (account.home, account.linger, account.runtime)
     ) and r.manager_state(account) == b"inactive\n")
-    argv = ("/usr/bin/timeout", "--foreground", "--kill-after=1s", "60s",
-            "/usr/sbin/useradd", "--no-log-init", "--uid", str(account.uid), "--home-dir", str(account.home),
-            "--create-home", "--skel", mkdtemp(dir="/tmp"), "--gid", "users", "--password", "!", "--", account.name)
-    provisional_sample, certified = "unavailable", False
-
-    def capture():
-        nonlocal provisional_sample, certified
-        deadline = time.monotonic() + 1
-        provisional_sample = creator_sample(account, deadline=deadline)
-        certified = time.monotonic() < deadline  # Timestamp the already stored sample.
-
-    timer = threading.Timer(45, capture)
-    timer.daemon = True
+    skeleton = mkdtemp(dir="/tmp")
     try:
+        argv = ("/usr/bin/timeout", "--foreground", "--kill-after=1s", "60s",
+                "/usr/sbin/useradd", "--no-log-init", "--uid", str(account.uid), "--home-dir", str(account.home),
+                "--create-home", "--skel", skeleton, "--gid", "users", "--password", "!", "--", account.name)
+        provisional_sample, certified = "unavailable", False
+
+        def capture():
+            nonlocal provisional_sample, certified
+            deadline = time.monotonic() + 1
+            provisional_sample = creator_sample(r, account, deadline=deadline)
+            certified = time.monotonic() < deadline  # Timestamp the already stored sample.
+
+        timer = threading.Timer(45, capture)
+        timer.daemon = True
         try:
-            timer.start()
-        except RuntimeError:
-            pass
-        result = r.admin(*argv, timeout=65, check=False)
-    except subprocess.TimeoutExpired:
-        print("fail creator-unconfirmed", flush=True)
-        raise
+            try:
+                timer.start()
+            except RuntimeError:
+                pass
+            result = r.admin(*argv, timeout=65, check=False)
+        except subprocess.TimeoutExpired:
+            print("fail creator-unconfirmed", flush=True)
+            raise
+        finally:
+            finished_sample = provisional_sample if certified else "unavailable"
+            timer.cancel()
     finally:
-        finished_sample = provisional_sample if certified else "unavailable"
-        timer.cancel()
+        os.rmdir(skeleton)
     if not 0 <= result.returncode <= 124:
         print("fail creator-unconfirmed", flush=True)
     if result.returncode == 124:
         print(f"creator sample {finished_sample}", flush=True)
-        phase = creator_diagnostic(account)
+        phase = creator_diagnostic(r, account)
         print(f"creator diagnostic {'mismatch' if phase == 'account-only' else phase}", flush=True)
         print("fail creator-timeout", flush=True)
     result.check_returncode()
-    require(r.lookup(account) == account)
+    r.require(r.lookup(account) == account)

@@ -12,7 +12,6 @@ from io import StringIO
 from itertools import product
 from pathlib import Path
 from tempfile import TemporaryDirectory, mkdtemp
-from unittest import TestCase
 from unittest.mock import DEFAULT, call, patch
 
 LIVE_CREATOR = b"10 1 S python3\n11 10 S sudo\n12 11 S timeout\n13 12 S useradd\n"
@@ -53,6 +52,9 @@ def test_creator_sample(runtime, checks):
         ("unavailable", tree + b"private-malformed\n"),
         ("unavailable", tree + b"14 -1 S private-parent\n"),
         ("unavailable", tree + b"14 1 SS private-state\n"),
+        ("unavailable", tree + b"14 1 ? private-state\n"),
+        ("child sleeping phase absent", tree + b"15 1 K private-kernel\n" + child.replace(b" S ", b" P ")),
+        ("unavailable", tree.replace(b"S useradd", b"P useradd")),
     ):
         output, stderr = StringIO(), StringIO()
         phase = "complete" if label.startswith("exited") else "absent"
@@ -61,13 +63,13 @@ def test_creator_sample(runtime, checks):
                     (), 0, rows, b"private-ps-stderr")) as ps, \
                 patch.object(checks, "creator_diagnostic", return_value=phase) as diagnostic, \
                 redirect_stdout(output), redirect_stderr(stderr):
-            actual = checks.creator_sample(account, deadline=101)
+            actual = checks.creator_sample(runtime, account, deadline=101)
             assert actual == label, (actual, label)
         ps.assert_called_once_with("/usr/bin/ps", "-e", "-o", "pid=,ppid=,s=,comm=", timeout=1, deadline=101)
         if label == "unavailable":
             diagnostic.assert_not_called()
         else:
-            diagnostic.assert_called_once_with(account, deadline=101)
+            diagnostic.assert_called_once_with(runtime, account, deadline=101)
         assert output.getvalue() == stderr.getvalue() == ""
 
     for error in (OSError("private-error"), subprocess.CalledProcessError(1, "private-ps"),
@@ -76,7 +78,7 @@ def test_creator_sample(runtime, checks):
         with patch.object(runtime, "run", side_effect=error), \
                 patch.object(checks, "creator_diagnostic") as diagnostic, \
                 redirect_stdout(output), redirect_stderr(stderr):
-            assert checks.creator_sample(account, deadline=101) == "unavailable"
+            assert checks.creator_sample(runtime, account, deadline=101) == "unavailable"
         diagnostic.assert_not_called()
         assert output.getvalue() == stderr.getvalue() == ""
 
@@ -107,7 +109,7 @@ def test_creator_budget(runtime, checks):
 
         with patch.object(time, "monotonic", side_effect=lambda: now), patch.object(os, "getpid", return_value=10), \
                 patch.object(subprocess, "run", side_effect=start):
-            actual = checks.creator_sample(account, deadline=101)
+            actual = checks.creator_sample(runtime, account, deadline=101)
         assert timeouts == expected_timeouts, (timeouts, expected_timeouts)
         assert actual == expected, (actual, expected)
 
@@ -150,11 +152,11 @@ def test_creator_timer(runtime, checks, timings=("pending", "late", "start error
             phase = b"account-only\n" if timing == "missing home" else b"complete\n"
             return subprocess.CompletedProcess(argv, 0, phase, b"private-late-stderr")
 
-        def sample(candidate, **options):
+        def sample(r, candidate, **options):
             nonlocal now, sampled
-            assert candidate == account
+            assert r is runtime and candidate == account
             if early:
-                label = observe(candidate, **options)
+                label = observe(r, candidate, **options)
                 assert label == "live sleeping phase account-only"
                 if timing == "late store":
                     now = 101.125
@@ -242,15 +244,18 @@ def test_creator_timer(runtime, checks, timings=("pending", "late", "start error
             if timing == "start error":
                 timer.return_value.start.side_effect = RuntimeError("private-timer-start")
             try:
-                TestCase().assertRaises(subprocess.CalledProcessError, runtime.exercise, account, b"", "claude")
+                runtime.exercise(account, b"", "claude")
+            except subprocess.CalledProcessError:
                 if worker is not None:
                     assert worker.is_alive()
+            else:
+                raise AssertionError("creator timeout passed")
             finally:
                 release.set()
                 if worker is not None:
                     worker.join(5)
                     assert not worker.is_alive()
-            skeleton_identity(paths)
+            assert not os.path.lexists(paths[0])
         timer.return_value.cancel.assert_called_once_with()
         timer.return_value.join.assert_not_called()
         assert snapshot.call_count == int(early or timing == "late")
@@ -271,7 +276,7 @@ def test_creator_diagnostic_labels(runtime, checks, account):
         raw = subprocess.CompletedProcess((), 0, (label + "\n").encode(), b"private-stderr")
         with patch.object(runtime, "run", return_value=raw) as runner:
             for limit in (None, deadline):
-                assert checks.creator_diagnostic(candidate, deadline=limit) == label
+                assert checks.creator_diagnostic(runtime, candidate, deadline=limit) == label
                 assert (runner.call_args.kwargs["timeout"], runner.call_args.kwargs["deadline"]) == (1, limit)
 
 
@@ -360,7 +365,7 @@ def check_creator(runtime, checks, account, mode, creator, expected_error, *,
             assert error is expected_error
         else:
             assert expected_error is None, "creator failure did not propagate"
-        assert skeleton_identity(paths) == skeleton
+        assert skeleton is not None and not os.path.lexists(paths[0])
         calls["admin"].assert_called_once_with(
             "/usr/bin/timeout", "--foreground", "--kill-after=1s", "60s", "/usr/sbin/useradd",
             "--no-log-init", "--uid", "28765", "--home-dir", "/home/pals0123456789ab",
@@ -407,7 +412,7 @@ def test_creator_results(runtime, checks, account):
         timed_out(LIVE_CREATOR.replace(b"S useradd", b"D useradd"), "live uninterruptible phase complete", "complete", "complete"),
         timed_out(LIVE_CREATOR + b"14 13\rD synthetic-child\n", "unavailable", None, "complete"),
         timed_out(LIVE_CREATOR + child + b"\n", "unavailable", None, "complete"),
-        timed_out(LIVE_CREATOR + b"14 13 Q synthetic-child\n", "unavailable", None, "complete"),
+        timed_out(LIVE_CREATOR + b"14 13 Q synthetic-child\n", "child sleeping phase complete", "complete", "complete"),
     )
     for mode, (creator, error, expected_output, options) in product(runtime.FIXTURE_SWITCHES, failures):
         calls, output = check_creator(runtime, checks, account, mode, creator, error, **options)
@@ -448,8 +453,8 @@ def run(runtime):
         observed = {}
 
         def observe(account=fixture, source=passwd_path):
-            later = creator_diagnostic(account, source)
-            early = creator_diagnostic(account, source, deadline=time.monotonic() + 1)
+            later = creator_diagnostic(runtime, account, source)
+            early = creator_diagnostic(runtime, account, source, deadline=time.monotonic() + 1)
             return early, later
 
         passwd_path.write_text(row)
@@ -520,6 +525,6 @@ def run(runtime):
         for early in (False, True):
             started = time.monotonic()
             with patch(runtime.__name__ + ".run", side_effect=controlled_child):
-                assert creator_diagnostic(account, deadline=started + 1 if early else None) == "unavailable", case
+                assert creator_diagnostic(runtime, account, deadline=started + 1 if early else None) == "unavailable", case
             assert time.monotonic() - started < 2.5, case
     print("ok")
