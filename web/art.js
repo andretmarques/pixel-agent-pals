@@ -67,6 +67,7 @@ function surface(w, h) {
   return el;
 }
 
+export const AMBER = 80;   // percent where a dial's arc and its .high mark turn amber
 export function limitDial(used) {
   const dial = surface(21, 11), c = dial.getContext('2d');
   for (let x = -10; x <= 10; x++) {
@@ -76,7 +77,7 @@ export function limitDial(used) {
   const dot = (angle, radius, color) =>
     rect(c, 10 + radius * Math.cos(angle), 10 + radius * Math.sin(angle), 1, 1, color);
   for (let step = 0; step <= 180; step++) {
-    dot(Math.PI * (1 + step / 180), 10, step < 144 ? LEAF : LIGHT.bulb);
+    dot(Math.PI * (1 + step / 180), 10, step < AMBER * 1.8 ? LEAF : LIGHT.bulb);
   }
   for (const radius of [9, 10]) dot(Math.PI * 1.8, radius, INK);
   const angle = Math.PI * (1 + used / 100);

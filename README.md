@@ -58,7 +58,7 @@ Keep the studio on a second screen while you work. When a call appears, tap it t
 
 Calls appear oldest first. If the front desk fills up, the rest wait at their desks. When a coordinator follows a call, the studio keeps space beside the caller so the card stays in place during the visit.
 
-![A pal at the front desk asks whether to keep the crater photo on phones or make room for the sign-up button](docs/question.png)
+![A pal at the front desk asks whether to keep the crater photo on phones or make room for the sign-up button, and the Claude 5-hour dial below Today reads 86% in amber](docs/question.png)
 
 *Tap the yellow call card to read the whole question.*
 

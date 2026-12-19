@@ -1,3 +1,6 @@
+import { AMBER, limitDial } from './art.js';
+
+const resetWords = new Intl.DateTimeFormat([], { weekday: 'short', hour: '2-digit', minute: '2-digit' });   // the viewer's language, like every other time on the page
 const PLAN = { hours: ['5-hour limit', '5h'], week: ['Weekly limit', '7d'] };
 
 /** A window counts from its reported percent until its reset, so a malformed or past one drops alone, and 0% stays. */
@@ -6,15 +9,15 @@ export function usageRows(data, now = data.now ?? Date.now() / 1000) {
     const claude = provider === 'claude';
     const windows = Object.entries(PLAN).flatMap(([key, [label, short]]) => {
       const { used, resets } = limits?.[key] ?? {};
-      return Number.isFinite(used) && used >= 0 && used <= 100 && Number.isFinite(resets) && resets > now && resets <= 253402300799   // the last second Intl formats
-        ? [{ key, label, short, used, resets, wording: claude ? 'used' : 'reported' }] : [];
+      return Number.isFinite(used) && used >= 0 && used <= 100 && Number.isFinite(resets) && resets > now && resets <= 253402300799   // the last second of 9999, the cap codex.py uses for Codex resets
+        ? [{ key, label, short, used, resets, when: resetWords.format(resets * 1000).replace(/,/g, ''), wording: claude ? 'used' : 'reported' }] : [];
     });
     const announcesLimits = !claude && windows.length > 0;
     return {
       name: claude ? 'Claude' : 'Codex', windows, announcesLimits,
       label: claude ? 'Claude Code' : announcesLimits ? 'Codex log limits' : 'Codex',
       note: announcesLimits ? 'A fork can copy an older reading. Check Codex for current limits.' : claude && !windows.length
-        ? 'To see how much of your Claude plan is used, turn on the status line. The README says how.' : '',
+        ? 'No current reading of your Claude plan. If the status line is off, the README says how to turn it on.' : '',
       tokens: claude ? (data.tokens?.total > 0 ? data.tokens : null) : tokens,
       shortLabel: claude ? 'Claude' : 'Reported Codex',
       countLabel: claude ? 'Claude tokens' : 'Reported Codex tokens',
@@ -24,12 +27,31 @@ export function usageRows(data, now = data.now ?? Date.now() / 1000) {
   });
 }
 
-export function todayParts(data, { el, count, worked, resets, clockTime, familyLabel }, rows) {
+/** Limit windows count from the snapshot's clock, aged by the browser since that snapshot arrived, so a retained snapshot still expires. Never runs backward within one snapshot. */
+export function limitClock() {
+  let stamp = null, arrived = 0, time = 0, next = Infinity;
+  const now = (snapshot) => {
+    const browser = Date.now() / 1000;
+    if (snapshot !== stamp) { stamp = snapshot; arrived = browser; time = 0; }
+    return time = Math.max(time, (stamp ?? browser) + browser - arrived);
+  };
+  return {
+    /** Only the render that draws the dials arms the expiry; a panel reading the rows must not move it. */
+    rows(data, arm) {
+      const rows = usageRows(data, now(data.now));
+      if (arm) next = Math.min(...rows.flatMap((row) => row.windows.map((w) => w.resets)));
+      return rows;
+    },
+    expired: (data) => now(data.now) >= next,
+  };
+}
+
+export function todayParts(data, { el, count, worked, clockTime, familyLabel }, rows) {
   const t = data.today, parts = [];
   for (const { label, note, windows, tokens, reportLabel } of rows) {
     parts.push(el('section', '', el('h3', '', label),
       windows.length ? el('ul', '', ...windows.map((window) => el('li', 'line',
-        el('span', 'to', `${window.label}, ${resets(window.resets)}`), el('span', 'time', `${window.used}% ${window.wording}`)))) : '',
+        el('span', 'to', `${window.label}, resets ${window.when}`), el('span', 'time', `${window.used}% ${window.wording}`)))) : '',
       note ? el('p', 'note', note) : '',
       tokens && reportLabel ? el('p', 'line', el('span', 'to', `${reportLabel}: ${count(tokens.total)}`)) : '',
       tokens ? el('p', 'note', reportLabel
@@ -73,13 +95,17 @@ export function todayParts(data, { el, count, worked, resets, clockTime, familyL
   return parts;
 }
 
+// scrollHeight rounds, so a fraction of a pixel needs the last row's box
+const fits = (board) => !(board.scrollHeight > board.clientHeight
+  || (board.lastElementChild && board.lastElementChild.getBoundingClientRect().bottom > board.getBoundingClientRect().bottom + 0.25));
+
 /** The front-desk whiteboard. Limits live in its accessible name and in the dials, so only counts and projects fill it. */
-export function renderBoard(board, rows, t, compact, { el, count, worked, resets }) {
+export function renderBoard(board, rows, t, compact, { el, count, worked }) {
   const counts = rows.filter((row) => row.tokens);
   const elapsed = t?.seconds ? worked(t.seconds) : '';
   const said = [elapsed ? `${elapsed} worked` : counts.length ? 'no elapsed work yet' : 'no work yet',
     ...counts.map(({ tokens, countLabel, reportLabel }) => reportLabel ? `${reportLabel}: ${count(tokens.total)}` : `${count(tokens.total)} ${countLabel}`),
-    ...rows.flatMap(({ label, windows }) => windows.map((w) => `${label}: ${w.label} ${w.used}% ${w.wording}, ${resets(w.resets)}`))].join(', ');
+    ...rows.flatMap(({ label, windows }) => windows.map((w) => `${label}: ${w.label} ${w.used}% ${w.wording}, resets ${w.when}`))].join(', ');
   board.setAttribute('aria-label', `Today, ${said}. Opens the list for the day.`);
   board.classList.toggle('with-counts', !compact && counts.length > 0);
   if (compact) return board.replaceChildren(el('b', '', 'Today'));
@@ -99,17 +125,14 @@ export function renderBoard(board, rows, t, compact, { el, count, worked, resets
   }
   // Project bars give way first, then the count rows, last first. The head stays.
   const prune = [...countRows, ...optional];
-  const cut = () => board.scrollHeight > board.clientHeight || (board.lastElementChild && board.lastElementChild.getBoundingClientRect().bottom > board.getBoundingClientRect().bottom + 0.25);   // scrollHeight rounds, so a fraction of a pixel needs the box
-  while (prune.length && cut()) prune.pop().remove();
+  while (prune.length && !fits(board)) prune.pop().remove();
 }
 
-// A fixed locale prints the same reset words in every browser.
-const resetTime = new Intl.DateTimeFormat('en-GB', { weekday: 'short', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
-
 /** One strip row per provider that reports a live window: its name, then a dial with percent and reset for each window. */
-export function gaugeRows(rows, { el, dial }) {
+export function gaugeRows(rows, { el }) {
+  const dial = (used) => { const canvas = limitDial(used); canvas.style.width = `${canvas.width / 16}rem`; return canvas; };   // 16 px to the rem, so it scales with the text
   return rows.filter(({ windows }) => windows.length).map(({ name, windows }) => el('span', 'gauge-row', el('b', 'gauge-provider', name),
-    ...windows.map(({ key, short, used, resets }) => el('span', `gauge ${key}${used >= 80 ? ' high' : ''}`,
+    ...windows.map(({ key, short, used, when }) => el('span', `gauge ${key}${used >= AMBER ? ' high' : ''}`,
       el('span', 'gauge-reading', dial(used), el('span', '', short), el('b', '', `${used}%`)),
-      el('span', '', resetTime.format(resets * 1000).replace(/,/g, ''))))));
+      el('span', '', when)))));
 }

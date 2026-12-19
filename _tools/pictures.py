@@ -467,6 +467,7 @@ def main():
             for name, hour in (("day", 10), ("evening", 20), ("night", 23)):
                 studio(open_page, 1180, 820, 6, hour).screenshot(path=work / f"shot-{name}.png")
             page = studio(open_page, 1180, 820, 25)
+            assert page.locator(".gauges .gauge.high:visible").count() == 1, "the question shot shows no amber dial"
             save(page, "question")
             few = demo.CAST
             demo.CAST = few + CROWD

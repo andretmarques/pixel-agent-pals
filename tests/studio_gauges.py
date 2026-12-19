@@ -12,9 +12,9 @@ from studio_spotlight import TV, TV_URL
 
 CASES = ("gauge-windows", "gauge-expiry", "gauge-dials", "gauge-desk", "gauge-phone", "gauge-tv")
 NAMES = {"claude": "Claude", "codex": "Codex"}
-# (provider, window) -> used and resets (epoch seconds), then the text a dial shows in UTC: window, percent and reset.
-TABLE = {("claude", "hours"): (0, 471600, "5h", "0%", "Tue 11:00"), ("claude", "week"): (50, 640800, "7d", "50%", "Thu 10:00"),
-         ("codex", "hours"): (90, 547500, "5h", "90%", "Wed 08:05"), ("codex", "week"): (100, 208800, "7d", "100%", "Sat 10:00")}
+# (provider, window) -> used and resets (epoch seconds), then the text a dial shows in UTC and en-US: window, percent and reset.
+TABLE = {("claude", "hours"): (0, 471600, "5h", "0%", "Tue 11:00 AM"), ("claude", "week"): (50, 640800, "7d", "50%", "Thu 10:00 AM"),
+         ("codex", "hours"): (90, 547500, "5h", "90%", "Wed 08:05 AM"), ("codex", "week"): (100, 208800, "7d", "100%", "Sat 10:00 AM")}
 MIXED = tuple(TABLE)
 CLAUDE_WEEK, CODEX_WEEK = MIXED[1], MIXED[3]
 CODEX_TOKENS = {"total": 30000, "projects": [{"project": "bike-route-finder", "tokens": 18000}, {"project": "recipe-box", "tokens": 12000}]}   # as demo.py reports them
@@ -22,7 +22,7 @@ INK, LEAF, BULB = [42, 28, 23, 255], [79, 148, 80, 255], [255, 181, 90, 255]   #
 TIPS = [(2, 10), (10, 2), (18, 8), (18, 10)]                                    # where the needles for 0, 50, 90 and 100% end on a 21x11 dial
 SIZES = ((600, 820), (760, 900), (834, 1178), (834, 1078), (900, 820), (1180, 820), (1194, 802))
 CALLERS = (0, 1, 2, 3, 6, "pair")
-ACCESSOR = BUBBLE_ACCESSOR + "Object.assign(window.studioLayout, {render, loop});\n"
+ACCESSOR = BUBBLE_ACCESSOR + "Object.assign(window.studioLayout, {render, loop, setUsage: (list) => { data.usage = list; render(); }});\n"
 TV_ACCESSOR = TV + """
 tvGeometry.zoom = () => { getComputedStyle(stage).transform; transformTransition()?.finish(); return new DOMMatrixReadOnly(getComputedStyle(stage).transform).a; };
 """ + ACCESSOR
@@ -41,7 +41,7 @@ LOOK = r"""() => {
     const rem = parseFloat(getComputedStyle(document.documentElement).fontSize), top = stage.getBoundingClientRect().top, s = plan.scale;
     const tuples = all('.gauges .gauge-row').flatMap(row => [...row.querySelectorAll('.gauge')].map(g => {
         const [short, percent] = g.querySelectorAll('.gauge-reading > span, .gauge-reading > b');
-        return [row.querySelector('.gauge-provider').textContent, short.textContent, percent.textContent, g.lastElementChild.textContent]; }));
+        return [row.querySelector('.gauge-provider').textContent, short.textContent, percent.textContent, g.lastElementChild.textContent.replace(/\s/g, ' ')]; }));
     const hit = n => { const [x, y, w, h] = rect(n), at = document.elementFromPoint(x + w / 2, y + h / 2); return !!at && n.contains(at); };
     const shown = n => { const r = n.getBoundingClientRect(); return r.width > 0 && r.height > 0; };
     return {
@@ -102,8 +102,8 @@ def close(a, b, tolerance=.2):
     return a == b
 
 
-def case_of(width=1180, height=820, percent=100, **more):
-    return dict(width=width, height=height, percent=percent, accessor=ACCESSOR, timezone="UTC", **more)
+def case_of(width=1180, height=820, percent=100, locale="en-US", **more):   # Playwright's own default is the system's, so every case pins one
+    return dict(width=width, height=height, percent=percent, accessor=ACCESSOR, timezone="UTC", locale=locale, **more)
 
 
 def base_state(base, rooms=2, desks=3):
@@ -113,6 +113,7 @@ def base_state(base, rooms=2, desks=3):
 def no_gauges(look, name):
     require(look["hidden"] and look["empty"] and not look["tuples"] and not look["strip"], "gauge-none",
             f"{name} tuples={look['tuples']} hidden={look['hidden']} empty={look['empty']}")
+    require(not re.search(r"%|limit", look["label"], re.I), "gauge-label", f"{name} the board's name speaks of limits: {look['label']!r}")
 
 
 def same_layout(look, plain, name, corner=False):
@@ -136,7 +137,6 @@ def windows_case(browser, url, base):
 
     runs = [("claude", usage(*MIXED[:2]), expected(*MIXED[:2])), ("codex", usage(*MIXED[2:]), expected(*MIXED[2:])),
             ("mixed", usage(*MIXED), expected(*MIXED)), ("partial", usage(MIXED[0], CODEX_WEEK), expected(MIXED[0], CODEX_WEEK))]
-    # JSON cannot carry NaN, so the string stands in for it here, and test_labels covers the number.
     runs += [(f"used {bad!r}", spoiled({"used": bad, "resets": 471600}), expected(CLAUDE_WEEK, CODEX_WEEK)) for bad in (None, "5", "NaN", -1, 101)]
     runs += [("used missing", spoiled({"resets": 471600}), expected(CLAUDE_WEEK, CODEX_WEEK))]
     runs += [(f"resets {bad!r}", spoiled({"used": 20, "resets": bad}), expected(CLAUDE_WEEK, CODEX_WEEK)) for bad in (None, 8999, 9000, 0, 1e13, 1e16)]
@@ -150,12 +150,29 @@ def windows_case(browser, url, base):
             tuples = look["tuples"]
             require(tuples == want, "gauge-windows", f"{name} {tuples} != {want}")
         print(f"  gauge-windows {len(runs)} listings matched the table", flush=True)
-        # Claude without a window keeps its status-line hint, and Codex with one keeps the fork note.
+        for bad in ("used", "resets"):   # a numeric NaN, which JSON cannot carry
+            page.evaluate("""bad => { const hours = {used: 20, resets: 471600}; hours[bad] = NaN;
+                studioLayout.setUsage([{provider: 'claude', limits: {hours, week: {used: 50, resets: 640800}}}, {provider: 'codex', limits: {week: {used: 100, resets: 208800}}}]); }""", bad)
+            tuples = page.evaluate(LOOK)["tuples"]
+            require(tuples == expected(CLAUDE_WEEK, CODEX_WEEK) and not errors, "gauge-windows", f"numeric NaN in {bad}: {tuples} errors={errors}")
+        # Claude without a window says there is no current reading and points to the README, and Codex with one keeps the fork note.
         refresh_fixture(page, current, errors, with_usage(current[0], [{"provider": "claude", "limits": {}}, *usage(CODEX_WEEK)]))
         page.evaluate("() => document.querySelector('.board').click()")
         text = page.evaluate(LOOK)["panel"]
-        require("turn on the status line" in text and "A fork can copy an older reading" in text, "gauge-notes", text[:300])
+        require("No current reading of your Claude plan" in text and "turn on the status line" not in text and "A fork can copy an older reading" in text, "gauge-notes", text[:300])
         page.evaluate("() => document.querySelector('.panel').close()")
+    for locale, short in (("en-US", False), ("en-GB", True)):   # one reset wording on the dial, the Today row and the button's name
+        with scene(browser, url, case_of(locale=locale), with_usage(base_state(base), usage(*MIXED))) as (page, current, errors):
+            look = page.evaluate(LOOK)
+            words = {k: TABLE[k][4].replace(" AM", "") if short else TABLE[k][4] for k in MIXED}
+            require(look["tuples"] == [[NAMES[p], *TABLE[p, k][2:4], words[p, k]] for p, k in MIXED], "gauge-locale", f"{locale} dials {look['tuples']}")
+            label = re.sub(r"\s", " ", look["label"])
+            page.evaluate("() => document.querySelector('.board').click()")
+            rows = page.evaluate("() => [...document.querySelectorAll('.panel li.line > .to')].map(n => n.textContent.replace(/\\s/g, ' '))")
+            for (provider, key), row in zip(MIXED, rows):
+                need = f"{'5-hour' if key == 'hours' else 'Weekly'} limit, resets {words[provider, key]}"
+                require(row == need and f"resets {words[provider, key]}" in label, "gauge-locale", f"{locale} row {row!r} label {label!r} want {need!r}")
+            require(len(rows) == len(MIXED), "gauge-locale", f"{locale} rows {rows}")
     nothing = [{"provider": "claude", "limits": {"hours": {"used": 101, "resets": 471600}}}, {"provider": "codex", "limits": {"week": {"used": 1, "resets": 100}}}]
     for width, height in ((1180, 820), (390, 844)):
         plain_state = with_usage(base_state(base), [])
@@ -176,6 +193,8 @@ def windows_case(browser, url, base):
 def expiry_case(browser, url, base):
     state = with_usage(base_state(base), [{"provider": "claude", "limits": {"hours": {"used": 40, "resets": CLOCK + 20}}},
                                           {"provider": "codex", "limits": {"week": {"used": 60, "resets": CLOCK + 30}}}])
+    projects = [{"project": f"project-{i}", "seconds": 600 - i, "agents": [{"name": f"Agent {i}", "family": "opus", "seconds": 600 - i, "spans": [[CLOCK - 500, CLOCK - 10]]}]} for i in range(30)]
+    state["today"] = {"seconds": sum(p["seconds"] for p in projects), "projects": projects}   # a dialog long enough to scroll
     tick = [0]
 
     def at(page, seconds):   # the browser clock moves, and the frame loop runs once
@@ -187,6 +206,10 @@ def expiry_case(browser, url, base):
         codex = "Codex log limits: Weekly limit" in look["label"] and "Weekly limit" in look["panel"]
         return [[t[0] for t in look["tuples"]], claude, codex, look["hidden"]], look
 
+    def dialog_kept(page, when):   # the dialog keeps its scroll place and the focused Close button through a repaint
+        scroll, close = page.evaluate("() => { const p = document.querySelector('.panel'), a = document.activeElement; return [p.scrollTop, a.matches('.panel .close') && a.isConnected]; }")
+        require(abs(scroll - 400) <= 1 and close, "gauge-expiry", f"{when}: scrollTop {scroll}, Close focused {close}")
+
     both, only_codex, none = [["Claude", "Codex"], True, True, False], [["Codex"], False, True, False], [[], False, False, True]
 
     def fetch_fails(page):
@@ -197,11 +220,16 @@ def expiry_case(browser, url, base):
         page.focus(".board")
         page.keyboard.press("Enter")
         page.wait_for_function("() => document.querySelector('.panel').open")
+        room = page.evaluate("() => { const p = document.querySelector('.panel'); p.scrollTop = 400; p.querySelector('.close').focus(); return p.scrollHeight - p.clientHeight; }")
+        require(room > 600, "gauge-expiry", f"the dialog scrolls only {room} px")
         require(at(page, CLOCK + 19.999)[0] == both, "gauge-expiry", "t+19.999")
         refresh_fixture(page, current, errors, state)   # the same snapshot again keeps the clock running
         for seconds in (CLOCK + 20, CLOCK + 29.999):
             shape = at(page, seconds)[0]
             require(shape == only_codex, "gauge-expiry", f"t+{seconds - CLOCK} {shape}")
+            dialog_kept(page, f"t+{seconds - CLOCK} expiry")
+        refresh_fixture(page, current, errors, state)
+        dialog_kept(page, "refresh after the expiry")
         fetch_fails(page)   # the retained snapshot still expires
         try:
             shape, look = at(page, CLOCK + 30)
@@ -216,7 +244,7 @@ def expiry_case(browser, url, base):
         refresh_fixture(page, current, errors, {**state, "now": CLOCK + 100, "usage": [
             {"provider": "claude", "limits": {"hours": {"used": 30, "resets": CLOCK + 200}}}]})
         shape, look = at(page, CLOCK + 100)
-        require(look["tuples"] == [["Claude", "5h", "30%", "Thu 02:33"]], "gauge-expiry", f"a new snapshot {look['tuples']}")
+        require(look["tuples"] == [["Claude", "5h", "30%", "Thu 02:33 AM"]], "gauge-expiry", f"a new snapshot {look['tuples']}")
     plain = with_usage(state, [])
     with scene(browser, url, case_of(), plain) as (page, current, errors):
         fetch_fails(page)
@@ -342,6 +370,7 @@ def phone_case(browser, url, base):
                     require(len(look["calls"]) == waiting and all(y + h <= gauges[1] + .5 for _, y, _, h in look["calls"]), "gauge-phone", f"{name} calls {look['calls']} vs strip {gauges}")
                     require(gauges[1] >= lobby - .5 and (room is None or gauges[1] + gauges[3] <= room + .5), "gauge-phone", f"{name} strip {gauges} outside the gap {lobby} to {room}")
                     require(all(inside(box, gauges) for box in look["gaugeWords"]) and max(look["scroll"]) <= 1, "gauge-phone", f"{name} text {look['scroll']}")
+                    require(room is not None and -.5 <= room - (gauges[1] + gauges[3]) <= look["key"][0], "gauge-phone", f"{name} gap {room - gauges[1] - gauges[3]:.2f} px is not the measured strip")
                     require(look["board"][1] + look["board"][3] <= look["viewport"][1], "gauge-phone", f"{name} Today below the first screen {look['board']}")
                     seen[motion] = [look[f] for f in ("key", "calls", "board", "sound", "lobby", "zones", "gauges", "corner")]
                 require(close(seen["no-preference"], seen["reduce"]), "gauge-phone", f"standalone={standalone} waiting={waiting} warning={warned} motion moved the geometry")
@@ -353,6 +382,8 @@ def phone_case(browser, url, base):
             scenes += 1
             require(look["tuples"] == expected(*keys) and gauges[1] >= lobby - .5 and gauges[1] + gauges[3] <= room + .5, "gauge-phone",
                     f"{keys[0][0]} only, {waiting} waiting: strip {gauges} outside the gap {lobby} to {room}")
+            require(-.5 <= room - (gauges[1] + gauges[3]) <= look["key"][0], "gauge-phone",
+                    f"{keys[0][0]} only, {waiting} waiting: gap {room - gauges[1] - gauges[3]:.2f} px is not the measured strip")
     print(f"  gauge-phone {scenes} scenes, normal and reduced motion matched", flush=True)
 
 
@@ -363,7 +394,7 @@ def tv_case(browser, url, base):
     asked = deepcopy(state)
     asked["rooms"][0]["agents"][0].update(state="Needs you", activity="Use the blue cover?")
     box = "() => { const g = document.querySelector('.gauges'); return [g.offsetLeft, g.offsetTop, g.offsetWidth, g.offsetHeight]; }"
-    case = dict(width=1920, height=1080, percent=100, accessor=TV_ACCESSOR, input=TV_URL, timezone="UTC")
+    case = dict(width=1920, height=1080, percent=100, accessor=TV_ACCESSOR, input=TV_URL, timezone="UTC", locale="en-US")
     with scene(browser, url, case, state) as (page, current, errors):
         before = page.evaluate(box)
         require(page.evaluate(LOOK)["strip"], "gauge-tv", "the dials are hidden at 1920x1080")
