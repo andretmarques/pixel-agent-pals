@@ -36,9 +36,10 @@ export function limitClock() {
     return time = Math.max(time, (stamp ?? browser) + browser - arrived);
   };
   return {
-    rows(data) {
+    /** Only the render that draws the dials arms the expiry; a panel reading the rows must not move it. */
+    rows(data, arm) {
       const rows = usageRows(data, now(data.now));
-      next = Math.min(...rows.flatMap((row) => row.windows.map((w) => w.resets)));
+      if (arm) next = Math.min(...rows.flatMap((row) => row.windows.map((w) => w.resets)));
       return rows;
     },
     expired: (data) => now(data.now) >= next,

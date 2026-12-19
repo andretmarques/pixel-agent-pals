@@ -886,7 +886,7 @@ panel.addEventListener('close', () => {
 /* ---------- Refresh ---------- */
 
 function render() {
-  const rows = limits.rows(data);
+  const rows = limits.rows(data, true);
   const strip = $('.gauges');
   strip.replaceChildren(...gaugeRows(rows, { el }));
   strip.hidden = !strip.childElementCount;   // layout() measures it, and labels() hides it again when it steps aside
