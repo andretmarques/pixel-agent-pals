@@ -31,7 +31,8 @@ LOGINCTL = "/usr/bin/loginctl"
 PYTHON = "/usr/bin/python3"
 UNIT = "pixel-agent-pals.service"
 PREFIX = "pixel-agent-pals/"
-IMPORT = r"""\b(?:from|import)\s*\(?\s*["']\./([^"']+)["']"""  # a relative module in a static or dynamic import
+# shortcut: a comment between import and the path, as in import /* x */ './a.js', is not followed; strip comments if web/ writes one
+IMPORT = r"""\b(?:from|import)\s*\(?\s*["'`]\./([^"'`]+)["'`]"""  # a relative module in a static or dynamic import
 FIXTURE_STAGES = ("install", "service", "assets", "empty", "desk", "reply", "denials", "reopen", "uninstall")
 FIXTURE_SWITCHES = {"codex": "--fixture", "claude": "--claude", "both": "--both"}
 SIGNALS = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
@@ -650,7 +651,8 @@ def assets(port, key, archive, deadline):
     for path in ("", "scan"):
         media, body = fetch(port, key, path, deadline)
         require(media == "text/html" and body)
-    pages = ["studio.css", "studio.js"]
+    scan = archive_member(archive, "web/scan.html").decode()  # the scan page's inline module imports too
+    pages = list(dict.fromkeys(["studio.css", "studio.js", *re.findall(IMPORT, scan)]))
     for path in pages:  # grows while it runs, so the modules an imported module imports are fetched too
         body = archive_member(archive, "web/" + path)
         require(fetch(port, key, path, deadline) == ("text/css" if path.endswith(".css") else "text/javascript", body))

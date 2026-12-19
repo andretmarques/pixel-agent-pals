@@ -7,6 +7,7 @@ import subprocess
 import sys
 import threading
 import time
+from contextlib import suppress
 from pathlib import Path
 from tempfile import mkdtemp
 
@@ -131,7 +132,8 @@ def provision(r, account) -> None:
             finished_sample = provisional_sample if certified else "unavailable"
             timer.cancel()
     finally:
-        os.rmdir(skeleton)
+        with suppress(OSError):  # a failed cleanup must not replace the creator failure in flight
+            os.rmdir(skeleton)
     if not 0 <= result.returncode <= 124:
         print("fail creator-unconfirmed", flush=True)
     if result.returncode == 124:

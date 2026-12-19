@@ -7,6 +7,7 @@ import subprocess
 import tarfile
 import time
 from contextlib import contextmanager, redirect_stdout
+from functools import partial
 from io import StringIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -152,8 +153,12 @@ def asset(name):
     return b"import * as art from './art.js';" if name == "studio.js" else name.encode()
 
 
-def member(_, name):
-    return {f"web/{path}": asset(path) for path in ASSETS}[name]  # KeyError for any other name, like getmember
+ARCHIVE = {**{f"web/{path}": asset(path) for path in ASSETS}, "web/scan.html": b"<html>"}  # scan.html stays out of ASSETS: test_publication fetches ASSETS in order
+
+
+def member(expected, archive, name):
+    assert archive == expected, archive
+    return ARCHIVE[name]  # KeyError on any other name, like getmember
 
 
 def test_single_publication_clock_rollback(runtime):
@@ -179,7 +184,7 @@ def test_single_publication_clock_rollback(runtime):
                     return "application/json", json.dumps(value).encode()
 
                 with patch.object(Path, "home", return_value=home), patch.object(runtime, "fetch", side_effect=fetch), \
-                        patch.object(runtime, "archive_member", side_effect=member), \
+                        patch.object(runtime, "archive_member", side_effect=partial(member, home / "source.tar.gz")), \
                         patch.object(runtime, "pause"), redirect_stdout(StringIO()) as output:
                     def observe():
                         return runtime.observe(PORT, KEY, home / "source.tar.gz", (runtime.CASES[mode],))
@@ -265,7 +270,7 @@ def test_publication(runtime):
             real_fetch = runtime.fetch
             with patch.object(Path, "home", return_value=home), patch.object(runtime, "fetch", side_effect=fetch), \
                     patch.object(runtime.http.client, "HTTPConnection") as connection, patch.object(runtime.signal, "setitimer"), \
-                    patch.object(runtime, "archive_member", side_effect=member), \
+                    patch.object(runtime, "archive_member", side_effect=partial(member, home / "source.tar.gz")), \
                     patch.object(runtime, "seed_claude", side_effect=lambda home: seed("garden", seed_garden, home)), \
                     patch.object(runtime, "seed", side_effect=lambda home: seed("tide", seed_tide, home)), \
                     patch.object(runtime, "pause", side_effect=TimeoutError if fault == "stalled" else None), \
@@ -287,22 +292,28 @@ def test_publication(runtime):
 
 def test_assets_follow_imports(runtime):
     web = Path(runtime.__file__).resolve().parents[1] / "web"
-    real = {name: (web / name).read_bytes() for name in ["studio.css", *(path.name for path in web.glob("*.js"))]}
-    forms = {"studio.css": b"b {}", **{name: b"// x" for name in ("b.js", "c.js", "d.js", "e.js", "f.js")}}
+    real = {name: (web / name).read_bytes() for name in ["studio.css", "scan.html", *(path.name for path in web.glob("*.js"))]}
+    forms = {"studio.css": b"b {}", **{name: b"// x" for name in ("b.js", "c.js", "d.js", "e.js", "f.js", "g.js", "s.js")}}
     forms["a.js"] = b"import './studio.js';\nimport { f } from './f.js';\n"
     forms["studio.js"] = (b"import * as a from './a.js';\nimport {\n  b,\n} from \"./b.js\";\nimport './c.js';\n"
                           b"export { d } from './d.js';\nconst e = await import('./e.js');\nimport('./a.js');\n"
-                          b"import x from 'https://x/y.js';\n")
+                          b"const g = await import(`./g.js`);\nimport x from 'https://x/y.js';\n")
+    forms["scan.html"] = b"<script type=\"module\">\n  import { s } from './s.js';\n</script>\n"
 
-    def check(files, unserved=None, left_out=None):
+    def media(name):
+        return "text/css" if name.endswith(".css") else "text/javascript"
+
+    def check(files, unserved=None, left_out=None, served=None):
         fetched = []
 
         def fetch(port, key, path, deadline, status=200):
             fetched.append(path)
             runtime.require(path != unserved)
+            if served and path in served:
+                return served[path]
             if path in ("", "scan"):
                 return "text/html", b"<html>"
-            return "text/css" if path.endswith(".css") else "text/javascript", files[path]
+            return media(path), files[path]
 
         with TemporaryDirectory() as root:
             folder, archive = Path(root) / "web", Path(root) / "source.tar.gz"
@@ -314,19 +325,24 @@ def test_assets_follow_imports(runtime):
                 target.add(folder, arcname=runtime.PREFIX + "web")
             run = lambda: runtime.assets(PORT, KEY, archive, time.monotonic() + 12)
             with patch.object(runtime, "fetch", side_effect=fetch):
-                if unserved or left_out:
+                if unserved is not None or left_out or served:
                     fails(run, (KeyError,) if left_out else (RuntimeError,))
                     assert left_out not in fetched
                 else:
                     run()
                     assert fetched[:2] == ["", "scan"] and len(fetched) == len(set(fetched))
-                    assert set(fetched[2:]) == set(files), fetched
+                    assert set(fetched[2:]) == set(files) - {"scan.html"}, fetched
 
     for files in (real, forms):
         check(files)
-        for name in files:
+        modules = sorted(set(files) - {"scan.html"})
+        for name in ("", "scan", *modules):
             check(files, unserved=name)
-    check(forms, left_out="f.js")
+            check(files, served={name: ("text/plain", files.get(name, b"<html>"))})  # wrong media type
+        for name in modules:
+            check(files, served={name: (media(name), files[name] + b"\n")})  # bytes that differ from the archive
+    for name in ("f.js", "s.js"):
+        check(forms, left_out=name)
 
 
 def test_reopen_both(runtime):
