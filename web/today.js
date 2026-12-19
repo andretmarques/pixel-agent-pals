@@ -1,5 +1,6 @@
-import { AMBER, limitDial } from './art.js';
+import { AMBER, DIAL_REM, limitDial } from './art.js';
 
+const COMMAS = /[,\u055D\u060C\u07F8\u1363\u1802\u1808\u2E32\u2E34\u2E41\u2E49\u2E4C\u3001\uA4FE\uA60D\uA6F5\uFE10\uFE11\uFE50\uFE51\uFF0C\uFF64\u{1144D}\u{1145A}\u{16E97}\u{1DA87}]/gu;   // every punctuation mark Unicode names a comma
 const resetWords = new Intl.DateTimeFormat([], { weekday: 'short', hour: '2-digit', minute: '2-digit' });   // the viewer's language, like every other time on the page
 const PLAN = { hours: ['5-hour limit', '5h'], week: ['Weekly limit', '7d'] };
 
@@ -10,7 +11,7 @@ export function usageRows(data, now = data.now ?? Date.now() / 1000) {
     const windows = Object.entries(PLAN).flatMap(([key, [label, short]]) => {
       const { used, resets } = limits?.[key] ?? {};
       return Number.isFinite(used) && used >= 0 && used <= 100 && Number.isFinite(resets) && resets > now && resets <= 253402300799   // the last second of 9999, the cap codex.py uses for Codex resets
-        ? [{ key, label, short, used, resets, when: resetWords.format(resets * 1000).replace(/,/g, ''), wording: claude ? 'used' : 'reported' }] : [];
+        ? [{ key, label, short, used, resets, when: resetWords.format(resets * 1000).replace(COMMAS, ''), wording: claude ? 'used' : 'reported' }] : [];
     });
     const announcesLimits = !claude && windows.length > 0;
     return {
@@ -36,10 +37,10 @@ export function limitClock() {
     return time = Math.max(time, (stamp ?? browser) + browser - arrived);
   };
   return {
+    rows: (data) => usageRows(data, now(data.now)),
     /** Only the render that draws the dials arms the expiry; a panel reading the rows must not move it. */
-    rows(data, arm) {
-      const rows = usageRows(data, now(data.now));
-      if (arm) next = Math.min(...rows.flatMap((row) => row.windows.map((w) => w.resets)));
+    arm(rows) {
+      next = Math.min(...rows.flatMap((row) => row.windows.map((w) => w.resets)));
       return rows;
     },
     expired: (data) => now(data.now) >= next,
@@ -130,7 +131,7 @@ export function renderBoard(board, rows, t, compact, { el, count, worked }) {
 
 /** One strip row per provider that reports a live window: its name, then a dial with percent and reset for each window. */
 export function gaugeRows(rows, { el }) {
-  const dial = (used) => { const canvas = limitDial(used); canvas.style.width = `${canvas.width / 16}rem`; return canvas; };   // 16 px to the rem, so it scales with the text
+  const dial = (used) => { const canvas = limitDial(used); canvas.style.width = `${DIAL_REM}rem`; return canvas; };
   return rows.filter(({ windows }) => windows.length).map(({ name, windows }) => el('span', 'gauge-row', el('b', 'gauge-provider', name),
     ...windows.map(({ key, short, used, when }) => el('span', `gauge ${key}${used >= AMBER ? ' high' : ''}`,
       el('span', 'gauge-reading', dial(used), el('span', '', short), el('b', '', `${used}%`)),

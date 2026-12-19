@@ -1,9 +1,20 @@
+import contextlib
 import importlib.util
+import io
+import json
+import os
 import shutil
 import subprocess
 import sys
 import tempfile
+import unicodedata
 from pathlib import Path
+from unittest import mock
+
+
+def skipped(reason):
+    assert os.environ.get("CI") != "true", f"test_labels needs {reason} in CI"
+    print(f"test_labels skipped: {reason}", file=sys.stderr)
 
 
 def test_labels():
@@ -15,8 +26,7 @@ def test_labels():
             if bundled.is_file():
                 node = str(bundled)
     if not node:
-        print("test_labels skipped: Node is unavailable", file=sys.stderr)
-        return
+        return skipped("Node")
     node = str(Path(node).absolute())
 
     probe = """
@@ -30,8 +40,7 @@ try {
 """
     capability = subprocess.run([node, "-e", probe], capture_output=True, text=True, timeout=10)
     if capability.returncode == 77 and capability.stdout.splitlines() == ["unsupported ??="]:
-        print("test_labels skipped: Node does not support ??=", file=sys.stderr)
-        return
+        return skipped("Node with ??=")
     assert capability.returncode == 0, f"Node probe exited {capability.returncode}\n{capability.stdout}{capability.stderr}"
 
     browser = """
@@ -723,12 +732,20 @@ assert.deepStrictEqual([codex.name, codex.windows[0].wording, codex.announcesLim
 assert.strictEqual(usageRows({ now: 150, usage: [{ provider: 'claude', limits: { hours: win(1, 120), week: win(1, 160) } }] })[0].windows.length, 1,
   'without a time, the snapshot clock decides');
 
+// Every Unicode comma goes from the reset text, not only the ASCII one.
+const formatDescriptor = Object.getOwnPropertyDescriptor(Intl.DateTimeFormat.prototype, 'format');
+for (const comma of commas) {
+  Object.defineProperty(Intl.DateTimeFormat.prototype, 'format', { configurable: true, get: () => () => `Tue${comma} 11:00` });
+  assert.strictEqual(claudeWith({})[0].windows[0].when, 'Tue 11:00', `U+${comma.codePointAt(0).toString(16)}`);
+}
+Object.defineProperty(Intl.DateTimeFormat.prototype, 'format', formatDescriptor);
+
 // limitClock: page time is the snapshot's clock aged by the browser, never backward, re-anchored by a new snapshot.
 const realNow = globalThis.Date.now;
 const at = (seconds) => { globalThis.Date.now = () => seconds * 1000; };
 const clock = limitClock(), soon = { now: 100, usage: [{ provider: 'claude', limits: { hours: win(10, 130) } }] };
 at(1000);
-clock.rows(soon, true);
+clock.arm(clock.rows(soon));
 assert.strictEqual(clock.expired(soon), false, 'a window before its reset');
 at(1029);
 assert.strictEqual(clock.expired(soon), false, 'one second before the reset');
@@ -738,9 +755,20 @@ assert.strictEqual(clock.expired(soon), true, 'a panel reading the rows does not
 at(1010);
 assert.strictEqual(clock.expired(soon), true, 'the browser clock moving back does not bring a window back');
 const renewed = { now: 50, usage: soon.usage };
-clock.rows(renewed, true);
+clock.arm(clock.rows(renewed));
 assert.strictEqual(clock.expired(renewed), false, 'a new snapshot re-anchors the clock');
 globalThis.Date.now = realNow;
+
+// A real locale whose date format holds a comma that is not ASCII: Tigrinya, in a fresh copy of today.js.
+const Format = Intl.DateTimeFormat;
+let ti;
+try {
+  Intl.DateTimeFormat = function (locales, options) { return new Format(locales?.length ? locales : 'ti', options); };
+  ti = await import('./today.js?ti');
+} finally { Intl.DateTimeFormat = Format; }
+const raw = new Format('ti', { weekday: 'short', hour: '2-digit', minute: '2-digit' }).format(471600e3);
+assert.ok(raw.includes('\u1363'), raw);
+assert.strictEqual(ti.usageRows({ usage: [{ provider: 'claude', limits: { hours: win(1, 471600) } }] }, 0)[0].windows[0].when, raw.replace('\u1363', ''));
 
 checkTeamPicture(process.argv[2]);
 console.log('ok');
@@ -752,10 +780,31 @@ console.log('ok');
         for name in ("art.js", "bubbles.js", "panel-action.js", "spotlight.js", "today.js"):
             shutil.copyfile(web / name, root / name)
         source = (web / "studio.js").read_text(encoding="utf-8")
-        (root / "check.mjs").write_text("\n".join((browser, source, assertions)), encoding="utf-8")
+        commas = "".join(chr(c) for c in range(sys.maxunicode + 1) if unicodedata.category(chr(c)) == "Po" and "COMMA" in unicodedata.name(chr(c), ""))
+        assert len(commas) == 26, commas
+        (root / "check.mjs").write_text("\n".join((browser, source, f"const commas = {json.dumps(commas)};", assertions)), encoding="utf-8")
         result = subprocess.run(
             [node, "check.mjs", str(web.parent / "docs" / "team.png")],
             cwd=root, capture_output=True, text=True, timeout=10,
         )
         assert result.returncode == 0, f"Node exited {result.returncode}\n{result.stdout}{result.stderr}"
         assert result.stdout.strip() == "ok", result.stdout
+
+
+def test_labels_need_node_in_ci():
+    no_node = (mock.patch("shutil.which", return_value=None), mock.patch("importlib.util.find_spec", return_value=None))
+    old_node = (mock.patch("shutil.which", return_value="/bin/node"), mock.patch("subprocess.run", return_value=subprocess.CompletedProcess([], 77, "unsupported ??=\n", "")))
+    for patches in (no_node, old_node):
+        with contextlib.ExitStack() as stack:
+            [stack.enter_context(p) for p in patches]
+            with mock.patch.dict(os.environ, {"CI": "true"}):
+                try:
+                    test_labels()
+                except AssertionError as error:
+                    assert "in CI" in str(error), error
+                else:
+                    raise AssertionError("test_labels passed in CI without a usable Node")
+            environ = {k: v for k, v in os.environ.items() if k != "CI"}
+            with mock.patch.dict(os.environ, environ, clear=True), contextlib.redirect_stderr(io.StringIO()) as err:
+                assert test_labels() is None
+            assert err.getvalue().startswith("test_labels skipped"), err.getvalue()

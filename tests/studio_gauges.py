@@ -10,7 +10,7 @@ from studio_scene import CLOCK, coverage, refresh_fixture, require, scene
 from studio_spotlight import TV, TV_URL
 
 
-CASES = ("gauge-windows", "gauge-expiry", "gauge-dials", "gauge-desk", "gauge-phone", "gauge-tv")
+CASES = ("gauge-windows", "gauge-expiry", "gauge-dials", "gauge-desk", "gauge-phone", "gauge-resize", "gauge-tv")
 NAMES = {"claude": "Claude", "codex": "Codex"}
 # (provider, window) -> used and resets (epoch seconds), then the text a dial shows in UTC and en-US: window, percent and reset.
 TABLE = {("claude", "hours"): (0, 471600, "5h", "0%", "Tue 11:00 AM"), ("claude", "week"): (50, 640800, "7d", "50%", "Thu 10:00 AM"),
@@ -65,8 +65,17 @@ LOOK = r"""() => {
 # The painted canvas pixels: the needle tip, its mirror, one pixel of the amber arc and one of the green arc.
 PIXELS = """tips => [...document.querySelectorAll('.gauges canvas')].map((canvas, i) => {
     const c = canvas.getContext('2d'), at = (x, y) => [...c.getImageData(x, y, 1, 1).data];
-    return {size: [canvas.width, canvas.height], tip: at(...tips[i]), mirror: at(20 - tips[i][0], tips[i][1]), amber: at(19, 5), green: at(10, 0)};
+    return {size: [canvas.width, canvas.height], css: canvas.getBoundingClientRect().width, tip: at(...tips[i]), mirror: at(20 - tips[i][0], tips[i][1]), amber: at(19, 5), green: at(10, 0)};
 })"""
+# One render() on a phone: the strip's lookups and style reads, counted on the page itself.
+READS = """() => {
+    const strip = document.querySelector('.gauges'), style = window.getComputedStyle, lookup = document.querySelector;
+    let reads = 0, lookups = 0;
+    window.getComputedStyle = (node, ...rest) => { if (node === strip) reads++; return style(node, ...rest); };
+    document.querySelector = (selector) => { if (selector === '.gauges') lookups++; return lookup.call(document, selector); };
+    try { window.studioLayout.render(); } finally { window.getComputedStyle = style; delete document.querySelector; }
+    return [reads, lookups];
+}"""
 CONTRAST = r"""() => {
     const lum = color => { const [r, g, b] = color.match(/[\d.]+/g).slice(0, 3).map(v => { v /= 255; return v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4; }); return 0.2126 * r + 0.7152 * g + 0.0722 * b; };
     const strip = document.querySelector('.gauges'), back = lum(getComputedStyle(strip).backgroundColor);
@@ -280,6 +289,7 @@ def dials_case(browser, url, base, engine):
             require(stops == ["board", "sound"], "gauge-tab", f"tab stops in the corner {stops}")   # WebKit's Tab skips buttons, so the order is read, not pressed
             dials = page.evaluate(PIXELS, TIPS)
             require(len(dials) == 4 and all(d["size"] == [21, 11] for d in dials), "gauge-paint", f"dials {dials}")
+            require(all(abs(d["css"] - d["size"][0]) < .01 for d in dials), "gauge-paint", f"dials are not drawn 1:1 at a 16 px root {dials}")
             for used, tip, dial in zip((0, 50, 90, 100), TIPS, dials):
                 require(dial["tip"] == INK, "gauge-needle", f"{used}% needle tip {tip} is {dial['tip']}")
                 require(used == 50 or dial["mirror"] != INK, "gauge-needle", f"{used}% ink at the mirrored tip")
@@ -345,6 +355,13 @@ def desk_case(browser, url, base):
     require(shown, "coverage", "gauge-desk never showed the dials")
 
 
+def in_gap(look, name, rule):
+    """The strip sits between the lobby and the first room, and the gap above that room is the measured strip."""
+    gauges, (lobby, room) = look["gauges"], look["gap"]
+    require(gauges[1] >= lobby - .5 and (room is None or gauges[1] + gauges[3] <= room + .5), rule, f"{name} strip {gauges} outside the gap {lobby} to {room}")
+    require(room is not None and -.5 <= room - (gauges[1] + gauges[3]) <= look["key"][0], rule, f"{name} gap {room - gauges[1] - gauges[3]:.2f} px is not the measured strip")
+
+
 def phone_case(browser, url, base):
     scenes = 0
     for standalone in (False, True):
@@ -368,9 +385,8 @@ def phone_case(browser, url, base):
                     gauges, (lobby, room) = look["gauges"], look["gap"]
                     require(look["key"][3] and look["strip"] and not look["hidden"] and look["tuples"] == expected(*MIXED), "gauge-phone", f"{name} strip {look['key']}")
                     require(len(look["calls"]) == waiting and all(y + h <= gauges[1] + .5 for _, y, _, h in look["calls"]), "gauge-phone", f"{name} calls {look['calls']} vs strip {gauges}")
-                    require(gauges[1] >= lobby - .5 and (room is None or gauges[1] + gauges[3] <= room + .5), "gauge-phone", f"{name} strip {gauges} outside the gap {lobby} to {room}")
                     require(all(inside(box, gauges) for box in look["gaugeWords"]) and max(look["scroll"]) <= 1, "gauge-phone", f"{name} text {look['scroll']}")
-                    require(room is not None and -.5 <= room - (gauges[1] + gauges[3]) <= look["key"][0], "gauge-phone", f"{name} gap {room - gauges[1] - gauges[3]:.2f} px is not the measured strip")
+                    in_gap(look, name, "gauge-phone")
                     require(look["board"][1] + look["board"][3] <= look["viewport"][1], "gauge-phone", f"{name} Today below the first screen {look['board']}")
                     seen[motion] = [look[f] for f in ("key", "calls", "board", "sound", "lobby", "zones", "gauges", "corner")]
                 require(close(seen["no-preference"], seen["reduce"]), "gauge-phone", f"standalone={standalone} waiting={waiting} warning={warned} motion moved the geometry")
@@ -378,13 +394,30 @@ def phone_case(browser, url, base):
         for waiting in (1, 3):
             with scene(browser, url, case_of(390, 844), desk_state(base, waiting, usage(*keys))) as (page, _, _):
                 look = page.evaluate(LOOK)
-            gauges, (lobby, room) = look["gauges"], look["gap"]
             scenes += 1
-            require(look["tuples"] == expected(*keys) and gauges[1] >= lobby - .5 and gauges[1] + gauges[3] <= room + .5, "gauge-phone",
-                    f"{keys[0][0]} only, {waiting} waiting: strip {gauges} outside the gap {lobby} to {room}")
-            require(-.5 <= room - (gauges[1] + gauges[3]) <= look["key"][0], "gauge-phone",
-                    f"{keys[0][0]} only, {waiting} waiting: gap {room - gauges[1] - gauges[3]:.2f} px is not the measured strip")
+            require(look["tuples"] == expected(*keys), "gauge-phone", f"{keys[0][0]} only, {waiting} waiting: {look['tuples']}")
+            in_gap(look, f"{keys[0][0]} only, {waiting} waiting", "gauge-phone")
     print(f"  gauge-phone {scenes} scenes, normal and reduced motion matched", flush=True)
+
+
+def resize_case(browser, url, base):
+    """A desktop page turned into a phone lays out as a page opened there, with the strip measured once."""
+    phone = case_of(390, 844)
+    starts = (("corner", with_usage(base_state(base), usage(*MIXED)), lambda look: look["strip"] and not look["key"][3]),
+              ("compact", desk_state(base, 6, usage(*MIXED)), lambda look: look["key"][2] and look["hidden"]))
+    for name, state, shape in starts:
+        with scene(browser, url, phone, state) as (page, _, _):
+            ref = page.evaluate(LOOK)
+        with scene(browser, url, case_of(), state) as (page, _, _):
+            require(shape(page.evaluate(LOOK)), "gauge-resize", f"{name} start is not the case it names")
+            page.set_viewport_size({"width": 390, "height": 844})
+            page.evaluate("() => window.dispatchEvent(new Event('resize'))")
+            look = page.evaluate(LOOK)
+            in_gap(look, f"{name} resized", "gauge-resize")
+            require(all(close(look[f], ref[f]) for f in ("key", "zones", "lobby", "gauges")), "gauge-resize", f"{name} resized {look['key']} differs from a page opened on a phone {ref['key']}")
+            reads = page.evaluate(READS)
+            require(reads == [1, 0], "gauge-resize", f"{name} render read the strip {reads[0]} times and looked it up {reads[1]} times")
+        print(f"  gauge-resize {name} gap ok, reads={reads}", flush=True)
 
 
 def tv_case(browser, url, base):
@@ -415,7 +448,8 @@ def check_gauges(browser, url, base, measure):
     engine = browser.browser_type.name
     run = {"gauge-windows": lambda: windows_case(browser, url, base), "gauge-expiry": lambda: expiry_case(browser, url, base),
            "gauge-dials": lambda: dials_case(browser, url, base, engine), "gauge-desk": lambda: desk_case(browser, url, base),
-           "gauge-phone": lambda: phone_case(browser, url, base), "gauge-tv": lambda: tv_case(browser, url, base)}
+           "gauge-phone": lambda: phone_case(browser, url, base), "gauge-resize": lambda: resize_case(browser, url, base),
+           "gauge-tv": lambda: tv_case(browser, url, base)}
     measured = []
     for case in CASES:
         with measure(case):
