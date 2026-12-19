@@ -17,7 +17,7 @@ const EFFORTS = { low: 'Low', medium: 'Medium', high: 'High', xhigh: 'Extra high
 const $ = (selector) => document.querySelector(selector);
 const still = matchMedia('(prefers-reduced-motion: reduce)');
 const standalone = navigator.standalone === true;   // a home-screen app on an iPad or iPhone, where the system's gradient covers the top of the page
-const stage = $('.studio'), canvas = $('.studio > canvas'), ctx = canvas.getContext('2d'), panel = $('.panel'), lost = $('.lost');
+const stage = $('.studio'), canvas = $('.studio > canvas'), ctx = canvas.getContext('2d'), panel = $('.panel'), lost = $('.lost'), gauges = $('.gauges');
 lost.classList.toggle('standalone', standalone);
 
 let data = { rooms: [], home: [], today: null }, clockSkew = 0, seen = '';
@@ -113,7 +113,7 @@ function put(node, zone, x, y, w, h) {
 }
 
 /* ---------- Layout: rooms share rows, every row is as tall as the screen allows ---------- */
-function pack(scale, [desk, wall, , , plate = PLATE] = FITS[0], counted, allowances) {
+function pack(scale, [desk, wall, , , plate = PLATE] = FITS[0], counted, allowances, stripH) {
   const css = getComputedStyle(document.documentElement), rem = parseFloat(css.fontSize);
   const band = standalone ? Math.ceil(parseFloat(css.getPropertyValue('--s6')) / scale) : 0;   // art pixels kept free above everything
   const w = Math.ceil(document.documentElement.clientWidth / scale), phone = w < 180;
@@ -159,8 +159,7 @@ function pack(scale, [desk, wall, , , plate = PLATE] = FITS[0], counted, allowan
   const note = phone && data.home.length ? Math.ceil((3 * rem) / scale) : 0;   // the "gone home" sign takes a line of its own on a phone
   const callH = phone ? 32 : Math.max(34, Math.ceil((ASK * rem) / scale));   // the front desk grows with the call, waiting or not, so the rooms don't jump
   const lobbyH = phone ? 20 + note + 36 * Math.max(1, waiting) + Math.ceil((7 * rem) / scale) : LOBBY + callH - 34;
-  const strip = $('.gauges');   // render() fills it before layout(); a phone scrolls anyway, so the gap costs no fit
-  const gap = phone && strip.childElementCount ? Math.ceil((parseFloat(getComputedStyle(strip).height) + parseFloat(css.getPropertyValue('--s2'))) / scale) : 0;
+  const gap = phone && stripH ? Math.ceil((stripH + parseFloat(css.getPropertyValue('--s2'))) / scale) : 0;   // a phone scrolls anyway, so the gap costs no fit
   return { scale, w, wall, phone, callH, front, lineH, leadStep, rows, board, compact: compactDesk, from, calls, note, lobbyH, gap, band, min: (counted ? band : 0) + lobbyH + rows.reduce((sum, r) => sum + r.min, 0) };
 }
 /** The corner's box in lobby art pixels: the whiteboard and button alone, or the taller one that holds the compact column or the desktop dials. */
@@ -178,12 +177,13 @@ function layout() {
   const targets = new Set([...here.values()].filter((a) => a.team).map((lead) => queue(members(lead, here))[0]));
   const allowances = line.map((a) => targets.has(a) ? BESIDE : 0);
   // A home-screen app's band counts first. When it would cost the fit, the fit is chosen as in a browser tab and the band goes, unless the page scrolls anyway.
+  const stripH = gauges.childElementCount ? parseFloat(getComputedStyle(gauges).height) : 0;   // render() fills and shows it first; its rows never wrap, so the corner's classes don't change it
   let counted;
   for (counted of [true, false]) {
     fit: for (const tier of FITS) {
       let aside = null;   // a fit that leaves a waiting thread without its call: kept while smaller pixels of the tier are tried
       for (const scale of tier[2]) {
-        plan = pack(scale, tier, counted, allowances);
+        plan = pack(scale, tier, counted, allowances, stripH);
         if (!(plan.phone ? scale === 3 : plan.min + plan.rows.length * tier[3] <= full())) continue;
         if (plan.phone || document.documentElement.clientWidth < innerHeight || plan.calls >= Math.min(2, line.length)) break fit;
         aside ??= plan;
@@ -198,7 +198,7 @@ function layout() {
   const scrolls = phone || plan.min > full();
   stage.classList.toggle('scrolls', scrolls);
   if (phone) plan.compact = phoneBoardOverflows();
-  plan.strip = $('.gauges').childElementCount > 0 && (phone || !plan.compact);   // the strip steps aside while calls crowd a desktop front desk
+  plan.strip = gauges.childElementCount > 0 && (phone || !plan.compact);   // the strip steps aside while calls crowd a desktop front desk
   const spare = scrolls ? (phone ? 44 : 20) : Math.floor((full() - plan.min) / Math.max(1, rows.length));
   let y = band + (scrolls ? lobbyH : 0) + gap;
   const zones = [];
@@ -514,9 +514,8 @@ function labels() {
   corner.classList.toggle('compact', compact);
   corner.classList.toggle('has-gauges', plan.strip && !phone);
   corner.classList.toggle('phone-gauges', plan.strip && phone);
-  const strip = $('.gauges');
-  strip.hidden = !plan.strip;
-  strip.style.top = phone ? `calc(100% + var(--s2) + ${BOARD_INSET * s}px)` : '';   // below the lobby, which ends this far under the corner
+  gauges.hidden = !plan.strip;
+  gauges.style.top = phone ? `calc(100% + var(--s2) + ${BOARD_INSET * s}px)` : '';   // below the lobby, which ends this far under the corner
   put(corner, lobby, ...cornerBox(plan));
   if (focused?.dataset?.open && focused !== document.activeElement) restoreStageFocus(stage, focused, walking);
   focusArrivedCall(stage, panel, walking);   // a call that left in this refresh drops its pending focus
@@ -886,10 +885,9 @@ panel.addEventListener('close', () => {
 /* ---------- Refresh ---------- */
 
 function render() {
-  const rows = limits.rows(data, true);
-  const strip = $('.gauges');
-  strip.replaceChildren(...gaugeRows(rows, { el }));
-  strip.hidden = !strip.childElementCount;   // layout() measures it, and labels() hides it again when it steps aside
+  const rows = limits.arm(limits.rows(data));
+  gauges.replaceChildren(...gaugeRows(rows, { el }));
+  gauges.hidden = !gauges.childElementCount;   // layout() measures it, and labels() hides it again when it steps aside
   layout();
   cast();
   labels();

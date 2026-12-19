@@ -73,7 +73,8 @@ class Chromium:
 
             page.screenshot.side_effect = screenshot
             page.locator.return_value.screenshot.side_effect = screenshot
-            page.locator.return_value.count.return_value = 1   # the question shot's one amber dial
+            high = mock.Mock(**{"count.return_value": 1})   # the question shot's one amber dial
+            page.locator.side_effect = lambda selector, **_: high if selector == ".gauges .gauge.high:visible" else mock.DEFAULT
             self.pages.append((browser, page, settings))
             return page
 

@@ -68,8 +68,10 @@ function surface(w, h) {
 }
 
 export const AMBER = 80;   // percent where a dial's arc and its .high mark turn amber
+const DIAL_W = 21, ROOT_PX = 16;   // a dial's art pixels across, and the default root size, where one art pixel is one CSS pixel
+export const DIAL_REM = DIAL_W / ROOT_PX;   // the dial's width on the page, so it grows with the text
 export function limitDial(used) {
-  const dial = surface(21, 11), c = dial.getContext('2d');
+  const dial = surface(DIAL_W, 11), c = dial.getContext('2d');
   for (let x = -10; x <= 10; x++) {
     const rise = Math.round(Math.sqrt(100 - x * x));
     rect(c, 10 + x, 10 - rise, 1, rise + 1, CREAM);
@@ -77,9 +79,9 @@ export function limitDial(used) {
   const dot = (angle, radius, color) =>
     rect(c, 10 + radius * Math.cos(angle), 10 + radius * Math.sin(angle), 1, 1, color);
   for (let step = 0; step <= 180; step++) {
-    dot(Math.PI * (1 + step / 180), 10, step < AMBER * 1.8 ? LEAF : LIGHT.bulb);
+    dot(Math.PI * (1 + step / 180), 10, step < AMBER * 180 / 100 ? LEAF : LIGHT.bulb);
   }
-  for (const radius of [9, 10]) dot(Math.PI * 1.8, radius, INK);
+  for (const radius of [9, 10]) dot(Math.PI * (1 + AMBER / 100), radius, INK);
   const angle = Math.PI * (1 + used / 100);
   for (let radius = 0; radius <= 8; radius++) dot(angle, radius, INK);
   return dial;
