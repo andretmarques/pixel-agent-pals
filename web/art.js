@@ -71,7 +71,8 @@ export const AMBER = 80;   // percent where a dial's arc and its .high mark turn
 const DIAL_W = 21, ROOT_PX = 16;   // a dial's art pixels across, and the default root size, where one art pixel is one CSS pixel
 export function limitDial(used) {
   const dial = surface(DIAL_W, 11), c = dial.getContext('2d');
-  // Grows with the text in whole CSS pixels per art pixel (at least one), so pixelated art never splits unevenly.
+  // px is a deliberate exception to the rem rule: each art pixel must be a whole number of CSS pixels, which no rem value can give.
+  // The width steps with the text in whole pixels per art pixel (at least one), so pixelated art never splits unevenly.
   // A browser without CSS round() rejects the second value and keeps the plain rem width.
   // shortcut: a fractional device scale (dpr 1.5, 2.625) still splits art pixels; size from devicePixelRatio if that shows.
   dial.style.width = `${DIAL_W / ROOT_PX}rem`;

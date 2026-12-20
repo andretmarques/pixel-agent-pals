@@ -299,7 +299,7 @@ def dials_case(browser, url, base, engine):
             marks = page.evaluate(LOOK)["high"]
             require(marks == ["80%"], "gauge-dials", f"amber marks at 79 and 80%: {marks}")
     widths = {}
-    for percent, width in ((120, 21), (175, 42)):   # 1.3125rem would be 25.2 and 36.75 px: art pixels one and two device pixels wide side by side
+    for percent, width in ((120, 21), (150, 42), (175, 42)):   # 1.3125rem would be 25.2, 31.5 (a tie, rounds up) and 36.75 px: art pixels one and two device pixels wide side by side
         with scene(browser, url, case_of(percent=percent), state) as (page, _, _):
             dials = page.evaluate(PIXELS, TIPS)
         require(len(dials) == 4 and all(d["size"] == [21, 11] and abs(d["css"] - width) < .01 for d in dials), "gauge-paint",
@@ -367,7 +367,7 @@ def in_gap(look, name, rule):
     """The strip sits between the lobby and the first room, and the gap above that room is the measured strip."""
     gauges, (lobby, room) = look["gauges"], look["gap"]
     require(room is not None and gauges[1] >= lobby - .5 and gauges[1] + gauges[3] <= room + .5, rule, f"{name} strip {gauges} outside the gap {lobby} to {room}")
-    require(room is not None and -.5 <= room - (gauges[1] + gauges[3]) <= look["key"][0], rule, f"{name} gap {room - gauges[1] - gauges[3]:.2f} px is not the measured strip")
+    require(-.5 <= room - (gauges[1] + gauges[3]) <= look["key"][0], rule, f"{name} gap {room - gauges[1] - gauges[3]:.2f} px is not the measured strip")
 
 
 def phone_case(browser, url, base):
