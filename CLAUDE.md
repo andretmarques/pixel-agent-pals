@@ -62,7 +62,7 @@ At login, the one-second Claude discovery deadline lets readable Codex logs publ
 - Python standard library only, 3.9 or newer, and no build step. The install must stay one command with no questions.
 - Read-only: never write to Claude Code's folders or settings.
 - Everything except `/icon.png` needs the key. Never log or commit a real key.
-- Sizes in rem, spacing in px, colors only from tokens in `studio.css` or palettes in `art.js`.
+- Sizes in rem, spacing in px (a pixel-art canvas width may use px, so each art pixel is a whole number of CSS pixels), colors only from tokens in `studio.css` or palettes in `art.js`.
 - Six rooms with 12 agents fit one screen at 1180x820. Agent names are at least 1.0625rem and text contrast at least 4.5:1, day and evening. With Reduce Motion on, mascots change place without walking.
 - Demo data and pictures use invented projects only.
 - A change people will notice updates the README in the same pull request. `tests/test_readme.py` fails when its pictures, commands, numbers or kinds of information fall behind; add a new kind of information to `COVERED` there.

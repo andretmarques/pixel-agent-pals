@@ -1,4 +1,4 @@
-import { AMBER, DIAL_REM, limitDial } from './art.js';
+import { AMBER, limitDial } from './art.js';
 
 const COMMAS = /[,\u055D\u060C\u07F8\u1363\u1802\u1808\u2E32\u2E34\u2E41\u2E49\u2E4C\u3001\uA4FE\uA60D\uA6F5\uFE10\uFE11\uFE50\uFE51\uFF0C\uFF64\u{1144D}\u{1145A}\u{16E97}\u{1DA87}]/gu;   // every punctuation mark Unicode names a comma
 const resetWords = new Intl.DateTimeFormat([], { weekday: 'short', hour: '2-digit', minute: '2-digit' });   // the viewer's language, like every other time on the page
@@ -131,9 +131,8 @@ export function renderBoard(board, rows, t, compact, { el, count, worked }) {
 
 /** One strip row per provider that reports a live window: its name, then a dial with percent and reset for each window. */
 export function gaugeRows(rows, { el }) {
-  const dial = (used) => { const canvas = limitDial(used); canvas.style.width = `${DIAL_REM}rem`; return canvas; };
   return rows.filter(({ windows }) => windows.length).map(({ name, windows }) => el('span', 'gauge-row', el('b', 'gauge-provider', name),
     ...windows.map(({ key, short, used, when }) => el('span', `gauge ${key}${used >= AMBER ? ' high' : ''}`,
-      el('span', 'gauge-reading', dial(used), el('span', '', short), el('b', '', `${used}%`)),
+      el('span', 'gauge-reading', limitDial(used), el('span', '', short), el('b', '', `${used}%`)),
       el('span', '', when)))));
 }
