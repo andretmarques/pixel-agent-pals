@@ -7,7 +7,7 @@ import subprocess
 import sys
 import threading
 import time
-from contextlib import contextmanager, redirect_stderr, redirect_stdout
+from contextlib import contextmanager, nullcontext, redirect_stderr, redirect_stdout
 from io import StringIO
 from itertools import product
 from pathlib import Path
@@ -331,7 +331,7 @@ def skeleton_identity(paths):
 
 
 def check_creator(runtime, checks, account, mode, creator, expected_error, *,
-                  rows=None, phase=None, diagnostic=None, lookup_error=None):
+                  rows=None, phase=None, diagnostic=None, lookup_error=None, cleanup_fails=False):
     def admin(*args, **options):
         nonlocal skeleton
         skeleton = skeleton_identity(paths)
@@ -350,8 +350,13 @@ def check_creator(runtime, checks, account, mode, creator, expected_error, *,
         label = diagnostic if options["deadline"] is None else phase
         return subprocess.CompletedProcess(args, 0, (label + "\n").encode(), b"private-diagnostic-stderr")
 
-    skeleton, retire = None, runtime.retire
-    with mock_skeleton(checks) as paths, mock_provision(runtime) as (calls, timer, _, _, output), \
+    def removed_then_fails(path):  # the folder is gone and the removal still fails, as when it was removed already
+        real_rmdir(path)
+        raise FileNotFoundError(path)
+
+    skeleton, retire, real_rmdir = None, runtime.retire, os.rmdir
+    with mock_skeleton(checks) as paths, patch.object(os, "rmdir", side_effect=removed_then_fails) if cleanup_fails else nullcontext(), \
+            mock_provision(runtime) as (calls, timer, _, _, output), \
             patch.object(os, "getpid", return_value=10), patch.object(time, "monotonic", return_value=100), \
             patch.object(runtime, "run", side_effect=run_child) as child:
         calls["admin"].side_effect = admin
@@ -414,8 +419,8 @@ def test_creator_results(runtime, checks, account):
         timed_out(LIVE_CREATOR + child + b"\n", "unavailable", None, "complete"),
         timed_out(LIVE_CREATOR + b"14 13 Q synthetic-child\n", "child sleeping phase complete", "complete", "complete"),
     )
-    for mode, (creator, error, expected_output, options) in product(runtime.FIXTURE_SWITCHES, failures):
-        calls, output = check_creator(runtime, checks, account, mode, creator, error, **options)
+    for mode, (creator, error, expected_output, options), cleanup_fails in product(runtime.FIXTURE_SWITCHES, failures, (False, True)):
+        calls, output = check_creator(runtime, checks, account, mode, creator, error, cleanup_fails=cleanup_fails, **options)
         if error is lookup:
             calls.pop("lookup").assert_called_once_with(account)
         calls.pop("admin")
@@ -426,9 +431,9 @@ def test_creator_results(runtime, checks, account):
 
 def test_verified_retirement(runtime, checks, account):
     expected_output = "pass provision 0.000s\npass manager 0.000s\npass fixture 0.000s\npass retirement 0.000s\n"
-    for mode, rows in product(runtime.FIXTURE_SWITCHES, (None, LIVE_CREATOR)):
+    for mode, rows, cleanup_fails in product(runtime.FIXTURE_SWITCHES, (None, LIVE_CREATOR), (False, True)):
         calls, output = check_creator(runtime, checks, account, mode, subprocess.CompletedProcess((), 0), None,
-                                      rows=rows, phase="complete" if rows else None)
+                                      rows=rows, phase="complete" if rows else None, cleanup_fails=cleanup_fails)
         lookup = calls["lookup"]
         assert lookup.call_args_list[:2] == [call(account), call(account)]
         calls["start_manager"].assert_called_once_with(account)
