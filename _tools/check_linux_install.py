@@ -31,7 +31,8 @@ LOGINCTL = "/usr/bin/loginctl"
 PYTHON = "/usr/bin/python3"
 UNIT = "pixel-agent-pals.service"
 PREFIX = "pixel-agent-pals/"
-# shortcut: a comment between import and the path, as in import /* x */ './a.js', is not followed; strip comments if web/ writes one
+# shortcut: a comment between import and the path, as in import /* x */ './a.js', is not followed, and a path built at
+# run time, as in import(`./${name}.js`), reaches the walk as `${name}.js` and fails with KeyError; handle both if web/ writes either
 IMPORT = r"""\b(?:from|import)\s*\(?\s*["'`]\./([^"'`]+)["'`]"""  # a relative module in a static or dynamic import
 FIXTURE_STAGES = ("install", "service", "assets", "empty", "desk", "reply", "denials", "reopen", "uninstall")
 FIXTURE_SWITCHES = {"codex": "--fixture", "claude": "--claude", "both": "--both"}
@@ -339,12 +340,11 @@ def exercise(account: Account, archive: bytes, mode: str) -> None:
     global interrupt_deferred
     archive_digest = hashlib.sha256(archive).hexdigest()
     interrupt_deferred = True
-    owned = False
+    fresh = records(account) == (None, None)  # an account that was there before provision is not ours to retire
     first = None
     try:
         with stage("provision"):
             provision(account)
-            owned = True
         try:
             interrupt_deferred = False
             check_interruption()
@@ -362,7 +362,8 @@ def exercise(account: Account, archive: bytes, mode: str) -> None:
         raise
     finally:
         try:
-            if owned:
+            # shortcut: retirement can race a useradd that outlived its timeout; wait for it if the check runs on a persistent host
+            if fresh and records(account) != (None, None):  # useradd may write the account before provision fails or times out
                 try:
                     with stage("retirement"):
                         retire(account)
@@ -648,11 +649,14 @@ def read_replies(port, key, deadline, cases):
 
 
 def assets(port, key, archive, deadline):
-    for path in ("", "scan"):
-        media, body = fetch(port, key, path, deadline)
-        require(media == "text/html" and body)
-    scan = archive_member(archive, "web/scan.html").decode()  # the scan page's inline module imports too
-    pages = list(dict.fromkeys(["studio.css", "studio.js", *re.findall(IMPORT, scan)]))
+    home = archive_member(archive, "web/studio.html")
+    scan = archive_member(archive, "web/scan.html")  # the scan page's inline module imports too
+    require(fetch(port, key, "", deadline) == ("text/html", home))
+    media, body = fetch(port, key, "scan", deadline)
+    # the server fills each {{name}} with text of its own, so the rest of the page must match and the fills may differ
+    page = b".*?".join(map(re.escape, re.split(rb"\{\{\w+\}\}", scan)))
+    require(media == "text/html" and re.fullmatch(page, body, re.S))
+    pages = list(dict.fromkeys(["studio.css", "studio.js", *re.findall(IMPORT, scan.decode())]))
     for path in pages:  # grows while it runs, so the modules an imported module imports are fetched too
         body = archive_member(archive, "web/" + path)
         require(fetch(port, key, path, deadline) == ("text/css" if path.endswith(".css") else "text/javascript", body))
