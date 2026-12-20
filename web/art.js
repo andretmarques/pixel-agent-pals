@@ -69,9 +69,13 @@ function surface(w, h) {
 
 export const AMBER = 80;   // percent where a dial's arc and its .high mark turn amber
 const DIAL_W = 21, ROOT_PX = 16;   // a dial's art pixels across, and the default root size, where one art pixel is one CSS pixel
-export const DIAL_REM = DIAL_W / ROOT_PX;   // the dial's width on the page, so it grows with the text
 export function limitDial(used) {
   const dial = surface(DIAL_W, 11), c = dial.getContext('2d');
+  // Grows with the text in whole CSS pixels per art pixel (at least one), so pixelated art never splits unevenly.
+  // A browser without CSS round() rejects the second value and keeps the plain rem width.
+  // shortcut: a fractional device scale (dpr 1.5, 2.625) still splits art pixels; size from devicePixelRatio if that shows.
+  dial.style.width = `${DIAL_W / ROOT_PX}rem`;
+  dial.style.width = `max(${DIAL_W}px, round(${DIAL_W / ROOT_PX}rem, ${DIAL_W}px))`;
   for (let x = -10; x <= 10; x++) {
     const rise = Math.round(Math.sqrt(100 - x * x));
     rect(c, 10 + x, 10 - rise, 1, rise + 1, CREAM);
