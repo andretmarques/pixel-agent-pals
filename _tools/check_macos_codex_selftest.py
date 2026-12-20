@@ -611,7 +611,7 @@ class CodexChecks(unittest.TestCase):
                             return "application/json", json.dumps(details[-1]).encode()
                         empty_detail = True
                     elif path in ("", "scan"):
-                        return "text/html", b"<html>"
+                        return "text/html", b"asset"  # what archive_member returns for the pages
                     else:
                         return ("text/css" if path.endswith(".css") else "text/javascript", b"asset")
                     return "text/plain", b"Not found"
@@ -784,7 +784,7 @@ class CodexChecks(unittest.TestCase):
                     detail["message"] = earlier if scenario == "earlier message" else panels["tide"]["message"]
                 return "application/json", json.dumps(detail).encode()
             if path in ("", "scan"):
-                return "text/html", b"<html>"
+                return "text/html", b"asset"  # what archive_member returns for the pages
             return ("text/css" if path.endswith(".css") else "text/javascript", b"asset")
         with self.observations(runner, answers, fetch, [None, TimeoutError] if scenario == "frozen" else None) as (cli, stages), \
              patch.object(runtime, "absent", side_effect=lambda base, path: None if collision and path == foreign else absent(base, path)), \

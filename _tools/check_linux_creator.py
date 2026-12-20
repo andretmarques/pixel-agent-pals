@@ -132,6 +132,8 @@ def provision(r, account) -> None:
             finished_sample = provisional_sample if certified else "unavailable"
             timer.cancel()
     finally:
+        # shortcut: a failed removal after a successful run is silent and leaves an empty folder on the runner,
+        # which is disposable; make it fail if the check ever runs on a persistent host
         with suppress(OSError):  # a failed cleanup must not replace the creator failure in flight
             os.rmdir(skeleton)
     if not 0 <= result.returncode <= 124:

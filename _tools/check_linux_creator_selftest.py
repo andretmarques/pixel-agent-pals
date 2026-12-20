@@ -334,6 +334,7 @@ def check_creator(runtime, checks, account, mode, creator, expected_error, *,
                   rows=None, phase=None, diagnostic=None, lookup_error=None, cleanup_fails=False):
     def admin(*args, **options):
         nonlocal skeleton
+        written.append(args)  # from here on useradd may have written the account
         skeleton = skeleton_identity(paths)
         timer.return_value.start.assert_called_once_with()
         if rows is not None:
@@ -354,9 +355,10 @@ def check_creator(runtime, checks, account, mode, creator, expected_error, *,
         real_rmdir(path)
         raise FileNotFoundError(path)
 
-    skeleton, retire, real_rmdir = None, runtime.retire, os.rmdir
+    skeleton, retire, real_rmdir, written = None, runtime.retire, os.rmdir, []
     with mock_skeleton(checks) as paths, patch.object(os, "rmdir", side_effect=removed_then_fails) if cleanup_fails else nullcontext(), \
             mock_provision(runtime) as (calls, timer, _, _, output), \
+            patch.object(runtime, "records", side_effect=lambda _: (account, account) if written else (None, None)), \
             patch.object(os, "getpid", return_value=10), patch.object(time, "monotonic", return_value=100), \
             patch.object(runtime, "run", side_effect=run_child) as child:
         calls["admin"].side_effect = admin
@@ -421,12 +423,15 @@ def test_creator_results(runtime, checks, account):
     )
     for mode, (creator, error, expected_output, options), cleanup_fails in product(runtime.FIXTURE_SWITCHES, failures, (False, True)):
         calls, output = check_creator(runtime, checks, account, mode, creator, error, cleanup_fails=cleanup_fails, **options)
+        lookup_calls = calls.pop("lookup")  # the creator and retirement both call it
         if error is lookup:
-            calls.pop("lookup").assert_called_once_with(account)
+            assert lookup_calls.call_args_list == [call(account), call(account, home_required=False)], lookup_calls.call_args_list
         calls.pop("admin")
-        for operation in calls.values():
-            operation.assert_not_called()
-        assert output == expected_output, (mode, output)
+        # the account exists when the creator fails, so it is retired; a failed lookup stops retirement at its first step
+        retired = ("retire",) if error is lookup else ("retire", "stop_manager", "remove_account")
+        for name, operation in calls.items():
+            assert operation.call_count == (name in retired), (mode, name)
+        assert output == expected_output + ("fail retirement\n" if error is lookup else "pass retirement 0.000s\n"), (mode, output)
 
 
 def test_verified_retirement(runtime, checks, account):

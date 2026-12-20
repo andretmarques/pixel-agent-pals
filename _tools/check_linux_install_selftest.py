@@ -153,7 +153,10 @@ def asset(name):
     return b"import * as art from './art.js';" if name == "studio.js" else name.encode()
 
 
-ARCHIVE = {**{f"web/{path}": asset(path) for path in ASSETS}, "web/scan.html": b"<html>"}  # scan.html stays out of ASSETS: test_publication fetches ASSETS in order
+HOME_PAGE, SCAN_PAGE = b"<html>home", b"<html>{{qr}} {{link}}"
+SCAN_SERVED = b"<html><svg/> http://localhost:1/key/"  # the server's fills for SCAN_PAGE
+# the pages stay out of ASSETS: test_publication fetches ASSETS in order
+ARCHIVE = {**{f"web/{path}": asset(path) for path in ASSETS}, "web/studio.html": HOME_PAGE, "web/scan.html": SCAN_PAGE}
 
 
 def member(expected, archive, name):
@@ -177,7 +180,7 @@ def test_single_publication_clock_rollback(runtime):
                     if status == 404:
                         return "application/json", b"{}"
                     if path in ("", "scan"):
-                        return "text/html", b"<html>"
+                        return "text/html", HOME_PAGE if path == "" else SCAN_SERVED
                     if path in ASSETS:
                         return ASSETS[path], asset(path)
                     value = next(states) if path == "state.json" else detail
@@ -217,7 +220,7 @@ def test_publication(runtime):
             if fault == "codex":
                 (codex / "stray").touch()
 
-            requests = [(KEY, path, 200, "text/html", b"<html>") for path in ("", "scan")]
+            requests = [(KEY, "", 200, "text/html", HOME_PAGE), (KEY, "scan", 200, "text/html", SCAN_SERVED)]
             requests += [(KEY, path, 200, media, asset(path)) for path, media in ASSETS.items()]
 
             def add(path, body, *, key=KEY, status=200):
@@ -292,13 +295,15 @@ def test_publication(runtime):
 
 def test_assets_follow_imports(runtime):
     web = Path(runtime.__file__).resolve().parents[1] / "web"
-    real = {name: (web / name).read_bytes() for name in ["studio.css", "scan.html", *(path.name for path in web.glob("*.js"))]}
+    pages = {"studio.html", "scan.html"}
+    real = {name: (web / name).read_bytes() for name in ["studio.css", *pages, *(path.name for path in web.glob("*.js"))]}
     forms = {"studio.css": b"b {}", **{name: b"// x" for name in ("b.js", "c.js", "d.js", "e.js", "f.js", "g.js", "s.js")}}
+    forms["studio.html"] = b"<html>home"
     forms["a.js"] = b"import './studio.js';\nimport { f } from './f.js';\n"
     forms["studio.js"] = (b"import * as a from './a.js';\nimport {\n  b,\n} from \"./b.js\";\nimport './c.js';\n"
                           b"export { d } from './d.js';\nconst e = await import('./e.js');\nimport('./a.js');\n"
                           b"const g = await import(`./g.js`);\nimport x from 'https://x/y.js';\n")
-    forms["scan.html"] = b"<script type=\"module\">\n  import { s } from './s.js';\n</script>\n"
+    forms["scan.html"] = b"<script type=\"module\">\n  import { s } from './s.js';\n</script>\n<p>{{link}}</p>\n"
 
     def media(name):
         return "text/css" if name.endswith(".css") else "text/javascript"
@@ -311,8 +316,10 @@ def test_assets_follow_imports(runtime):
             runtime.require(path != unserved)
             if served and path in served:
                 return served[path]
-            if path in ("", "scan"):
-                return "text/html", b"<html>"
+            if path == "scan":
+                return "text/html", re.sub(rb"\{\{\w+\}\}", b"<svg/>", files["scan.html"])
+            if path == "":
+                return "text/html", files["studio.html"]
             return media(path), files[path]
 
         with TemporaryDirectory() as root:
@@ -331,16 +338,19 @@ def test_assets_follow_imports(runtime):
                 else:
                     run()
                     assert fetched[:2] == ["", "scan"] and len(fetched) == len(set(fetched))
-                    assert set(fetched[2:]) == set(files) - {"scan.html"}, fetched
+                    assert set(fetched[2:]) == set(files) - pages, fetched
 
     for files in (real, forms):
         check(files)
-        modules = sorted(set(files) - {"scan.html"})
+        modules = sorted(set(files) - pages)
         for name in ("", "scan", *modules):
             check(files, unserved=name)
             check(files, served={name: ("text/plain", files.get(name, b"<html>"))})  # wrong media type
         for name in modules:
             check(files, served={name: (media(name), files[name] + b"\n")})  # bytes that differ from the archive
+        check(files, served={"": ("text/html", files["studio.html"][:-1])})  # a truncated home page
+        for body in (files["scan.html"].replace(b"{{link}}", b"x")[:-3], b"<html>wrong page", b"\xff"):
+            check(files, served={"scan": ("text/html", body)})  # a truncated or wrong scan page
     for name in ("f.js", "s.js"):
         check(forms, left_out=name)
 
@@ -490,6 +500,7 @@ def test_cleanup_both(runtime):
     account = runtime.Account("pals0123456789ab", 28765, Path("/home/pals0123456789ab"))
     for error in (RuntimeError("private-child-marker"), KeyboardInterrupt("private-signal-marker")):
         with patch.object(runtime, "provision"), patch.object(runtime, "lookup", return_value=account), \
+                patch.object(runtime, "records", side_effect=[(None, None), (account, account)]), \
                 patch.object(runtime, "start_manager"), patch.object(runtime, "run_fixture", side_effect=error), \
                 patch.object(runtime, "retire") as retire, redirect_stdout(StringIO()) as output:
             try:
@@ -500,6 +511,12 @@ def test_cleanup_both(runtime):
                 raise AssertionError("fixture failure did not propagate")
         retire.assert_called_once_with(account)
         assert re.fullmatch(r"pass provision .*s\npass manager .*s\nfail fixture\npass retirement .*s\n", output.getvalue())
+    for written in (True, False):  # useradd killed by its timeout after it wrote the account, or before
+        with patch.object(runtime, "provision", side_effect=RuntimeError("fail creator-timeout")), \
+                patch.object(runtime, "records", side_effect=[(None, None), (account, account) if written else (None, None)]), \
+                patch.object(runtime, "retire") as retire, redirect_stdout(StringIO()):
+            fails(lambda: runtime.exercise(account, b"archive", "both"))
+        assert retire.call_count == written
 
 
 def run(runtime):
