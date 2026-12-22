@@ -651,7 +651,10 @@ def read_replies(port, key, deadline, cases):
 
 def check_scan(page, body):
     """Require body to be page with text in place of every {{name}}; find keeps this linear when a body repeats page text."""
-    first, *middle, last = re.split(SCAN_MARK, page)
+    first, *rest = re.split(SCAN_MARK, page)
+    if not rest:
+        return require(body == page)
+    *middle, last = rest
     require(body.startswith(first) and body.endswith(last) and not re.search(SCAN_MARK, body))
     end = len(first)
     for part in middle:

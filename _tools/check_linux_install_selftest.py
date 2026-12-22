@@ -365,6 +365,8 @@ def test_scan_page(runtime):
     for body in (b"<html>x<p>y</p>", b"<HTML>x<p>y</p>\n", b"<html>xy</p>\n", b"<html>x</p>\ny<p>", b"<html><p>y</p>\n",
                  b"<html>x<p></p>\n", b"<html>{{qr}}<p>y</p>\n", b"<html>x<p>{{link}}</p>\n"):
         fails(lambda: runtime.check_scan(page, body))
+    runtime.check_scan(b"<html></html>", b"<html></html>")  # a page with nothing to fill is served as it is
+    fails(lambda: runtime.check_scan(b"<html></html>", b"<html>x</html>"))
     start = time.process_time()
     fails(lambda: runtime.check_scan(page, b"<html>" + b"x<p>" * 32000 + b"</p>"))
     fails(lambda: runtime.check_scan(page, b"<html>" + b"x<p>" * 32000 + b"</p>\n{{qr}}</p>\n"))
