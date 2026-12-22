@@ -363,13 +363,18 @@ def test_scan_page(runtime):
                  b"<html><p>x<p>y</p>\n"):
         runtime.check_scan(page, body)  # a fill may hold a newline or repeat page text
     for body in (b"<html>x<p>y</p>", b"<HTML>x<p>y</p>\n", b"<html>xy</p>\n", b"<html>x</p>\ny<p>", b"<html><p>y</p>\n",
-                 b"<html>x<p></p>\n", b"<html>{{qr}}<p>y</p>\n", b"<html>x<p>{{link}}</p>\n"):
+                 b"<html>x<p></p>\n", b"<html>{{qr}}<p>y</p>\n", b"<html>x<p>{{link}}</p>\n", b"<html>x<p>y</p>\nzz",
+                 b"<html>xxxxx</p>\n"):
         fails(lambda: runtime.check_scan(page, body))
+    two = b"<html>{{a}}<p>{{b}}<q>{{c}}</html>"
+    runtime.check_scan(two, b"<html>x<p>y<q>z</html>")
+    fails(lambda: runtime.check_scan(two, b"<html>x<q>y<p>z</html>"))  # the middle parts in the wrong order
     runtime.check_scan(b"<html></html>", b"<html></html>")  # a page with nothing to fill is served as it is
     fails(lambda: runtime.check_scan(b"<html></html>", b"<html>x</html>"))
     start = time.process_time()
-    fails(lambda: runtime.check_scan(page, b"<html>" + b"x<p>" * 32000 + b"</p>"))
-    fails(lambda: runtime.check_scan(page, b"<html>" + b"x<p>" * 32000 + b"</p>\n{{qr}}</p>\n"))
+    repeated = b"<html>" + b"x<p>" * 32000  # the start and end are right, so only the search for <q> or the last fill fails
+    fails(lambda: runtime.check_scan(two, repeated + b"</html>"))
+    fails(lambda: runtime.check_scan(two, repeated + b"<q></html>"))
     assert time.process_time() - start < 1
 
 
@@ -528,7 +533,8 @@ def test_cleanup_both(runtime):
             else:
                 raise AssertionError("fixture failure did not propagate")
         retire.assert_called_once_with(account)
-        assert re.fullmatch(r"pass provision .*s\npass manager .*s\nfail fixture\npass retirement .*s\n", output.getvalue())
+        assert runtime.interrupt_deferred is False
+        assert re.fullmatch(r"pass provision [\d.]+s\npass manager [\d.]+s\nfail fixture\npass retirement [\d.]+s\n", output.getvalue())
     test_retirement_condition(runtime, account)
 
 
@@ -538,7 +544,7 @@ def test_retirement_condition(runtime, account):
     absent, written, half_name, half_uid = (None, None), (record, record), (record, None), (None, record)
     failed, unread = RuntimeError("private-provision-marker"), OSError("private-records-marker")
     for before, after, expected, removed, lines in (
-        (absent, written, failed, True, "fail provision\npass retirement .*s\n"),
+        (absent, written, failed, True, r"fail provision\npass retirement [\d.]+s\n"),
         (absent, absent, failed, False, "fail provision\n"),
         (written, written, failed, False, "fail provision\n"),  # it was there before: not ours to retire
         (absent, half_name, failed, False, "fail provision\nfail retirement\n"),
@@ -581,7 +587,7 @@ def test_retirement_condition(runtime, account):
         else:
             raise AssertionError("an unreadable final lookup passed")
     assert not retire.called and runtime.interrupt_deferred is False
-    assert re.fullmatch(r"pass provision .*s\npass manager .*s\npass fixture .*s\n", output.getvalue()), output.getvalue()
+    assert re.fullmatch(r"pass provision [\d.]+s\npass manager [\d.]+s\npass fixture [\d.]+s\n", output.getvalue()), output.getvalue()
 
 
 def run(runtime):
