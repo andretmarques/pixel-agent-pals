@@ -424,8 +424,8 @@ def test_creator_results(runtime, checks, account):
     for mode, (creator, error, expected_output, options), cleanup_fails in product(runtime.FIXTURE_SWITCHES, failures, (False, True)):
         calls, output = check_creator(runtime, checks, account, mode, creator, error, cleanup_fails=cleanup_fails, **options)
         lookup_calls = calls.pop("lookup")  # the creator and retirement both call it
-        if error is lookup:
-            assert lookup_calls.call_args_list == [call(account), call(account, home_required=False)], lookup_calls.call_args_list
+        retiring = call(account, home_required=False)
+        assert lookup_calls.call_args_list == ([call(account), retiring] if error is lookup else [retiring] * 3), lookup_calls.call_args_list
         calls.pop("admin")
         # the account exists when the creator fails, so it is retired; a failed lookup stops retirement at its first step
         retired = ("retire",) if error is lookup else ("retire", "stop_manager", "remove_account")

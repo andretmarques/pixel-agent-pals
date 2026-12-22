@@ -34,6 +34,7 @@ PREFIX = "pixel-agent-pals/"
 # shortcut: a comment between import and the path, as in import /* x */ './a.js', is not followed, and a path built at
 # run time, as in import(`./${name}.js`), reaches the walk as `${name}.js` and fails with KeyError; handle both if web/ writes either
 IMPORT = r"""\b(?:from|import)\s*\(?\s*["'`]\./([^"'`]+)["'`]"""  # a relative module in a static or dynamic import
+SCAN_MARK = rb"\{\{\w+\}\}"  # a {{name}} the server fills in
 FIXTURE_STAGES = ("install", "service", "assets", "empty", "desk", "reply", "denials", "reopen", "uninstall")
 FIXTURE_SWITCHES = {"codex": "--fixture", "claude": "--claude", "both": "--both"}
 SIGNALS = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
@@ -340,9 +341,9 @@ def exercise(account: Account, archive: bytes, mode: str) -> None:
     global interrupt_deferred
     archive_digest = hashlib.sha256(archive).hexdigest()
     interrupt_deferred = True
-    fresh = records(account) == (None, None)  # an account that was there before provision is not ours to retire
-    first = None
+    fresh, first = False, None
     try:
+        fresh = records(account) == (None, None)  # an account that was there before provision is not ours to retire
         with stage("provision"):
             provision(account)
         try:
@@ -363,13 +364,13 @@ def exercise(account: Account, archive: bytes, mode: str) -> None:
     finally:
         try:
             # shortcut: retirement can race a useradd that outlived its timeout; wait for it if the check runs on a persistent host
-            if fresh and records(account) != (None, None):  # useradd may write the account before provision fails or times out
-                try:
+            try:
+                if fresh and records(account) != (None, None):  # useradd may write the account before provision fails or times out
                     with stage("retirement"):
                         retire(account)
-                except BaseException:
-                    if first is None:
-                        raise
+            except BaseException:  # nothing here may replace the first error
+                if first is None:
+                    raise
             if first is None:
                 check_interruption()
         finally:
@@ -648,14 +649,25 @@ def read_replies(port, key, deadline, cases):
         require(all(other.reply not in json.dumps(detail) for other in cases if other is not case))
 
 
+def check_scan(page, body):
+    """Require body to be page with text in place of every {{name}}; find keeps this linear when a body repeats page text."""
+    first, *middle, last = re.split(SCAN_MARK, page)
+    require(body.startswith(first) and body.endswith(last) and not re.search(SCAN_MARK, body))
+    end = len(first)
+    for part in middle:
+        start = body.find(part, end + 1)  # a fill holds at least one byte
+        require(start > end)
+        end = start + len(part)
+    require(len(body) - len(last) > end)
+
+
 def assets(port, key, archive, deadline):
     home = archive_member(archive, "web/studio.html")
     scan = archive_member(archive, "web/scan.html")  # the scan page's inline module imports too
     require(fetch(port, key, "", deadline) == ("text/html", home))
     media, body = fetch(port, key, "scan", deadline)
-    # the server fills each {{name}} with text of its own, so the rest of the page must match and the fills may differ
-    page = b".*?".join(map(re.escape, re.split(rb"\{\{\w+\}\}", scan)))
-    require(media == "text/html" and re.fullmatch(page, body, re.S))
+    require(media == "text/html")
+    check_scan(scan, body)
     pages = list(dict.fromkeys(["studio.css", "studio.js", *re.findall(IMPORT, scan.decode())]))
     for path in pages:  # grows while it runs, so the modules an imported module imports are fetched too
         body = archive_member(archive, "web/" + path)

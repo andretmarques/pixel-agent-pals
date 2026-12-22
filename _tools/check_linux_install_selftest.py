@@ -317,7 +317,7 @@ def test_assets_follow_imports(runtime):
             if served and path in served:
                 return served[path]
             if path == "scan":
-                return "text/html", re.sub(rb"\{\{\w+\}\}", b"<svg/>", files["scan.html"])
+                return "text/html", re.sub(rb"\{\{\w+\}\}", b"<svg>\n</svg>", files["scan.html"])
             if path == "":
                 return "text/html", files["studio.html"]
             return media(path), files[path]
@@ -343,16 +343,32 @@ def test_assets_follow_imports(runtime):
     for files in (real, forms):
         check(files)
         modules = sorted(set(files) - pages)
+        filled = re.sub(rb"\{\{\w+\}\}", b"x", files["scan.html"])
+        right = {**files, "": files["studio.html"], "scan": filled}
         for name in ("", "scan", *modules):
             check(files, unserved=name)
-            check(files, served={name: ("text/plain", files.get(name, b"<html>"))})  # wrong media type
+            check(files, served={name: ("text/plain", right[name])})  # the right bytes as the wrong media type
         for name in modules:
             check(files, served={name: (media(name), files[name] + b"\n")})  # bytes that differ from the archive
         check(files, served={"": ("text/html", files["studio.html"][:-1])})  # a truncated home page
-        for body in (files["scan.html"].replace(b"{{link}}", b"x")[:-3], b"<html>wrong page", b"\xff"):
+        for body in (filled[:-3], b"<html>wrong page", b"\xff"):
             check(files, served={"scan": ("text/html", body)})  # a truncated or wrong scan page
     for name in ("f.js", "s.js"):
         check(forms, left_out=name)
+
+
+def test_scan_page(runtime):
+    page = b"<html>{{qr}}<p>{{link}}</p>\n"
+    for body in (b"<html><svg>\n</svg><p>http://a/</p>\n", b"<html>x<p>y</p>\nz</p>\n", b"<html>x<p>y<p></p>\n",
+                 b"<html><p>x<p>y</p>\n"):
+        runtime.check_scan(page, body)  # a fill may hold a newline or repeat page text
+    for body in (b"<html>x<p>y</p>", b"<HTML>x<p>y</p>\n", b"<html>xy</p>\n", b"<html>x</p>\ny<p>", b"<html><p>y</p>\n",
+                 b"<html>x<p></p>\n", b"<html>{{qr}}<p>y</p>\n", b"<html>x<p>{{link}}</p>\n"):
+        fails(lambda: runtime.check_scan(page, body))
+    start = time.process_time()
+    fails(lambda: runtime.check_scan(page, b"<html>" + b"x<p>" * 32000 + b"</p>"))
+    fails(lambda: runtime.check_scan(page, b"<html>" + b"x<p>" * 32000 + b"</p>\n{{qr}}</p>\n"))
+    assert time.process_time() - start < 1
 
 
 def test_reopen_both(runtime):
@@ -499,8 +515,8 @@ def test_cleanup_both(runtime):
 
     account = runtime.Account("pals0123456789ab", 28765, Path("/home/pals0123456789ab"))
     for error in (RuntimeError("private-child-marker"), KeyboardInterrupt("private-signal-marker")):
-        with patch.object(runtime, "provision"), patch.object(runtime, "lookup", return_value=account), \
-                patch.object(runtime, "records", side_effect=[(None, None), (account, account)]), \
+        with patch.object(runtime, "provision") as provision, patch.object(runtime, "lookup", return_value=account), \
+                patch.object(runtime, "records", side_effect=lambda _: (account, account) if provision.called else (None, None)), \
                 patch.object(runtime, "start_manager"), patch.object(runtime, "run_fixture", side_effect=error), \
                 patch.object(runtime, "retire") as retire, redirect_stdout(StringIO()) as output:
             try:
@@ -511,12 +527,59 @@ def test_cleanup_both(runtime):
                 raise AssertionError("fixture failure did not propagate")
         retire.assert_called_once_with(account)
         assert re.fullmatch(r"pass provision .*s\npass manager .*s\nfail fixture\npass retirement .*s\n", output.getvalue())
-    for written in (True, False):  # useradd killed by its timeout after it wrote the account, or before
-        with patch.object(runtime, "provision", side_effect=RuntimeError("fail creator-timeout")), \
-                patch.object(runtime, "records", side_effect=[(None, None), (account, account) if written else (None, None)]), \
-                patch.object(runtime, "retire") as retire, redirect_stdout(StringIO()):
-            fails(lambda: runtime.exercise(account, b"archive", "both"))
-        assert retire.call_count == written
+    test_retirement_condition(runtime, account)
+
+
+def test_retirement_condition(runtime, account):
+    """A failed provision, with the account's records in every state before and after it."""
+    record = SimpleNamespace(pw_name=account.name, pw_uid=account.uid, pw_dir=str(account.home))
+    absent, written, half_name, half_uid = (None, None), (record, record), (record, None), (None, record)
+    failed, unread = RuntimeError("private-provision-marker"), OSError("private-records-marker")
+    for before, after, expected, removed, lines in (
+        (absent, written, failed, True, "fail provision\npass retirement .*s\n"),
+        (absent, absent, failed, False, "fail provision\n"),
+        (written, written, failed, False, "fail provision\n"),  # it was there before: not ours to retire
+        (absent, half_name, failed, False, "fail provision\nfail retirement\n"),
+        (absent, half_uid, failed, False, "fail provision\nfail retirement\n"),
+        (unread, unread, unread, False, ""),
+        (absent, unread, failed, False, "fail provision\n"),
+    ):
+        def records(_):
+            state = after if provision.called else before
+            if state is unread:
+                raise unread
+            return state
+
+        with patch.object(runtime, "provision", side_effect=failed) as provision, patch.object(runtime, "records", side_effect=records), \
+                patch.object(runtime, "home_present", return_value=True), patch.object(runtime, "stop_manager"), \
+                patch.object(runtime, "remove_account") as remove, redirect_stdout(StringIO()) as output:
+            try:
+                runtime.exercise(account, b"archive", "both")
+            except (RuntimeError, OSError) as seen:
+                assert seen is expected, seen
+            else:
+                raise AssertionError("failure did not propagate")
+        assert remove.call_count == removed and runtime.interrupt_deferred is False
+        assert re.fullmatch(lines, output.getvalue()), output.getvalue()
+
+    def unreadable_after_fixture(_):
+        if fixture.called:
+            raise unread
+        return absent
+
+    # everything passed, then the records cannot be read: the account may still be there, so the run must fail
+    with patch.object(runtime, "provision"), patch.object(runtime, "lookup", return_value=account), \
+            patch.object(runtime, "start_manager"), patch.object(runtime, "run_fixture") as fixture, \
+            patch.object(runtime, "records", side_effect=unreadable_after_fixture), \
+            patch.object(runtime, "retire") as retire, redirect_stdout(StringIO()) as output:
+        try:
+            runtime.exercise(account, b"archive", "both")
+        except OSError as seen:
+            assert seen is unread, seen
+        else:
+            raise AssertionError("an unreadable final lookup passed")
+    assert not retire.called and runtime.interrupt_deferred is False
+    assert re.fullmatch(r"pass provision .*s\npass manager .*s\npass fixture .*s\n", output.getvalue()), output.getvalue()
 
 
 def run(runtime):
@@ -525,6 +588,7 @@ def run(runtime):
     test_single_publication_clock_rollback(runtime)
     test_publication(runtime)
     test_assets_follow_imports(runtime)
+    test_scan_page(runtime)
     test_reopen_both(runtime)
     test_cleanup_both(runtime)
     print("ok")
