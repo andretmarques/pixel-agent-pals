@@ -368,6 +368,7 @@ def test_scan_page(runtime):
         fails(lambda: runtime.check_scan(page, body))
     two = b"<html>{{a}}<p>{{b}}<q>{{c}}</html>"
     runtime.check_scan(two, b"<html>x<p>y<q>z</html>")
+    runtime.check_scan(two, b"<html>x<q>y<p>z<q>w</html>")  # the first fill repeats a later part
     fails(lambda: runtime.check_scan(two, b"<html>x<q>y<p>z</html>"))  # the middle parts in the wrong order
     runtime.check_scan(b"<html></html>", b"<html></html>")  # a page with nothing to fill is served as it is
     fails(lambda: runtime.check_scan(b"<html></html>", b"<html>x</html>"))
