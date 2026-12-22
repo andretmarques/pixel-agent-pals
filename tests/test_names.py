@@ -313,8 +313,8 @@ HEADLINES = [
     ("Open me:pw@a.co/?n=x@corp.io/y or ab/cd@example.com/KEY", "Open a.co or ab/cd@example.com"),
     ("Open .example.com/KEY, ...a.co/KEY or @example.com/KEY", "Open .example.com, ...a.co or example.com"),
     ("请看（me@example.com/KEY）然后 a.co/KEY，u@c.example/KEY", "请看（example.com）然后 a.co，c.example"),
-    ("Open 修复网站.com/abc然后 now", "Open 修复网站.com now"),  # glued text can be part of the path, so it is hidden with it
-    ("Open https://example.com/KEYカタひら now", "Open example.com now"),
+    ("Open 修复网站.com/abc然后カタひら now", "Open 修复网站.com now"),  # glued text can be part of the path, so it is hidden with it
+    ("Open https://example.com/KEYカタひら然后 now", "Open example.com now"),
     ("Edit main.py:42/x, example.md/KEY and [::1]:80/KEY", "Edit main.py:42/x, example.md/KEY and [::1]:80/KEY"),
     ("Read i.e./e.g. first", "Read i.e./e.g. first"),
     ("Open socket.io/KEY or a.vercel.app/KEY", "Open socket.io or a.vercel.app"),
