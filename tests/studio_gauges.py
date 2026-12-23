@@ -313,6 +313,8 @@ def dials_case(browser, url, base, engine):
                 aged.evaluate("() => window.studioLayout.loop(5000)")
                 dim = aged.evaluate(LOOK)
                 require(dim["old"] == [["Claude", "7d"]], "gauge-old", f"hour {hour} old gauges {dim['old']}")
+                ink = aged.evaluate("() => getComputedStyle(document.querySelector('.gauge.old')).color")   # --board-ink-old, day then evening
+                require(ink == ("rgb(90, 102, 98)" if hour == 12 else "rgb(184, 196, 191)"), "gauge-old", f"hour {hour} old text colour {ink}")
                 ratios = aged.evaluate(CONTRAST)
                 require(len(ratios) > 4 and min(ratios) >= 4.5, "gauge-contrast", f"hour {hour} old reading, lowest {min(ratios):.2f} of {len(ratios)}")
                 require(aged.evaluate(CODEX) == fresh_codex, "gauge-old", f"hour {hour} a Claude reading's age changed the Codex gauges")

@@ -833,7 +833,8 @@ def test_old_dial_stays_visible():
     day, evening = (re.search(rf"--board: (#\w+)", part).group(1) for part in css.split(".evening {"))
     assert min(ratio(face, day), ratio(face, evening)) >= 1.5
     assert min(ratio(arc, face), ratio(high, face), ratio(ink, face)) >= 3
-    assert ratio(face, "#fff6d8") > 1.5   # dimmer than the live face
+    cream = re.search(r"CREAM = '(#\w+)'", (WEB / "art.js").read_text()).group(1)
+    assert ratio(face, cream) > 1.5   # dimmer than the live face
     old_text = re.findall(r"--board-ink-old: (#\w+)", css)
     assert ratio(old_text[0], day) >= 4.5 and ratio(old_text[1], evening) >= 4.5
 
