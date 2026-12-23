@@ -49,32 +49,52 @@ def fails(action, errors=(RuntimeError,)):
     raise AssertionError("invalid fixture passed")
 
 
+def answered(answer):
+    """What two equal answers share. A used-up mock raises StopIteration, which only ever equals itself."""
+    repeatable = isinstance(answer, Exception) and not isinstance(answer, StopIteration)
+    return (type(answer), answer.args) if repeatable else answer
+
+
 @contextmanager
 def steady_records(runtime):
-    """Ask the records mock 10 times at every lookup in exercise(), so a mock that allows a fixed number of calls fails."""
+    """Ask the records mock 10 times at every lookup in exercise(), and once more at the end, so a mock that allows a
+    fixed number of calls fails."""
     exercise = runtime.exercise
 
     def checked(*args):
-        records, steady = runtime.records, []
+        records, steady, last = runtime.records, [], []
 
         def answer(account):
             try:
                 return records(account)
-            except Exception as error:  # a used-up mock raises a new StopIteration each time
+            except Exception as error:
                 return error
 
         def repeated(account):
             first, *rest = [answer(account) for _ in range(10)]
-            steady.append(all(other == first for other in rest))
+            steady.append(all(answered(other) == answered(first) for other in rest))
+            last[:] = [(account, first, sys.exc_info()[0] is not None)]
             if isinstance(first, Exception):
                 raise first
             return first
 
+        def once_more():  # a list that the lookups used up exactly has nothing left for this one
+            for account, expected, _ in last:
+                steady.append(answered(answer(account)) == answered(expected))
+
+        failure = None
         try:
             with patch.object(runtime, "records", repeated):
                 exercise(*args)
-        finally:  # exercise() keeps its first error, so a failure inside repeated() could be lost
-            assert all(steady), "a records mock allows only a fixed number of lookups"
+        except BaseException as error:  # exercise() keeps its first error, so a failure inside repeated() could be lost
+            failure = error
+            if last and last[0][2]:  # asked as the last lookup was: the retirement mock reads the error in flight
+                once_more()
+        if last and not last[0][2]:
+            once_more()
+        assert all(steady), "a records mock allows only a fixed number of lookups"
+        if failure:
+            raise failure
 
     with patch.object(runtime, "exercise", checked):
         yield
@@ -591,7 +611,7 @@ def test_retirement_condition(runtime, account):
         (absent, unread, failed, False, "fail provision\n"),
     ):
         def records(_):
-            state = after if provision.called or sys.exc_info()[0] else before  # or the first lookup has failed
+            state = after if provision.called or sys.exc_info()[0] else before  # in flight: the first lookup raised
             if state is unread:
                 raise unread
             return state

@@ -544,12 +544,17 @@ def run(runtime):
         ("invalid output", "print('complete\\nprivate-child-marker')"),
         ("partial output", "print('complete', end='')"),
     ):
+        # only the hanging child tests the real 1 s limit: under it a slow start would hide what the others print
+        start, allowed = (run, 1) if case == "timeout" else (patient, limit)
+
         def controlled_child(*argv, **options):
-            return run(sys.executable, "-IB", "-c", code, **options)
+            return start(sys.executable, "-IB", "-c", code, **options)
 
         for early in (False, True):
             started = time.monotonic()
             with patch(runtime.__name__ + ".run", side_effect=controlled_child):
-                assert creator_diagnostic(runtime, account, deadline=started + 1 if early else None) == "unavailable", case
+                deadline = started + allowed if early else None
+                assert creator_diagnostic(runtime, account, deadline=deadline) == "unavailable", case
+            assert not hung, "a diagnostic hung"
             assert time.monotonic() - started < limit + 1.5, case
     print("ok")
