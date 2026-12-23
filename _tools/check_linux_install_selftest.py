@@ -4,6 +4,7 @@ import json
 import os
 import re
 import subprocess
+import sys
 import tarfile
 import time
 from contextlib import contextmanager, redirect_stdout
@@ -46,6 +47,37 @@ def fails(action, errors=(RuntimeError,)):
     except errors:
         return
     raise AssertionError("invalid fixture passed")
+
+
+@contextmanager
+def steady_records(runtime):
+    """Ask the records mock 10 times at every lookup in exercise(), so a mock that allows a fixed number of calls fails."""
+    exercise = runtime.exercise
+
+    def checked(*args):
+        records, steady = runtime.records, []
+
+        def answer(account):
+            try:
+                return records(account)
+            except Exception as error:  # a used-up mock raises a new StopIteration each time
+                return error
+
+        def repeated(account):
+            first, *rest = [answer(account) for _ in range(10)]
+            steady.append(all(other == first for other in rest))
+            if isinstance(first, Exception):
+                raise first
+            return first
+
+        try:
+            with patch.object(runtime, "records", repeated):
+                exercise(*args)
+        finally:  # exercise() keeps its first error, so a failure inside repeated() could be lost
+            assert all(steady), "a records mock allows only a fixed number of lookups"
+
+    with patch.object(runtime, "exercise", checked):
+        yield
 
 
 @contextmanager
@@ -377,6 +409,10 @@ def test_scan_page(runtime):
     fails(lambda: runtime.check_scan(two, repeated + b"</html>"))
     fails(lambda: runtime.check_scan(two, repeated + b"<q></html>"))
     assert time.process_time() - start < 1
+    start = time.process_time()
+    part = b"x" * 1500 + b"<q>" + b"x" * 1500  # every place in the body matches half of it: the slow case for find on 3.9
+    fails(lambda: runtime.check_scan(b"<html>{{a}}" + part + b"{{b}}</html>", b"<html>" + b"x" * 128000 + b"</html>"))
+    assert time.process_time() - start < 1, "a long part"
 
 
 def test_reopen_both(runtime):
@@ -551,10 +587,11 @@ def test_retirement_condition(runtime, account):
         (absent, half_name, failed, False, "fail provision\nfail retirement\n"),
         (absent, half_uid, failed, False, "fail provision\nfail retirement\n"),
         (unread, unread, unread, False, ""),
+        (unread, written, unread, False, ""),  # nothing is known about before: not ours to retire
         (absent, unread, failed, False, "fail provision\n"),
     ):
         def records(_):
-            state = after if provision.called else before
+            state = after if provision.called or sys.exc_info()[0] else before  # or the first lookup has failed
             if state is unread:
                 raise unread
             return state

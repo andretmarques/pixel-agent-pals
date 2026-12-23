@@ -650,7 +650,11 @@ def read_replies(port, key, deadline, cases):
 
 
 def check_scan(page, body):
-    """Require body to be page with text in place of every {{name}}; find keeps this linear when a body repeats page text."""
+    """Require body to be page with text in place of every {{name}}.
+
+    find keeps this fast when a body repeats page text: the time grows with the body, and on Python 3.9 at worst with
+    the body times the longest part.
+    """
     first, *rest = re.split(SCAN_MARK, page)
     if not rest:
         return require(body == page)
@@ -898,7 +902,10 @@ def main():
 
 if __name__ == "__main__":
     if sys.argv[1:] == ["--self-test"]:
-        for name in ("upgrade", "install", "creator"):
-            runpy.run_path(str(Path(__file__).with_name(f"check_linux_{name}_selftest.py")))["run"](sys.modules[__name__])
+        tests = {name: runpy.run_path(str(Path(__file__).with_name(f"check_linux_{name}_selftest.py")))
+                 for name in ("upgrade", "install", "creator")}
+        with tests["install"]["steady_records"](sys.modules[__name__]):
+            for test in tests.values():
+                test["run"](sys.modules[__name__])
     else:
         sys.exit(main())
