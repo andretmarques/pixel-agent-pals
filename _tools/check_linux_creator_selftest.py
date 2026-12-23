@@ -455,9 +455,7 @@ def run(runtime):
     Account = runtime.Account
     creator_diagnostic = checks.creator_diagnostic
     run = runtime.run
-    started = time.monotonic()
-    run(sys.executable, "-IB", "-c", "")
-    limit = max(1, 100 * (time.monotonic() - started))  # a busy computer starts Python slowly, and one start can be lucky
+    limit = 60  # seconds: a busy computer can start Python slowly; only a hanging child waits this long
 
     hung = []
 
