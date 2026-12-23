@@ -124,8 +124,8 @@ def test_upgrade_route(r):
             assert options == {"mode": "both", "timeout": 240, "check": False}
             return result
 
-        with patch.object(r, "provision"), patch.object(r, "start_manager"), \
-                patch.object(r, "records", side_effect=[(None, None), (account, account)]), \
+        with patch.object(r, "provision") as provision, patch.object(r, "start_manager"), \
+                patch.object(r, "records", side_effect=lambda _: (account, account) if provision.called else (None, None)), \
                 patch.object(r, "lookup", return_value=account), patch.object(r, "write_fixture"), \
                 patch.object(r, "retire", side_effect=lambda _: calls.append("retire")), \
                 patch.object(r, "as_fixture", side_effect=dispatch), \
@@ -190,8 +190,8 @@ def test_modes(runtime):
         assert f"PATH={expected}" in run.call_args.args
         assert output.getvalue().encode() == stages
 
-        with patch.object(runtime, "provision"), patch.object(runtime, "start_manager"), \
-                patch.object(runtime, "records", side_effect=[(None, None), (account, account)]), \
+        with patch.object(runtime, "provision") as provision, patch.object(runtime, "start_manager"), \
+                patch.object(runtime, "records", side_effect=lambda _: (account, account) if provision.called else (None, None)), \
                 patch.object(runtime, "lookup", return_value=account), patch.object(runtime, "retire"), \
                 patch.object(runtime, "run_fixture") as run_fixture, patch.object(runtime, "run_mixed") as mixed, \
                 redirect_stdout(StringIO()):
@@ -800,8 +800,8 @@ def test_archive_dispatch(r, *, retirement=False):
                 patch.object(r, "runtime_present", return_value=True), patch.object(r, "check_linger"), \
                 patch.object(r, "manager_state", return_value=b"inactive\n" if case == "inactive manager" else b"active\n"), \
                 patch.object(r, "as_fixture", side_effect=dispatch) as child_call, \
-                patch.object(r, "provision"), patch.object(r, "start_manager"), patch.object(r, "workers", return_value=worker), \
-                patch.object(r, "records", side_effect=[(None, None), (account, account)]), \
+                patch.object(r, "provision") as provision, patch.object(r, "start_manager"), patch.object(r, "workers", return_value=worker), \
+                patch.object(r, "records", side_effect=lambda _: (account, account) if provision.called else (None, None)), \
                 patch.object(r, "retire", side_effect=retire_error) as retire, \
                 patch.object(runpy, "run_path", return_value=checks), redirect_stdout(output), redirect_stderr(output):
             deadline = 90
