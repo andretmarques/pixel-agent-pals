@@ -572,7 +572,7 @@ def test_without_claude_code_nothing_runs_and_nothing_fails():
                 assert probe.call_count == 1, (found, home)
                 assert agents.tokens(now)["total"] == (42 if available else 0), (found, home)
                 if available or not home:
-                    assert s["plan"] == ({"hours": {"used": 5, "resets": now + 3600}} if available else None), (found, home)
+                    assert s["plan"] == ({"hours": {"used": 5, "resets": now + 3600, "seen": None}} if available else None), (found, home)
                     assert s["rooms"] == [] and s["home"] == [], (found, home)
                 assert bool(run.call_count) == available, (found, home)
 
@@ -728,7 +728,9 @@ def test_demo_matches_the_real_shape():
         root = use_root(tmp)
         transcript(root, "-x-app", "s1", [text("hi")])
         agents.listing = lambda: [{"sessionId": "s1", "cwd": "/x/app", "name": "Alpha", "status": "busy"}]
+        agents.PLAN.write_text(json.dumps({"five_hour": {"used_percentage": 20, "resets_at": time.time() + 3600, "seen": time.time()}}))
         real, made_up = agents.snapshot(), demo.snapshot()
+        assert real["plan"]["hours"].keys() == made_up["plan"]["hours"].keys() == made_up["plan"]["week"].keys() == {"used", "resets", "seen"}
         assert made_up["usage"] == [
             {"provider": "claude", "limits": made_up["plan"]},
             {"provider": "codex", "limits": {"week": {"used": 0, "resets": made_up["now"] + 86400}},
