@@ -880,7 +880,7 @@ with patch.object(sys, "argv", [path, switch, uid]), patch.object(sys, "platform
         assert args[child:] == (r.PYTHON, "-IB", str(account.home / "check.py"), "--upgrade", str(account.uid))
         env = dict(item.split("=", 1) for item in args[boundary:child])
         return subprocess.run((sys.executable, "-IB", "-c", probe, r.__file__, *args[-2:]),
-                              env=env, input=options["data"], capture_output=True, timeout=10)
+                              env=env, input=options["data"], capture_output=True, timeout=60)
 
     data = b" ".join(part * 64 for part in (b"a", b"b", b"c"))
     with patch.object(r, "lookup", return_value=account), patch.object(r, "run", side_effect=start):

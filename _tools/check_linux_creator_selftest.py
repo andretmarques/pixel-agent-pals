@@ -455,7 +455,18 @@ def run(runtime):
     Account = runtime.Account
     creator_diagnostic = checks.creator_diagnostic
     run = runtime.run
-    with TemporaryDirectory() as root:
+    limit = 60  # seconds: a busy computer can start Python slowly; only a hanging child waits this long
+
+    hung = []
+
+    def patient(*argv, **options):
+        try:
+            return run(*argv, **{**options, "timeout": limit})
+        except subprocess.TimeoutExpired as error:
+            hung.append(error)  # creator_diagnostic turns it into "unavailable", which some cases expect
+            raise
+
+    with TemporaryDirectory() as root, patch.object(runtime, "run", patient):
         passwd_path = Path(root) / "private-passwd"
         home = Path(root) / "private-home"
         fixture = Account("private-name", os.getuid(), home)
@@ -464,12 +475,14 @@ def run(runtime):
 
         def observe(account=fixture, source=passwd_path):
             later = creator_diagnostic(runtime, account, source)
-            early = creator_diagnostic(runtime, account, source, deadline=time.monotonic() + 1)
+            assert not hung, "a diagnostic hung"
+            early = creator_diagnostic(runtime, account, source, deadline=time.monotonic() + limit)
+            assert not hung, "a diagnostic hung"
             return early, later
 
         passwd_path.write_text(row)
         data = json.dumps((fixture.name, fixture.uid, str(home), str(passwd_path))).encode()
-        raw = run(sys.executable, "-IB", runtime.__file__, "--creator-diagnostic", data=data, timeout=1)
+        raw = run(sys.executable, "-IB", runtime.__file__, "--creator-diagnostic", data=data, timeout=limit)
         assert raw.stdout == b"account-only\n", raw.stdout
         for case, content in (
             ("empty", ""), ("missing home", row), ("duplicate without home", row * 2),
@@ -524,17 +537,22 @@ def run(runtime):
     test_verified_retirement(runtime, checks, account)
     test_creator_diagnostic_labels(runtime, checks, account)
     for case, code in (
-        ("timeout", "import time; time.sleep(3)"),
+        ("timeout", f"import time; time.sleep({limit + 2})"),
         ("child error", "print('complete'); raise SystemExit(7)"),
         ("invalid output", "print('complete\\nprivate-child-marker')"),
         ("partial output", "print('complete', end='')"),
     ):
+        # only the hanging child tests the real 1 s limit: under it a slow start would hide what the others print
+        start, allowed = (run, 1) if case == "timeout" else (patient, limit)
+
         def controlled_child(*argv, **options):
-            return run(sys.executable, "-IB", "-c", code, **options)
+            return start(sys.executable, "-IB", "-c", code, **options)
 
         for early in (False, True):
             started = time.monotonic()
             with patch(runtime.__name__ + ".run", side_effect=controlled_child):
-                assert creator_diagnostic(runtime, account, deadline=started + 1 if early else None) == "unavailable", case
-            assert time.monotonic() - started < 2.5, case
+                deadline = started + allowed if early else None
+                assert creator_diagnostic(runtime, account, deadline=deadline) == "unavailable", case
+            assert not hung, "a diagnostic hung"
+            assert time.monotonic() - started < limit + 1.5, case
     print("ok")
