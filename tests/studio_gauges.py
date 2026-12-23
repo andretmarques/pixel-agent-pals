@@ -97,7 +97,7 @@ def window(provider, key, seen=None):   # a Claude reading is fresh unless a cas
 
 
 def same_words(text):   # WebKit on a Mac joins a date and a time with "at", and engines differ in which space they use
-    return re.sub(r"\s", " ", text).replace(" at ", " ")
+    return re.sub(r"(\bJan(?: 1)?) at ", r"\1 ", re.sub(r"\s", " ", text))
 
 
 def usage(*keys, seen=None):   # seen: {(provider, key): time of the reading}

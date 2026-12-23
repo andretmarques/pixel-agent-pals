@@ -742,6 +742,7 @@ assert.match(seenAt(100005).asOf, /^as of (?!an unknown time)\\S/, 'a time just 
 for (const seen of [null, '5', NaN, -1, 1e300, undefined]) {
   assert.deepStrictEqual([seenAt(seen).old, seenAt(seen).asOf], [true, 'as of an unknown time'], `seen ${seen}`);
 }
+assert.deepStrictEqual(rowsOf([{ provider: 'claude', limits: { week: win(50, 253402300799, 253402300800) } }], 253402300700)[0].windows[0].asOf, 'as of an unknown time', 'a reading time past 9999 is unknown');
 assert.deepStrictEqual([seenAt(100000 - 172800, 'codex').old, seenAt(100000 - 172800, 'codex').asOf], [false, ''], 'Codex never dims');
 const codex = rowsOf([{ provider: 'codex', limits: { week: win(0, 300) } }])[0];
 assert.deepStrictEqual([codex.name, codex.windows[0].wording, codex.announcesLimits], ['Codex', 'reported', true]);

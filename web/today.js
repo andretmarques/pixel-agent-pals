@@ -11,7 +11,7 @@ const PLAN = { hours: ['5-hour limit', '5h'], week: ['Weekly limit', '7d'] };
 /** A Claude reading is old when its time is unknown, or 3600 seconds or more before page time. A time just after page time is fresh: the snapshot's clock is taken before the plan file is read. */
 function reading(claude, seen, now) {
   if (!claude) return { old: false, asOf: '', turnsOld: Infinity };   // Infinity: this window never turns old, so it adds no refresh time
-  const known = Number.isFinite(seen) && seen >= 0 && seen <= now + SKEW_SECONDS;   // a time further ahead is a bad stamp, and now + 300 stays under the year-9999 cap
+  const known = Number.isFinite(seen) && seen >= 0 && seen <= Math.min(now + SKEW_SECONDS, YEAR_9999);   // a time further ahead is a bad stamp
   const old = !known || now - seen >= OLD_SECONDS;
   return { old, asOf: known ? `as of ${seenWords.format(seen * 1000).replace(COMMAS, '')}` : 'as of an unknown time', turnsOld: old ? Infinity : seen + OLD_SECONDS };
 }
