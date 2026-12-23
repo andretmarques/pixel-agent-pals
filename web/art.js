@@ -69,7 +69,9 @@ function surface(w, h) {
 
 export const AMBER = 80;   // percent where a dial's arc and its .high mark turn amber
 const DIAL_W = 21, ROOT_PX = 16;   // a dial's art pixels across, and the default root size, where one art pixel is one CSS pixel
-const OLD_DIAL = ['#e3e8e5', '#a3afaa', '#bac4c0', '#5a6662'];   // face, arc, amber part, needle and marks, for a reading that is out of date
+// face, arc, amber part, needle and marks, for a reading that is out of date: dimmer than the live dial, yet 1.5:1 or more against the board by day and evening, with the arc 3:1 or more against the face.
+// The label beside it takes its own colour, --board-ink-old in studio.css.
+const OLD_DIAL = ['#9aa6a1', '#2f3a36', '#54503f', '#1d2522'];
 export function limitDial(used, old = false) {
   const dial = surface(DIAL_W, 11), c = dial.getContext('2d');
   const [face, arc, high, ink] = old ? OLD_DIAL : [CREAM, LEAF, LIGHT.bulb, INK];   // inside, because LIGHT is declared further down

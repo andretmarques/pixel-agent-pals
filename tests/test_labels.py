@@ -3,6 +3,7 @@ import importlib.util
 import io
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -10,6 +11,8 @@ import tempfile
 import unicodedata
 from pathlib import Path
 from unittest import mock
+
+WEB = Path(__file__).resolve().parents[1] / "web"
 
 
 def skipped(reason):
@@ -810,6 +813,28 @@ console.log('ok');
         )
         assert result.returncode == 0, f"Node exited {result.returncode}\n{result.stdout}{result.stderr}"
         assert result.stdout.strip() == "ok", result.stdout
+
+
+def test_old_dial_stays_visible():
+    """The old dial is dimmer than the live one, but its face and arc stay distinct on both boards."""
+    def lum(hex_):
+        rgb = [int(hex_[i:i + 2], 16) / 255 for i in (1, 3, 5)]
+        r, g, b = [v / 12.92 if v <= 0.03928 else ((v + 0.055) / 1.055) ** 2.4 for v in rgb]
+        return 0.2126 * r + 0.7152 * g + 0.0722 * b
+
+    def ratio(a, b):
+        hi, lo = sorted((lum(a), lum(b)), reverse=True)
+        return (hi + 0.05) / (lo + 0.05)
+
+    face, arc, high, ink = re.search(r"OLD_DIAL = \[('#\w+'), ('#\w+'), ('#\w+'), ('#\w+')\]", (WEB / "art.js").read_text()).groups()
+    face, arc, high, ink = (c.strip("'") for c in (face, arc, high, ink))
+    css = (WEB / "studio.css").read_text()
+    day, evening = (re.search(rf"--board: (#\w+)", part).group(1) for part in css.split(".evening {"))
+    assert min(ratio(face, day), ratio(face, evening)) >= 1.5
+    assert min(ratio(arc, face), ratio(high, face), ratio(ink, face)) >= 3
+    assert ratio(face, "#fff6d8") > 1.5   # dimmer than the live face
+    old_text = re.findall(r"--board-ink-old: (#\w+)", css)
+    assert ratio(old_text[0], day) >= 4.5 and ratio(old_text[1], evening) >= 4.5
 
 
 def test_labels_need_node_in_ci():
