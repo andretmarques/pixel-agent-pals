@@ -77,7 +77,7 @@ def test_a_reading_with_no_usable_reset_time_is_printed_and_keeps_the_last_good_
         mixed = {"five_hour": {"used_percentage": 30, "resets_at": float("nan")}, "seven_day": {"used_percentage": 50, "resets_at": int(time.time()) + 3600}}
         r = run_statusline(tmp, json.dumps({"rate_limits": mixed}).encode())
         saved = json.loads((Path(tmp) / "plan.json").read_text())
-        assert r.stdout == b"5-hour 30% \xc2\xb7 week 50%\n" and saved["five_hour"] == json.loads(good)["five_hour"] and {**saved["seven_day"], "seen": 0} == {**mixed["seven_day"], "seen": 0}, (r.stdout, saved)
+        assert r.stdout == b"5-hour 30% \xc2\xb7 week 50%\n" and saved["five_hour"] == json.loads(good)["five_hour"] and saved["seven_day"] == {**mixed["seven_day"], "seen": saved["seven_day"]["seen"]}, (r.stdout, saved)
 
 
 def test_statusline_prints_the_limits_when_its_own_command_cannot_start():

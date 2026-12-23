@@ -64,10 +64,10 @@ LOOK = r"""() => {
         focusable: all('.gauges button, .gauges a, .gauges input, .gauges select, .gauges [tabindex]').length,
     };
 }"""
-# The painted canvas pixels: the needle tip, its mirror, one pixel of the amber arc and one of the green arc.
-# What a Codex gauge draws and holds, so a Claude reading's age can be shown to leave it alone.
+# What a Codex gauge draws and holds, so a Claude reading's age can be shown to leave it alone. Pixels, because Firefox encodes the same ones to different data URLs.
 CODEX = """() => [...document.querySelectorAll('.gauge-row')].filter(r => r.querySelector('.gauge-provider').textContent === 'Codex')
-    .flatMap(r => [...r.querySelectorAll('.gauge')].map(g => [g.outerHTML, g.querySelector('canvas').toDataURL()]))"""
+    .flatMap(r => [...r.querySelectorAll('.gauge')].map(g => [g.outerHTML, [...g.querySelector('canvas').getContext('2d').getImageData(0, 0, 21, 11).data].join()]))"""
+# The painted canvas pixels: the needle tip, its mirror, one pixel of the amber arc and one of the green arc.
 PIXELS = """tips => [...document.querySelectorAll('.gauges canvas')].map((canvas, i) => {
     const c = canvas.getContext('2d'), at = (x, y) => [...c.getImageData(x, y, 1, 1).data];
     return {size: [canvas.width, canvas.height], css: canvas.getBoundingClientRect().width, tip: at(...tips[i]), mirror: at(20 - tips[i][0], tips[i][1]), amber: at(19, 5), green: at(10, 0)};
@@ -94,6 +94,10 @@ def window(provider, key, seen=None):   # a Claude reading is fresh unless a cas
     if seen is not None or provider == "claude":
         row["seen"] = CLOCK - 60 if seen is None else seen
     return row
+
+
+def same_words(text):   # WebKit on a Mac joins a date and a time with "at", and engines differ in which space they use
+    return re.sub(r"\s", " ", text).replace(" at ", " ")
 
 
 def usage(*keys, seen=None):   # seen: {(provider, key): time of the reading}
@@ -183,11 +187,12 @@ def windows_case(browser, url, base):
             look = page.evaluate(LOOK)
             words = {k: TABLE[k][4].replace(" AM", "") if short else TABLE[k][4] for k in MIXED}
             require(look["tuples"] == [[NAMES[p], *TABLE[p, k][2:4], words[p, k]] for p, k in MIXED], "gauge-locale", f"{locale} dials {look['tuples']}")
-            label = re.sub(r"\s", " ", look["label"])
+            label = same_words(look["label"])
             page.evaluate("() => document.querySelector('.board').click()")
-            rows = page.evaluate("() => [...document.querySelectorAll('.panel li.line > .to')].map(n => n.textContent.replace(/\\s/g, ' '))")
-            for (provider, key), row in zip(MIXED, rows):
-                need = f"{'5-hour' if key == 'hours' else 'Weekly'} limit, resets {words[provider, key]}"
+            rows = page.evaluate("() => [...document.querySelectorAll('.panel li.line > .to')].map(n => n.textContent)")
+            for (provider, key), row in zip(MIXED, map(same_words, rows)):
+                as_of = "" if provider != "claude" else " \u00b7 as of 1 Jan 02:29" if short else " \u00b7 as of Jan 1 02:29 AM"
+                need = f"{'5-hour' if key == 'hours' else 'Weekly'} limit, resets {words[provider, key]}{as_of}"
                 require(row == need and f"resets {words[provider, key]}" in label, "gauge-locale", f"{locale} row {row!r} label {label!r} want {need!r}")
             require(len(rows) == len(MIXED), "gauge-locale", f"{locale} rows {rows}")
     nothing = [{"provider": "claude", "limits": {"hours": {"used": 101, "resets": 471600}}}, {"provider": "codex", "limits": {"week": {"used": 1, "resets": 100}}}]
@@ -271,6 +276,7 @@ def expiry_case(browser, url, base):
             require(dim == [["Claude", "5h"]], "gauge-old", f"t+10 old gauges {dim}")
         finally:
             page.unroute(url + "state.json", FAIL)
+        refresh_fixture(page, current, errors, turning)   # clears the lost notice, which a scene may not end with
     plain = with_usage(state, [])
     with scene(browser, url, case_of(), plain) as (page, current, errors):
         fetch_fails(page)
@@ -298,8 +304,8 @@ def dials_case(browser, url, base, engine):
             require(look["gaugeAria"] == "true" and not look["focusable"], "gauge-aria", f"aria-hidden={look['gaugeAria']} focusable={look['focusable']}")
             for provider, key in MIXED:
                 phrase = (f"{'Claude Code' if provider == 'claude' else 'Codex log limits'}: {'5-hour' if key == 'hours' else 'Weekly'} limit "
-                          f"{TABLE[provider, key][3]} {'used' if provider == 'claude' else 'reported'}, resets")
-                require(phrase in look["label"], "gauge-name", f"{phrase!r} not in {look['label']!r}")
+                          f"{TABLE[provider, key][3]} {'used as of Jan 1 02:29 AM' if provider == 'claude' else 'reported'}, resets")
+                require(phrase in same_words(look["label"]), "gauge-name", f"{phrase!r} not in {look['label']!r}")
             fresh_codex = page.evaluate(CODEX)
             require(len(fresh_codex) == 2 and not look["old"], "gauge-old", f"hour {hour} fresh readings are old {look['old']}")
             long_ago = {MIXED[0]: CLOCK - 3540, MIXED[1]: CLOCK - 3660, MIXED[2]: CLOCK - 172800, MIXED[3]: CLOCK - 172800}
@@ -315,9 +321,9 @@ def dials_case(browser, url, base, engine):
                     require(tips == [INK, OLD_INK], "gauge-old", f"needles {tips}")
                     refresh_fixture(aged, aged_state, aged_errors, {**aged_state[0], "now": CLOCK + 172800, "usage": usage(*MIXED, seen={k: CLOCK for k in MIXED[:2]})})
                     later = aged.evaluate(LOOK)
-                    label = re.sub(r"\s", " ", later["label"])
+                    label = same_words(later["label"])
                     aged.evaluate("() => document.querySelector('.board').click()")
-                    row = aged.evaluate("() => document.querySelectorAll('.panel li.line > .to')[1].textContent.replace(/\\s/g, ' ')")
+                    row = same_words(aged.evaluate("() => document.querySelectorAll('.panel li.line > .to')[1].textContent"))
                     require("Weekly limit 50% used as of Jan 1 02:30 AM, resets" in label and row == "Weekly limit, resets Thu 10:00 AM \u00b7 as of Jan 1 02:30 AM",
                             "gauge-old", f"as-of words: {label!r} {row!r}")
                     print(f"  gauge-old {engine} fresh=59m old=61m,2d codex same", flush=True)

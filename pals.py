@@ -330,6 +330,7 @@ def _save_plan(rows):
             if not incoming:
                 return
             _, saved = _plan_rows(previous, now)
+            stamped = {key: {**row, "seen": now} for key, row in incoming.items()}  # the stamp comes last, so a "seen" on standard input never wins
             new = path.with_suffix(f".{os.getpid()}.new")  # one per session, so two at once never share a file
             created = False
             temp_fd = None
@@ -338,7 +339,7 @@ def _save_plan(rows):
                 created = True
                 with os.fdopen(temp_fd, "w") as stream:
                     temp_fd = None  # fdopen owns the descriptor from here
-                    stream.write(json.dumps({**saved, **{key: {**row, "seen": now} for key, row in incoming.items()}}))  # the stamp comes last, so a "seen" on standard input never wins
+                    stream.write(json.dumps({**saved, **stamped}))
                 new.replace(path)  # in one step, so the studio never reads half a file
             except OSError:
                 if created:

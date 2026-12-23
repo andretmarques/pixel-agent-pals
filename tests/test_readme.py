@@ -28,7 +28,7 @@ COVERED = {
     "done": ("finished its turn",), "context": ("context window",), "trouble": ("test or build",), "pulls": ("pull request",),
     "spans": ("timeline",), "tokens": ("reported codex tokens",), "total": ("token counts",), "plan": ("your claude plan",), "hours": ("5-hour",),
     "usage": ("recent rate-limit reports", "recent local logs"), "provider": ("each provider",), "limits": ("five-hour and weekly percentages", "plan limits"),
-    "week": ("weekly",), "used": ("how much of your claude plan",), "resets": ("when each limit resets",), "seen": ("when each reading was taken",),
+    "week": ("weekly",), "used": ("how much of your claude plan",), "resets": ("when each limit resets",), "seen": ("when the status line read each figure",),
     "home": ("gone home", "went home"), "today": ("worked today",), "seconds": ("how long your agents worked",), "projects": ("on which projects",),
 }
 
@@ -267,6 +267,7 @@ def fails(problems, *words):
 def test_the_readme_keeps_up_with_the_code():
     found = check_everything()
     assert not found, "\n" + "\n".join(found)
+    assert "when the status line last read it" in (ROOT / "SECURITY.md").read_text()   # what the page shows of the Claude plan
 
 
 def test_a_changed_source_fails_until_the_pictures_are_remade():
