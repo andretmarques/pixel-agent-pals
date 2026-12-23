@@ -732,6 +732,9 @@ const seenAt = (seen, provider = 'claude') => rowsOf([{ provider, limits: { week
 for (const [seen, old] of [[100000 - 3540, false], [100000 - 3600, true], [100000 - 3660, true], [100005, false]]) {
   assert.strictEqual(seenAt(seen).old, old, `seen ${seen - 100000}`);
 }
+for (const [seen, old] of [[100299, false], [100301, true]]) {
+  assert.deepStrictEqual([seenAt(seen).old, seenAt(seen).asOf === 'as of an unknown time'], [old, old], `seen ${seen - 100000}`);
+}
 assert.match(seenAt(100005).asOf, /^as of (?!an unknown time)\\S/, 'a time just after the snapshot shows itself');
 for (const seen of [null, '5', NaN, -1, 1e300, undefined]) {
   assert.deepStrictEqual([seenAt(seen).old, seenAt(seen).asOf], [true, 'as of an unknown time'], `seen ${seen}`);

@@ -4,12 +4,14 @@ const COMMAS = /[,\u055D\u060C\u07F8\u1363\u1802\u1808\u2E32\u2E34\u2E41\u2E49\u
 const resetWords = new Intl.DateTimeFormat([], { weekday: 'short', hour: '2-digit', minute: '2-digit' });   // the viewer's language, like every other time on the page
 const seenWords = new Intl.DateTimeFormat([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
 const OLD_SECONDS = 3600;   // a Claude reading this many seconds old or more dims
+const YEAR_9999 = 253402300799;   // the last second of 9999: format() throws beyond it, and codex.py caps Codex resets there
+const SKEW_SECONDS = 300;   // a reading stamped this far past page time still counts as known
 const PLAN = { hours: ['5-hour limit', '5h'], week: ['Weekly limit', '7d'] };
 
 /** A Claude reading is old when its time is unknown, or 3600 seconds or more before page time. A time just after page time is fresh: the snapshot's clock is taken before the plan file is read. */
 function reading(claude, seen, now) {
-  if (!claude) return { old: false, asOf: '', turnsOld: Infinity };
-  const known = Number.isFinite(seen) && seen >= 0 && seen <= 253402300799;   // the cap keeps format() from throwing
+  if (!claude) return { old: false, asOf: '', turnsOld: Infinity };   // Infinity: this window never turns old, so it adds no refresh time
+  const known = Number.isFinite(seen) && seen >= 0 && seen <= now + SKEW_SECONDS;   // a time further ahead is a bad stamp, and now + 300 stays under the year-9999 cap
   const old = !known || now - seen >= OLD_SECONDS;
   return { old, asOf: known ? `as of ${seenWords.format(seen * 1000).replace(COMMAS, '')}` : 'as of an unknown time', turnsOld: old ? Infinity : seen + OLD_SECONDS };
 }
@@ -20,7 +22,7 @@ export function usageRows(data, now = data.now ?? Date.now() / 1000) {
     const claude = provider === 'claude';
     const windows = Object.entries(PLAN).flatMap(([key, [label, short]]) => {
       const { used, resets, seen } = limits?.[key] ?? {};
-      return Number.isFinite(used) && used >= 0 && used <= 100 && Number.isFinite(resets) && resets > now && resets <= 253402300799   // the last second of 9999, the cap codex.py uses for Codex resets
+      return Number.isFinite(used) && used >= 0 && used <= 100 && Number.isFinite(resets) && resets > now && resets <= YEAR_9999
         ? [{ key, label, short, used, resets, when: resetWords.format(resets * 1000).replace(COMMAS, ''), wording: claude ? 'used' : 'reported', ...reading(claude, seen, now) }] : [];
     });
     const announcesLimits = !claude && windows.length > 0;
