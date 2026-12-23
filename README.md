@@ -248,7 +248,7 @@ If another app takes the port while the demo starts, rerun the same command with
 
 ### Claude Code plan figures
 
-Add the Pals status line to `~/.claude/settings.json` to see how much of your Claude plan's 5-hour and weekly limits you have used. Codex limit reports come from recent local logs and need no status-line setup. Today and the front-desk dials keep the last valid reading for each Claude Code limit until that limit resets.
+Add the Pals status line to `~/.claude/settings.json` to see how much of your Claude plan's 5-hour and weekly limits you have used. Codex limit reports come from recent local logs and need no status-line setup. Today and the front-desk dials keep the last valid reading for each Claude Code limit until that limit resets. The figures update only while Claude Code runs the status line in a terminal; the Claude desktop app does not run it. Today and the Today button's screen reader summary say when each reading was taken, and a reading 60 minutes old or more dims its dial.
 
 ```json
 "statusLine": { "type": "command", "command": "pixel-agent-pals statusline" }
