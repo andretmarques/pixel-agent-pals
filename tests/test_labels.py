@@ -712,12 +712,12 @@ for (const caller of [first, second, third]) caller.state = 'Working';
 scaleFive(1180, [], 0);
 pack = originalPack;
 
-const win = (used, resets) => ({ used, resets });
+const win = (used, resets, seen) => ({ used, resets, seen });
 const rowsOf = (usage, now = 100) => usageRows({ usage }, now);
 const claudeWith = (extra) => rowsOf([{ provider: 'claude', limits: { hours: win(0, 101), ...extra } }]);
 const kept = claudeWith({ week: win(50, 200) })[0].windows;
-assert.deepStrictEqual(kept.map(({ key, short, used, wording }) => [key, short, used, wording]),
-  [['hours', '5h', 0, 'used'], ['week', '7d', 50, 'used']], 'a reported 0% stays');
+assert.deepStrictEqual(kept.map(({ key, short, used, wording, old, asOf }) => [key, short, used, wording, old, asOf]),
+  [['hours', '5h', 0, 'used', true, 'as of an unknown time'], ['week', '7d', 50, 'used', true, 'as of an unknown time']], 'a reported 0% stays, and a reading with no time is old');
 for (const bad of [null, NaN, -1, 101, '5', undefined]) {
   assert.deepStrictEqual(claudeWith({ week: win(bad, 200) })[0].windows.map((w) => w.key), ['hours'], `used ${bad} is dropped alone`);
 }
@@ -727,6 +727,16 @@ for (const resets of [undefined, 100, 99, NaN, 1e13, 1e16]) {
 assert.deepStrictEqual(claudeWith({ week: win(50, 253402300799) })[0].windows.map((w) => w.key), ['hours', 'week'], 'the last second of 9999 stays');
 assert.deepStrictEqual(claudeWith({ week: win(50, 253402300800) })[0].windows.map((w) => w.key), ['hours'], 'the first second of 10000 drops');
 assert.deepStrictEqual(rowsOf([]), []);
+// A Claude reading is old at 3600 seconds, and an unknown or impossible time counts as old without throwing. Codex is never old.
+const seenAt = (seen, provider = 'claude') => rowsOf([{ provider, limits: { week: win(50, 1e6, seen) } }], 100000)[0].windows[0];
+for (const [seen, old] of [[100000 - 3540, false], [100000 - 3600, true], [100000 - 3660, true], [100005, false]]) {
+  assert.strictEqual(seenAt(seen).old, old, `seen ${seen - 100000}`);
+}
+assert.match(seenAt(100005).asOf, /^as of (?!an unknown time)\\S/, 'a time just after the snapshot shows itself');
+for (const seen of [null, '5', NaN, -1, 1e300, undefined]) {
+  assert.deepStrictEqual([seenAt(seen).old, seenAt(seen).asOf], [true, 'as of an unknown time'], `seen ${seen}`);
+}
+assert.deepStrictEqual([seenAt(100000 - 172800, 'codex').old, seenAt(100000 - 172800, 'codex').asOf], [false, ''], 'Codex never dims');
 const codex = rowsOf([{ provider: 'codex', limits: { week: win(0, 300) } }])[0];
 assert.deepStrictEqual([codex.name, codex.windows[0].wording, codex.announcesLimits], ['Codex', 'reported', true]);
 assert.strictEqual(usageRows({ now: 150, usage: [{ provider: 'claude', limits: { hours: win(1, 120), week: win(1, 160) } }] })[0].windows.length, 1,
@@ -757,6 +767,14 @@ assert.strictEqual(clock.expired(soon), true, 'the browser clock moving back doe
 const renewed = { now: 50, usage: soon.usage };
 clock.arm(clock.rows(renewed));
 assert.strictEqual(clock.expired(renewed), false, 'a new snapshot re-anchors the clock');
+const fresh = { now: 100, usage: [{ provider: 'claude', limits: { hours: win(10, 100000, 40) } }] };
+const turn = limitClock();
+at(1000);
+turn.arm(turn.rows(fresh));
+at(1000 + 3539);
+assert.strictEqual(turn.expired(fresh), false, 'a fresh reading, one second before it turns old');
+at(1000 + 3540);
+assert.strictEqual(turn.expired(fresh), true, 'a reading turns old without a new snapshot');
 globalThis.Date.now = realNow;
 
 // A real locale whose date format holds a comma that is not ASCII: Tigrinya, in a fresh copy of today.js.

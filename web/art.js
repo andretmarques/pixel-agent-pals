@@ -69,8 +69,10 @@ function surface(w, h) {
 
 export const AMBER = 80;   // percent where a dial's arc and its .high mark turn amber
 const DIAL_W = 21, ROOT_PX = 16;   // a dial's art pixels across, and the default root size, where one art pixel is one CSS pixel
-export function limitDial(used) {
+const OLD_DIAL = ['#e3e8e5', '#a3afaa', '#bac4c0', '#5a6662'];   // face, arc, amber part, needle and marks, for a reading that is out of date
+export function limitDial(used, old = false) {
   const dial = surface(DIAL_W, 11), c = dial.getContext('2d');
+  const [face, arc, high, ink] = old ? OLD_DIAL : [CREAM, LEAF, LIGHT.bulb, INK];   // inside, because LIGHT is declared further down
   // px is a deliberate exception to the rem rule: each art pixel must be a whole number of CSS pixels, which no rem value can give.
   // The width steps with the text in whole pixels per art pixel (at least one), so pixelated art never splits unevenly.
   // A browser without CSS round() rejects the second value and keeps the plain rem width.
@@ -79,16 +81,16 @@ export function limitDial(used) {
   dial.style.width = `max(${DIAL_W}px, round(${DIAL_W / ROOT_PX}rem, ${DIAL_W}px))`;
   for (let x = -10; x <= 10; x++) {
     const rise = Math.round(Math.sqrt(100 - x * x));
-    rect(c, 10 + x, 10 - rise, 1, rise + 1, CREAM);
+    rect(c, 10 + x, 10 - rise, 1, rise + 1, face);
   }
   const dot = (angle, radius, color) =>
     rect(c, 10 + radius * Math.cos(angle), 10 + radius * Math.sin(angle), 1, 1, color);
   for (let step = 0; step <= 180; step++) {
-    dot(Math.PI * (1 + step / 180), 10, step < AMBER * 180 / 100 ? LEAF : LIGHT.bulb);
+    dot(Math.PI * (1 + step / 180), 10, step < AMBER * 180 / 100 ? arc : high);
   }
-  for (const radius of [9, 10]) dot(Math.PI * (1 + AMBER / 100), radius, INK);
+  for (const radius of [9, 10]) dot(Math.PI * (1 + AMBER / 100), radius, ink);
   const angle = Math.PI * (1 + used / 100);
-  for (let radius = 0; radius <= 8; radius++) dot(angle, radius, INK);
+  for (let radius = 0; radius <= 8; radius++) dot(angle, radius, ink);
   return dial;
 }
 
