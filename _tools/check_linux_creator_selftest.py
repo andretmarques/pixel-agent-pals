@@ -544,15 +544,24 @@ def run(runtime):
     ):
         # only the hanging child tests the real 1 s limit: under it a slow start would hide what the others print
         start, allowed = (run, 1) if case == "timeout" else (patient, limit)
+        real_popen = subprocess.Popen
 
         def controlled_child(*argv, **options):
             return start(sys.executable, "-IB", "-c", code, **options)
 
         for early in (False, True):
             started = time.monotonic()
-            with patch(runtime.__name__ + ".run", side_effect=controlled_child):
-                deadline = started + allowed if early else None
+            spawned = []
+
+            def spawn(*argv, **options):  # only a child that really started counts
+                spawned.append(real_popen(*argv, **options))
+                return spawned[-1]
+
+            with patch(runtime.__name__ + ".run", side_effect=controlled_child), \
+                    patch.object(subprocess, "Popen", side_effect=spawn):
+                deadline = time.monotonic() + allowed if early else None
                 assert creator_diagnostic(runtime, account, deadline=deadline) == "unavailable", case
+            assert spawned, f"{case}: the child never started"
             assert not hung, "a diagnostic hung"
             assert time.monotonic() - started < limit + 1.5, case
     print("ok")

@@ -19,7 +19,7 @@ import subprocess
 import sys
 import tarfile
 import time
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -365,9 +365,16 @@ def exercise(account: Account, archive: bytes, mode: str) -> None:
         try:
             # shortcut: retirement can race a useradd that outlived its timeout; wait for it if the check runs on a persistent host
             try:
-                if fresh and records(account) != (None, None):  # useradd may write the account before provision fails or times out
-                    with stage("retirement"):
-                        retire(account)
+                if fresh:
+                    try:
+                        remains = records(account) != (None, None)  # useradd may write the account before provision fails or times out
+                    except BaseException:
+                        with suppress(OSError):  # a broken output must not replace the lookup's error
+                            print("fail retirement lookup", flush=True)  # the account may still be there
+                        raise
+                    if remains:
+                        with stage("retirement"):
+                            retire(account)
             except BaseException:  # nothing here may replace the first error
                 if first is None:
                     raise
