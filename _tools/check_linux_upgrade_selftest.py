@@ -811,7 +811,7 @@ def test_archive_dispatch(r, *, retirement=False):
                     r.exercise(account, b"archive", "both")
                 except BaseException as error:
                     if nonzero:
-                        assert type(error) is RuntimeError and error is not retire_error
+                        assert type(error) is RuntimeError and error is not retire_error, error
                     else:
                         assert error is expected, error
                 else:

@@ -19,7 +19,7 @@ import subprocess
 import sys
 import tarfile
 import time
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -369,7 +369,8 @@ def exercise(account: Account, archive: bytes, mode: str) -> None:
                     try:
                         remains = records(account) != (None, None)  # useradd may write the account before provision fails or times out
                     except BaseException:
-                        print("fail retirement lookup", flush=True)  # the account may still be there
+                        with suppress(OSError):  # a broken output must not replace the lookup's error
+                            print("fail retirement lookup", flush=True)  # the account may still be there
                         raise
                     if remains:
                         with stage("retirement"):
