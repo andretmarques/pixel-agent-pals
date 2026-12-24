@@ -365,9 +365,15 @@ def exercise(account: Account, archive: bytes, mode: str) -> None:
         try:
             # shortcut: retirement can race a useradd that outlived its timeout; wait for it if the check runs on a persistent host
             try:
-                if fresh and records(account) != (None, None):  # useradd may write the account before provision fails or times out
-                    with stage("retirement"):
-                        retire(account)
+                if fresh:
+                    try:
+                        remains = records(account) != (None, None)  # useradd may write the account before provision fails or times out
+                    except BaseException:
+                        print("fail retirement lookup", flush=True)  # the account may still be there
+                        raise
+                    if remains:
+                        with stage("retirement"):
+                            retire(account)
             except BaseException:  # nothing here may replace the first error
                 if first is None:
                     raise

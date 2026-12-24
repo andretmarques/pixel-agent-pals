@@ -608,7 +608,7 @@ def test_retirement_condition(runtime, account):
         (absent, half_uid, failed, False, "fail provision\nfail retirement\n"),
         (unread, unread, unread, False, ""),
         (unread, written, unread, False, ""),  # nothing is known about before: not ours to retire
-        (absent, unread, failed, False, "fail provision\n"),
+        (absent, unread, failed, False, "fail provision\nfail retirement lookup\n"),
     ):
         def records(_):
             state = after if provision.called or sys.exc_info()[0] else before  # in flight: the first lookup raised
@@ -645,7 +645,7 @@ def test_retirement_condition(runtime, account):
         else:
             raise AssertionError("an unreadable final lookup passed")
     assert not retire.called and runtime.interrupt_deferred is False
-    assert re.fullmatch(r"pass provision [\d.]+s\npass manager [\d.]+s\npass fixture [\d.]+s\n", output.getvalue()), output.getvalue()
+    assert re.fullmatch(r"pass provision [\d.]+s\npass manager [\d.]+s\npass fixture [\d.]+s\nfail retirement lookup\n", output.getvalue()), output.getvalue()
 
 
 def run(runtime):

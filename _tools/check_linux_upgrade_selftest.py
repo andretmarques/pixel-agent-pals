@@ -813,7 +813,7 @@ def test_archive_dispatch(r, *, retirement=False):
                     if nonzero:
                         assert type(error) is RuntimeError and error is not retire_error
                     else:
-                        assert error is expected
+                        assert error is expected, error
                 else:
                     assert expected is None and valid
             elif valid:

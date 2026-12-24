@@ -550,9 +550,11 @@ def run(runtime):
 
         for early in (False, True):
             started = time.monotonic()
-            with patch(runtime.__name__ + ".run", side_effect=controlled_child):
+            with patch(runtime.__name__ + ".run", side_effect=controlled_child), \
+                    patch.object(subprocess, "Popen", wraps=subprocess.Popen) as child:
                 deadline = started + allowed if early else None
                 assert creator_diagnostic(runtime, account, deadline=deadline) == "unavailable", case
+            assert child.called, f"{case}: the child never started"
             assert not hung, "a diagnostic hung"
             assert time.monotonic() - started < limit + 1.5, case
     print("ok")
