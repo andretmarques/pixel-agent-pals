@@ -559,7 +559,7 @@ def run(runtime):
 
             with patch(runtime.__name__ + ".run", side_effect=controlled_child), \
                     patch.object(subprocess, "Popen", side_effect=spawn):
-                deadline = started + allowed if early else None
+                deadline = time.monotonic() + allowed if early else None
                 assert creator_diagnostic(runtime, account, deadline=deadline) == "unavailable", case
             assert spawned, f"{case}: the child never started"
             assert not hung, "a diagnostic hung"
