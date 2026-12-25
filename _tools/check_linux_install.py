@@ -369,7 +369,7 @@ def exercise(account: Account, archive: bytes, mode: str) -> None:
                     try:
                         remains = records(account) != (None, None)  # useradd may write the account before provision fails or times out
                     except BaseException:
-                        with suppress(OSError):  # a broken output must not replace the lookup's error
+                        with suppress(Exception):  # a broken output must not replace the lookup's error
                             print("fail retirement lookup", flush=True)  # the account may still be there
                         raise
                     if remains:
