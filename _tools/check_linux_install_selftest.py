@@ -13,7 +13,7 @@ from io import StringIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 def test_desks(runtime):
     c, x = runtime.CASES["claude"], runtime.CASES["codex"]
@@ -630,22 +630,26 @@ def test_retirement_condition(runtime, account):
 
     def unreadable_after_fixture(_):
         if fixture.called:
+            sys.stdout = broken or sys.stdout  # only the last line meets it; redirect_stdout puts the real one back
             raise unread
         return absent
 
-    # everything passed, then the records cannot be read: the account may still be there, so the run must fail
-    with patch.object(runtime, "provision"), patch.object(runtime, "lookup", return_value=account), \
-            patch.object(runtime, "start_manager"), patch.object(runtime, "run_fixture") as fixture, \
-            patch.object(runtime, "records", side_effect=unreadable_after_fixture), \
-            patch.object(runtime, "retire") as retire, redirect_stdout(StringIO()) as output:
-        try:
-            runtime.exercise(account, b"archive", "both")
-        except OSError as seen:
-            assert seen is unread, seen
-        else:
-            raise AssertionError("an unreadable final lookup passed")
-    assert not retire.called and runtime.interrupt_deferred is False
-    assert re.fullmatch(r"pass provision [\d.]+s\npass manager [\d.]+s\npass fixture [\d.]+s\nfail retirement lookup\n", output.getvalue()), output.getvalue()
+    pipe, closed = Mock(**{"write.side_effect": BrokenPipeError("broken output")}), StringIO()
+    closed.close()
+    # everything passed, then the records cannot be read: the account may still be there, so the run must fail with that error
+    for broken, last in ((None, "fail retirement lookup\n"), (pipe, ""), (closed, "")):
+        with patch.object(runtime, "provision"), patch.object(runtime, "lookup", return_value=account), \
+                patch.object(runtime, "start_manager"), patch.object(runtime, "run_fixture") as fixture, \
+                patch.object(runtime, "records", side_effect=unreadable_after_fixture), \
+                patch.object(runtime, "retire") as retire, redirect_stdout(StringIO()) as output:
+            try:
+                runtime.exercise(account, b"archive", "both")
+            except Exception as seen:
+                assert seen is unread, repr(seen)
+            else:
+                raise AssertionError("an unreadable final lookup passed")
+        assert not retire.called and runtime.interrupt_deferred is False
+        assert re.fullmatch(r"pass provision [\d.]+s\npass manager [\d.]+s\npass fixture [\d.]+s\n" + last, output.getvalue()), output.getvalue()
 
 
 def run(runtime):
