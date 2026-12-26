@@ -19,6 +19,7 @@ MIXED = tuple(TABLE)
 CLAUDE_WEEK, CODEX_WEEK = MIXED[1], MIXED[3]
 CODEX_TOKENS = {"total": 30000, "projects": [{"project": "bike-route-finder", "tokens": 18000}, {"project": "recipe-box", "tokens": 12000}]}   # as demo.py reports them
 INK, LEAF, BULB = [42, 28, 23, 255], [79, 148, 80, 255], [255, 181, 90, 255]   # art.js INK, LEAF and LIGHT.bulb
+OLD_INK = [29, 37, 34, 255]                                                     # art.js OLD_DIAL needle, #1d2522
 TIPS = [(2, 10), (10, 2), (18, 8), (18, 10)]                                    # where the needles for 0, 50, 90 and 100% end on a 21x11 dial
 SIZES = ((600, 820), (760, 900), (834, 1178), (834, 1078), (900, 820), (1180, 820), (1194, 802))
 CALLERS = (0, 1, 2, 3, 6, "pair")
@@ -58,10 +59,14 @@ LOOK = r"""() => {
         head: q('.board .head') ? rect(q('.board .head')) : null, counts: all('.board .count').map(rect),
         boardText: board.textContent, bars: all('.board .bar .to').map(n => n.textContent), high: all('.gauge.high .gauge-reading b').map(n => n.textContent),
         boardScroll: board.scrollHeight - board.clientHeight, label: board.getAttribute('aria-label'),
+        old: all('.gauge.old').map(g => [g.closest('.gauge-row').querySelector('.gauge-provider').textContent, g.querySelector('.gauge-reading > span').textContent]),
         panel: q('.panel').open ? q('.panel').textContent : '', viewport: [innerWidth, innerHeight], lost: q('.lost').textContent,
         focusable: all('.gauges button, .gauges a, .gauges input, .gauges select, .gauges [tabindex]').length,
     };
 }"""
+# What a Codex gauge draws and holds, so a Claude reading's age can be shown to leave it alone. Pixels, because Firefox encodes the same ones to different data URLs.
+CODEX = """() => [...document.querySelectorAll('.gauge-row')].filter(r => r.querySelector('.gauge-provider').textContent === 'Codex')
+    .flatMap(r => [...r.querySelectorAll('.gauge')].map(g => [g.outerHTML, [...g.querySelector('canvas').getContext('2d').getImageData(0, 0, 21, 11).data].join()]))"""
 # The painted canvas pixels: the needle tip, its mirror, one pixel of the amber arc and one of the green arc.
 PIXELS = """tips => [...document.querySelectorAll('.gauges canvas')].map((canvas, i) => {
     const c = canvas.getContext('2d'), at = (x, y) => [...c.getImageData(x, y, 1, 1).data];
@@ -84,14 +89,21 @@ CONTRAST = r"""() => {
 }"""
 
 
-def window(provider, key):
-    return {"used": TABLE[provider, key][0], "resets": TABLE[provider, key][1]}
+def window(provider, key, seen=None):   # a Claude reading is fresh unless a case sets its time
+    row = {"used": TABLE[provider, key][0], "resets": TABLE[provider, key][1]}
+    if seen is not None or provider == "claude":
+        row["seen"] = CLOCK - 60 if seen is None else seen
+    return row
 
 
-def usage(*keys):
+def same_words(text):   # WebKit on a Mac joins a date and a time with "at", and engines differ in which space they use
+    return re.sub(r"(\bJan(?: 1)?) at ", r"\1 ", re.sub(r"\s", " ", text))
+
+
+def usage(*keys, seen=None):   # seen: {(provider, key): time of the reading}
     found = {}
     for provider, key in keys:
-        found.setdefault(provider, {})[key] = window(provider, key)
+        found.setdefault(provider, {})[key] = window(provider, key, (seen or {}).get((provider, key)))
     return [{"provider": p, "limits": limits, **({"tokens": CODEX_TOKENS} if p == "codex" else {})} for p, limits in found.items()]
 
 
@@ -175,11 +187,12 @@ def windows_case(browser, url, base):
             look = page.evaluate(LOOK)
             words = {k: TABLE[k][4].replace(" AM", "") if short else TABLE[k][4] for k in MIXED}
             require(look["tuples"] == [[NAMES[p], *TABLE[p, k][2:4], words[p, k]] for p, k in MIXED], "gauge-locale", f"{locale} dials {look['tuples']}")
-            label = re.sub(r"\s", " ", look["label"])
+            label = same_words(look["label"])
             page.evaluate("() => document.querySelector('.board').click()")
-            rows = page.evaluate("() => [...document.querySelectorAll('.panel li.line > .to')].map(n => n.textContent.replace(/\\s/g, ' '))")
-            for (provider, key), row in zip(MIXED, rows):
-                need = f"{'5-hour' if key == 'hours' else 'Weekly'} limit, resets {words[provider, key]}"
+            rows = page.evaluate("() => [...document.querySelectorAll('.panel li.line > .to')].map(n => n.textContent)")
+            for (provider, key), row in zip(MIXED, map(same_words, rows)):
+                as_of = "" if provider != "claude" else " \u00b7 as of 1 Jan 02:29" if short else " \u00b7 as of Jan 1 02:29 AM"
+                need = f"{'5-hour' if key == 'hours' else 'Weekly'} limit, resets {words[provider, key]}{as_of}"
                 require(row == need and f"resets {words[provider, key]}" in label, "gauge-locale", f"{locale} row {row!r} label {label!r} want {need!r}")
             require(len(rows) == len(MIXED), "gauge-locale", f"{locale} rows {rows}")
     nothing = [{"provider": "claude", "limits": {"hours": {"used": 101, "resets": 471600}}}, {"provider": "codex", "limits": {"week": {"used": 1, "resets": 100}}}]
@@ -254,6 +267,16 @@ def expiry_case(browser, url, base):
             {"provider": "claude", "limits": {"hours": {"used": 30, "resets": CLOCK + 200}}}]})
         shape, look = at(page, CLOCK + 100)
         require(look["tuples"] == [["Claude", "5h", "30%", "Thu 02:33 AM"]], "gauge-expiry", f"a new snapshot {look['tuples']}")
+    turning = with_usage(state, [{"provider": "claude", "limits": {"hours": {"used": 40, "resets": CLOCK + 99999, "seen": CLOCK - 3590}}}])
+    with scene(browser, url, case_of(), turning) as (page, current, errors):
+        fetch_fails(page)   # the retained snapshot still turns old
+        try:
+            require(not at(page, CLOCK + 9.999)[1]["old"], "gauge-old", "dim before t+10")
+            dim = at(page, CLOCK + 10)[1]["old"]
+            require(dim == [["Claude", "5h"]], "gauge-old", f"t+10 old gauges {dim}")
+        finally:
+            page.unroute(url + "state.json", FAIL)
+        refresh_fixture(page, current, errors, turning)   # clears the lost notice, which a scene may not end with
     plain = with_usage(state, [])
     with scene(browser, url, case_of(), plain) as (page, current, errors):
         fetch_fails(page)
@@ -281,8 +304,31 @@ def dials_case(browser, url, base, engine):
             require(look["gaugeAria"] == "true" and not look["focusable"], "gauge-aria", f"aria-hidden={look['gaugeAria']} focusable={look['focusable']}")
             for provider, key in MIXED:
                 phrase = (f"{'Claude Code' if provider == 'claude' else 'Codex log limits'}: {'5-hour' if key == 'hours' else 'Weekly'} limit "
-                          f"{TABLE[provider, key][3]} {'used' if provider == 'claude' else 'reported'}, resets")
-                require(phrase in look["label"], "gauge-name", f"{phrase!r} not in {look['label']!r}")
+                          f"{TABLE[provider, key][3]} {'used as of Jan 1 02:29 AM' if provider == 'claude' else 'reported'}, resets")
+                require(phrase in same_words(look["label"]), "gauge-name", f"{phrase!r} not in {look['label']!r}")
+            fresh_codex = page.evaluate(CODEX)
+            require(len(fresh_codex) == 2 and not look["old"], "gauge-old", f"hour {hour} fresh readings are old {look['old']}")
+            long_ago = {MIXED[0]: CLOCK - 3540, MIXED[1]: CLOCK - 3660, MIXED[2]: CLOCK - 172800, MIXED[3]: CLOCK - 172800}
+            with scene(browser, url, case_of(input=EVENING.replace("HOUR", str(hour))), with_usage(state, usage(*MIXED, seen=long_ago))) as (aged, aged_state, aged_errors):
+                aged.evaluate("() => window.studioLayout.loop(5000)")
+                dim = aged.evaluate(LOOK)
+                require(dim["old"] == [["Claude", "7d"]], "gauge-old", f"hour {hour} old gauges {dim['old']}")
+                ink = aged.evaluate("() => getComputedStyle(document.querySelector('.gauge.old')).color")   # --board-ink-old, day then evening
+                require(ink == ("rgb(90, 102, 98)" if hour == 12 else "rgb(184, 196, 191)"), "gauge-old", f"hour {hour} old text colour {ink}")
+                ratios = aged.evaluate(CONTRAST)
+                require(len(ratios) > 4 and min(ratios) >= 4.5, "gauge-contrast", f"hour {hour} old reading, lowest {min(ratios):.2f} of {len(ratios)}")
+                require(aged.evaluate(CODEX) == fresh_codex, "gauge-old", f"hour {hour} a Claude reading's age changed the Codex gauges")
+                if hour == 12:
+                    tips = [d["tip"] for d in aged.evaluate(PIXELS, TIPS)[:2]]
+                    require(tips == [INK, OLD_INK], "gauge-old", f"needles {tips}")
+                    refresh_fixture(aged, aged_state, aged_errors, {**aged_state[0], "now": CLOCK + 172800, "usage": usage(*MIXED, seen={k: CLOCK for k in MIXED[:2]})})
+                    later = aged.evaluate(LOOK)
+                    label = same_words(later["label"])
+                    aged.evaluate("() => document.querySelector('.board').click()")
+                    row = same_words(aged.evaluate("() => document.querySelectorAll('.panel li.line > .to')[1].textContent"))
+                    require("Weekly limit 50% used as of Jan 1 02:30 AM, resets" in label and row == "Weekly limit, resets Thu 10:00 AM \u00b7 as of Jan 1 02:30 AM",
+                            "gauge-old", f"as-of words: {label!r} {row!r}")
+                    print(f"  gauge-old {engine} fresh=59m old=61m,2d codex same", flush=True)
             if hour == 20:
                 continue
             stops = page.evaluate("() => [...document.querySelectorAll('.corner button, .corner a, .corner [tabindex]')].map(n => n.className.split(' ')[0])")
@@ -305,6 +351,16 @@ def dials_case(browser, url, base, engine):
         require(len(dials) == 4 and all(d["size"] == [21, 11] and abs(d["css"] - width) < .01 for d in dials), "gauge-paint",
                 f"{percent}% root: dials are not {width} CSS px wide {dials}")
         widths[percent] = width
+    fresh, aged = usage(*MIXED), usage(*MIXED, seen={MIXED[0]: CLOCK - 3660, MIXED[1]: CLOCK - 3660})
+    looks = []
+    for listing in (fresh, aged):   # an old reading dims and adds no width, at a phone and a 175% root
+        with scene(browser, url, case_of(390, 844, percent=175), with_usage(base_state(base), listing)) as (page, _, _):
+            page.evaluate("() => document.querySelector('.board').click()")
+            looks.append(page.evaluate(LOOK))
+            panel = page.evaluate("() => { const p = document.querySelector('.panel'); return [p.scrollWidth, p.clientWidth]; }")
+            require(panel[0] <= panel[1], "gauge-old", f"175% Today panel scrolls sideways {panel}")
+    require(not looks[0]["old"] and len(looks[1]["old"]) == 2 and all(close(looks[0][f], looks[1][f], .5) for f in ("gauges", "gaugeWords", "scroll")),
+            "gauge-old", f"175% phone strip moved with an old reading: {looks[0]['gauges']} {looks[1]['gauges']}")
     print(f"  gauge-paint {engine} roots {' '.join(f'{p}%={w}' for p, w in widths.items())}", flush=True)
 
 

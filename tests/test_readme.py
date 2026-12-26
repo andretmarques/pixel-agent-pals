@@ -28,7 +28,7 @@ COVERED = {
     "done": ("finished its turn",), "context": ("context window",), "trouble": ("test or build",), "pulls": ("pull request",),
     "spans": ("timeline",), "tokens": ("reported codex tokens",), "total": ("token counts",), "plan": ("your claude plan",), "hours": ("5-hour",),
     "usage": ("recent rate-limit reports", "recent local logs"), "provider": ("each provider",), "limits": ("five-hour and weekly percentages", "plan limits"),
-    "week": ("weekly",), "used": ("how much of your claude plan",), "resets": ("when each limit resets",),
+    "week": ("weekly",), "used": ("how much of your claude plan",), "resets": ("when each limit resets",), "seen": ("when the status line read each figure",),
     "home": ("gone home", "went home"), "today": ("worked today",), "seconds": ("how long your agents worked",), "projects": ("on which projects",),
 }
 
@@ -206,6 +206,7 @@ def code_numbers():
             "mebibytes of a log refresh checkpoint": (r"(\d+) MiB target, checked after each complete piece", READ >> 20),
             "mebibytes of a usual read piece": (r"usual piece is (\d+) MiB", PIECE >> 20),
             "mebibytes a usual read can reach": (r"usual piece is \d+ MiB and can overshoot the target, so a read can reach about (\d+) MiB", (READ + PIECE) >> 20),
+            "minutes before a Claude reading dims": (r"reading (\d+) minutes old or more dims", int(re.search(r"OLD_SECONDS = (\d+)", (ROOT / "web/today.js").read_text())[1]) // 60),
             "seconds between refreshes": (r"refreshes every (\d+) seconds", POLL_SECONDS)}
 
 
@@ -266,6 +267,7 @@ def fails(problems, *words):
 def test_the_readme_keeps_up_with_the_code():
     found = check_everything()
     assert not found, "\n" + "\n".join(found)
+    assert "when the status line last read it" in (ROOT / "SECURITY.md").read_text()   # what the page shows of the Claude plan
 
 
 def test_a_changed_source_fails_until_the_pictures_are_remade():

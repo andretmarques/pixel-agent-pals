@@ -133,7 +133,7 @@ When several coordinators share a room, they pace in separate spots beside the d
 
 Tap **Today** to see how long your agents worked today and on which projects. On larger screens, when calls crowd the front desk, look for the small **Today** button above sound. The Today button’s screen reader summary includes the available token totals, even when the button is compact. The panel labels each provider and keeps one timeline for both. Claude Code shows its token counts and gets its plan limits from the optional [status line](#claude-code-plan-figures). Codex can show five-hour and weekly percentages from recent local logs without extra setup. Today shows when each limit resets and clears the reading at that time. A fork can copy an older reading, so check Codex for your current limits.
 
-Each limit that Claude Code or Codex reports also shows as a small dial in the front-desk corner, beneath **Today** and sound. A dial names the provider and window (`5h` or `7d`), gives the percent used and the day and time of the reset, and turns amber from 80%. It disappears when its window resets and returns with the next reading. The dials step aside while calls crowd the desktop front desk. When the corner is short, as with mixed Claude Code and Codex readings at small pixel sizes, the board's token counts give way to the dials. The Today button’s screen reader summary and the Today panel still carry every count and limit.
+Each limit that Claude Code or Codex reports also shows as a small dial in the front-desk corner, beneath **Today** and sound. A dial names the provider and window (`5h` or `7d`), gives the percent used and the day and time of the reset, and turns amber from 80%. A Claude dial dims once its reading is out of date. It disappears when its window resets and returns with the next reading. The dials step aside while calls crowd the desktop front desk. When the corner is short, as with mixed Claude Code and Codex readings at small pixel sizes, the board's token counts give way to the dials. The Today button’s screen reader summary and the Today panel still carry every count and limit.
 
 Reported Codex tokens cover responses recorded for the studio host’s local day. Pals adds input and output tokens and subtracts the cached input recorded for each response. A report can record zero cached input, and some replies have no report. Pals skips copied or conflicting records when it can identify them. Counts can fall as logs leave the read window or disappear if reads hit a limit. The token total and rate-limit readings are available independently.
 
@@ -189,7 +189,7 @@ On a spare screen, the lamps come on at 19:00 and the rooms dim further at 21:00
 | Front desk and bell | Agents go here when the studio can see they need you. The bell moves while an agent waits. |
 | Call card | The waiting agent's question or approval text. Tap it to read the full text. |
 | Today whiteboard | Time worked by project, with token rows where available. Tap it for the timeline. When space is tight, tap the small **Today** button. |
-| Limit dials | One dial for each live 5-hour or weekly window: provider, window, percent used and reset time, amber from 80%, gone at the reset. They step aside while calls crowd the desktop front desk. |
+| Limit dials | One dial for each live 5-hour or weekly window: provider, window, percent used and reset time, amber from 80%, gone at the reset. A Claude dial dims once its reading is out of date. They step aside while calls crowd the desktop front desk. |
 | Sound button | Turn question and completion chimes on or off on this screen. |
 | Violet coordinator with a light slate headset and project tag | A Claude project coordinator. Tap the tag for its threads. |
 | Coordinator clipboard | The coordinator is standing by or checking a thread that changed status. |
@@ -248,7 +248,7 @@ If another app takes the port while the demo starts, rerun the same command with
 
 ### Claude Code plan figures
 
-Add the Pals status line to `~/.claude/settings.json` to see how much of your Claude plan's 5-hour and weekly limits you have used. Codex limit reports come from recent local logs and need no status-line setup. Today and the front-desk dials keep the last valid reading for each Claude Code limit until that limit resets.
+Add the Pals status line to `~/.claude/settings.json` to see how much of your Claude plan's 5-hour and weekly limits you have used. Codex limit reports come from recent local logs and need no status-line setup. Today and the front-desk dials keep the last valid reading for each Claude Code limit until that limit resets. The figures update only while Claude Code runs the status line in a terminal; the Claude desktop app does not run it. Today and the Today button's screen reader summary say when the status line read each figure, and a reading 60 minutes old or more dims its dial.
 
 ```json
 "statusLine": { "type": "command", "command": "pixel-agent-pals statusline" }

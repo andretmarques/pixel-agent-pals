@@ -658,7 +658,7 @@ def test_usage_publication():
         claude_log = f.claude_log(root, run, cwd, [reply], sid=sid)
         os.utime(claude_log, (NOON, NOON))
         agents.PLAN.write_text(json.dumps({"five_hour": {"used_percentage": 5, "resets_at": x.BASE + 20}}))
-        hours = {"hours": {"used": 5, "resets": x.BASE + 20}}
+        hours = {"hours": {"used": 5, "resets": x.BASE + 20, "seen": None}}
         claude = {"provider": "claude", "limits": hours}
         week = {"week": {"used": 0, "resets": x.BASE + 20}}
         codex_provider = {"provider": "codex", "limits": week}
@@ -784,7 +784,7 @@ def test_usage_collision_during_outage():
         f.board.refresh()
         prior = read()
         assert prior["usage"] == [
-            {"provider": "claude", "limits": {"hours": {"used": 5, "resets": x.BASE + 20}}},
+            {"provider": "claude", "limits": {"hours": {"used": 5, "resets": x.BASE + 20, "seen": None}}},
             {"provider": "codex", "limits": {"hours": {"used": 30, "resets": x.BASE + 11}}},
         ]
         with mock.patch.object(agents, "listing", side_effect=agents.Pending):

@@ -18,7 +18,7 @@ def test_plan_comes_from_the_status_line():
             with mock.patch.object(sys, "stdin", stdin), mock.patch("builtins.print") as said, mock.patch.object(pals.time, "time", return_value=10):
                 pals.statusline([])
             assert said.call_args[0][0] == "5-hour 24% · week 63%"
-            assert agents.plan(100) == {"hours": {"used": 24, "resets": 500}}, "a limit that has reset is left out"
+            assert agents.plan(100) == {"hours": {"used": 24, "resets": 500, "seen": 10}}, "a limit that has reset is left out"
             agents.PLAN.write_text("broken")
             assert agents.plan(100) is None
         finally:
@@ -77,7 +77,7 @@ def test_a_reading_with_no_usable_reset_time_is_printed_and_keeps_the_last_good_
         mixed = {"five_hour": {"used_percentage": 30, "resets_at": float("nan")}, "seven_day": {"used_percentage": 50, "resets_at": int(time.time()) + 3600}}
         r = run_statusline(tmp, json.dumps({"rate_limits": mixed}).encode())
         saved = json.loads((Path(tmp) / "plan.json").read_text())
-        assert r.stdout == b"5-hour 30% \xc2\xb7 week 50%\n" and saved["five_hour"] == json.loads(good)["five_hour"] and saved["seven_day"] == mixed["seven_day"], (r.stdout, saved)
+        assert r.stdout == b"5-hour 30% \xc2\xb7 week 50%\n" and saved["five_hour"] == json.loads(good)["five_hour"] and saved["seven_day"] == {**mixed["seven_day"], "seen": saved["seven_day"]["seen"]}, (r.stdout, saved)
 
 
 def test_statusline_prints_the_limits_when_its_own_command_cannot_start():

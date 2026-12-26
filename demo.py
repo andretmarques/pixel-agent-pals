@@ -92,8 +92,8 @@ def snapshot():
         else:
             rooms.setdefault(row[0], []).append(a)
     tokens = [{"project": p, "tokens": n} for p, n in sorted(TOKENS.items(), key=lambda r: -r[1])]
-    plan = {"hours": {"used": 86, "resets": now - now % 3600 + 2 * 3600},
-            "week": {"used": 58, "resets": now - now % 86400 + 3 * 86400}}
+    plan = {"hours": {"used": 86, "resets": now - now % 3600 + 2 * 3600, "seen": now},
+            "week": {"used": 58, "resets": now - now % 86400 + 3 * 86400, "seen": now}}
     return {"now": now, "today": today(now), "tokens": {"total": sum(TOKENS.values()), "projects": tokens},
             "plan": plan, "usage": [{"provider": "claude", "limits": plan},
                                     {"provider": "codex", "limits": {"week": {"used": 0, "resets": now + 86400}},

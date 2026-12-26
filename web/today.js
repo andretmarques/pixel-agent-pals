@@ -2,16 +2,28 @@ import { AMBER, limitDial } from './art.js';
 
 const COMMAS = /[,\u055D\u060C\u07F8\u1363\u1802\u1808\u2E32\u2E34\u2E41\u2E49\u2E4C\u3001\uA4FE\uA60D\uA6F5\uFE10\uFE11\uFE50\uFE51\uFF0C\uFF64\u{1144D}\u{1145A}\u{16E97}\u{1DA87}]/gu;   // every punctuation mark Unicode names a comma
 const resetWords = new Intl.DateTimeFormat([], { weekday: 'short', hour: '2-digit', minute: '2-digit' });   // the viewer's language, like every other time on the page
+const seenWords = new Intl.DateTimeFormat([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+const OLD_SECONDS = 3600;   // a Claude reading this many seconds old or more dims
+const YEAR_9999 = 253402300799;   // the last second of 9999: format() throws beyond it, and codex.py caps Codex resets there
+const SKEW_SECONDS = 300;   // a reading stamped this far past page time still counts as known
 const PLAN = { hours: ['5-hour limit', '5h'], week: ['Weekly limit', '7d'] };
+
+/** A Claude reading is old when its time is unknown, or 3600 seconds or more before page time. A time just after page time is fresh: the snapshot's clock is taken before the plan file is read. */
+function reading(claude, seen, now) {
+  if (!claude) return { old: false, asOf: '', turnsOld: Infinity };   // Infinity: this window never turns old, so it adds no refresh time
+  const known = Number.isFinite(seen) && seen >= 0 && seen <= Math.min(now + SKEW_SECONDS, YEAR_9999);   // a time further ahead is a bad stamp
+  const old = !known || now - seen >= OLD_SECONDS;
+  return { old, asOf: known ? `as of ${seenWords.format(seen * 1000).replace(COMMAS, '')}` : 'as of an unknown time', turnsOld: old ? Infinity : seen + OLD_SECONDS };
+}
 
 /** A window counts from its reported percent until its reset, so a malformed or past one drops alone, and 0% stays. */
 export function usageRows(data, now = data.now ?? Date.now() / 1000) {
   return (data.usage ?? []).map(({ provider, limits, tokens }) => {
     const claude = provider === 'claude';
     const windows = Object.entries(PLAN).flatMap(([key, [label, short]]) => {
-      const { used, resets } = limits?.[key] ?? {};
-      return Number.isFinite(used) && used >= 0 && used <= 100 && Number.isFinite(resets) && resets > now && resets <= 253402300799   // the last second of 9999, the cap codex.py uses for Codex resets
-        ? [{ key, label, short, used, resets, when: resetWords.format(resets * 1000).replace(COMMAS, ''), wording: claude ? 'used' : 'reported' }] : [];
+      const { used, resets, seen } = limits?.[key] ?? {};
+      return Number.isFinite(used) && used >= 0 && used <= 100 && Number.isFinite(resets) && resets > now && resets <= YEAR_9999
+        ? [{ key, label, short, used, resets, when: resetWords.format(resets * 1000).replace(COMMAS, ''), wording: claude ? 'used' : 'reported', ...reading(claude, seen, now) }] : [];
     });
     const announcesLimits = !claude && windows.length > 0;
     return {
@@ -40,7 +52,7 @@ export function limitClock() {
     rows: (data) => usageRows(data, now(data.now)),
     /** Only the render that draws the dials arms the expiry; a panel reading the rows must not move it. */
     arm(rows) {
-      next = Math.min(...rows.flatMap((row) => row.windows.map((w) => w.resets)));
+      next = Math.min(...rows.flatMap((row) => row.windows.flatMap((w) => [w.resets, w.turnsOld])));
       return rows;
     },
     expired: (data) => now(data.now) >= next,
@@ -52,7 +64,7 @@ export function todayParts(data, { el, count, worked, clockTime, familyLabel }, 
   for (const { label, note, windows, tokens, reportLabel } of rows) {
     parts.push(el('section', '', el('h3', '', label),
       windows.length ? el('ul', '', ...windows.map((window) => el('li', 'line',
-        el('span', 'to', `${window.label}, resets ${window.when}`), el('span', 'time', `${window.used}% ${window.wording}`)))) : '',
+        el('span', 'to', `${window.label}, resets ${window.when}${window.asOf ? ` · ${window.asOf}` : ''}`), el('span', 'time', `${window.used}% ${window.wording}`)))) : '',
       note ? el('p', 'note', note) : '',
       tokens && reportLabel ? el('p', 'line', el('span', 'to', `${reportLabel}: ${count(tokens.total)}`)) : '',
       tokens ? el('p', 'note', reportLabel
@@ -106,7 +118,7 @@ export function renderBoard(board, rows, t, compact, { el, count, worked }) {
   const elapsed = t?.seconds ? worked(t.seconds) : '';
   const said = [elapsed ? `${elapsed} worked` : counts.length ? 'no elapsed work yet' : 'no work yet',
     ...counts.map(({ tokens, countLabel, reportLabel }) => reportLabel ? `${reportLabel}: ${count(tokens.total)}` : `${count(tokens.total)} ${countLabel}`),
-    ...rows.flatMap(({ label, windows }) => windows.map((w) => `${label}: ${w.label} ${w.used}% ${w.wording}, resets ${w.when}`))].join(', ');
+    ...rows.flatMap(({ label, windows }) => windows.map((w) => `${label}: ${w.label} ${w.used}% ${w.wording}${w.asOf ? ` ${w.asOf}` : ''}, resets ${w.when}`))].join(', ');
   board.setAttribute('aria-label', `Today, ${said}. Opens the list for the day.`);
   board.classList.toggle('with-counts', !compact && counts.length > 0);
   if (compact) return board.replaceChildren(el('b', '', 'Today'));
@@ -132,7 +144,7 @@ export function renderBoard(board, rows, t, compact, { el, count, worked }) {
 /** One strip row per provider that reports a live window: its name, then a dial with percent and reset for each window. */
 export function gaugeRows(rows, { el }) {
   return rows.filter(({ windows }) => windows.length).map(({ name, windows }) => el('span', 'gauge-row', el('b', 'gauge-provider', name),
-    ...windows.map(({ key, short, used, when }) => el('span', `gauge ${key}${used >= AMBER ? ' high' : ''}`,
-      el('span', 'gauge-reading', limitDial(used), el('span', '', short), el('b', '', `${used}%`)),
+    ...windows.map(({ key, short, used, when, old }) => el('span', `gauge ${key}${used >= AMBER ? ' high' : ''}${old ? ' old' : ''}`,
+      el('span', 'gauge-reading', limitDial(used, old), el('span', '', short), el('b', '', `${used}%`)),
       el('span', '', when)))));
 }
