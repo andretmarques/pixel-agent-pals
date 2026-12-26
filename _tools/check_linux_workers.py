@@ -22,7 +22,11 @@ def timings(r, result, labels, *, progress=False, inputs=False, report_failure=F
             break
         elapsed.append(match[1].decode())
         if progress:
-            print(f"pass {label} {elapsed[-1]}s", flush=True)
+            line = f"pass {label} {elapsed[-1]}s"
+            if result.returncode:
+                r.report(line)  # the child failed: a broken output must not replace that
+            else:
+                print(line, flush=True)
     tail = lines[len(labels):]
     r.require(result.returncode == 0 and len(elapsed) == len(labels))
     if inputs:
