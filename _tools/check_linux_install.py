@@ -105,13 +105,19 @@ def run(*argv, data=None, env=None, cwd="/", timeout=10, deadline=None, check=Tr
     )
 
 
+def report(line):
+    """Print a line about a failure; a broken output must not replace the error it reports."""
+    with suppress(Exception):
+        print(line, flush=True)
+
+
 @contextmanager
 def stage(label):
     start = time.monotonic()
     try:
         yield
     except BaseException:
-        print(f"fail {label}", flush=True)
+        report(f"fail {label}")
         raise
     print(f"pass {label} {time.monotonic() - start:.3f}s", flush=True)
 
@@ -369,8 +375,7 @@ def exercise(account: Account, archive: bytes, mode: str) -> None:
                     try:
                         remains = records(account) != (None, None)  # useradd may write the account before provision fails or times out
                     except BaseException:
-                        with suppress(Exception):  # a broken output must not replace the lookup's error
-                            print("fail retirement lookup", flush=True)  # the account may still be there
+                        report("fail retirement lookup")  # the account may still be there
                         raise
                     if remains:
                         with stage("retirement"):
@@ -902,8 +907,10 @@ def main():
                     print(f"inputs {input_digest(inputs)}", flush=True)
         check_interruption()
     except BaseException:
-        print("fail check", flush=True)
-        return 1
+        with suppress(Exception):  # when this cannot be printed, the traceback is all that names the error
+            print("fail check", flush=True)
+            return 1
+        raise
     return 0
 
 

@@ -434,6 +434,22 @@ def test_creator_results(runtime, checks, account):
         assert output == expected_output + ("fail retirement\n" if error is lookup else "pass retirement 0.000s\n"), (mode, output)
 
 
+def test_creator_broken_output(runtime, checks, account):
+    closed = StringIO()
+    closed.close()
+    for creator in (subprocess.TimeoutExpired((), 65), subprocess.CompletedProcess((), 125), subprocess.CompletedProcess((), 124)):
+        with mock_skeleton(checks), mock_provision(runtime) as (calls, *_), \
+                patch.object(checks, "creator_diagnostic", return_value="absent"):
+            calls["admin"].side_effect = [creator]
+            sys.stdout = closed  # redirect_stdout in mock_provision puts the real one back
+            try:
+                checks.provision(runtime, account)
+            except Exception as seen:
+                assert seen is creator or type(seen) is subprocess.CalledProcessError and seen.returncode == creator.returncode, repr(seen)
+            else:
+                raise AssertionError("a creator failure passed")
+
+
 def test_verified_retirement(runtime, checks, account):
     expected_output = "pass provision 0.000s\npass manager 0.000s\npass fixture 0.000s\npass retirement 0.000s\n"
     for mode, rows, cleanup_fails in product(runtime.FIXTURE_SWITCHES, (None, LIVE_CREATOR), (False, True)):
@@ -534,6 +550,7 @@ def run(runtime):
     test_creator_timer(runtime, checks)
     test_provision_guards(runtime, checks, account)
     test_creator_results(runtime, checks, account)
+    test_creator_broken_output(runtime, checks, account)
     test_verified_retirement(runtime, checks, account)
     test_creator_diagnostic_labels(runtime, checks, account)
     for case, code in (
