@@ -595,6 +595,61 @@ def test_cleanup_both(runtime):
     test_retirement_condition(runtime, account)
 
 
+def test_broken_output(runtime):
+    """A line that reports a failure cannot replace the error, also when nothing can be printed."""
+    cause, failure = LookupError("first cause"), OSError("private-run-marker")
+
+    def fail(*_, **__):
+        sys.stdout = broken or sys.stdout  # redirect_stdout puts the real one back
+        try:
+            raise cause
+        except LookupError:
+            raise failure
+
+    def staged():
+        with runtime.stage("provision"):
+            fail()
+
+    def mixed():
+        with patch.object(runtime, "run", side_effect=fail), patch.dict(os.environ, {"EXPECTED_SHA": "a" * 40}):
+            runtime.run_mixed(None, "digest")
+
+    def child(code=1, stdout=b"pass install 0.100s\nfail service\n", labels=("install", "service")):
+        sys.stdout = broken or sys.stdout
+        runtime.workers()["timings"](runtime, subprocess.CompletedProcess((), code, stdout), labels, progress=True)
+
+    def whole():
+        with patch.object(runtime.signal, "signal"), patch.object(runtime, "preflight", return_value=b"archive"), \
+                patch.object(runtime, "reserve"), patch.object(runtime, "exercise", side_effect=fail), \
+                patch.object(sys, "argv", ["check.py"]), patch.dict(os.environ, {"INSTALL_MODE": "both"}):
+            return runtime.main()
+
+    pipe, closed = Mock(**{"write.side_effect": BrokenPipeError("broken output")}), StringIO()
+    closed.close()
+    for action, before, last in ((staged, "", "fail provision\n"), (mixed, "", "fail mixed\n"),
+                                 (child, "", "pass install 0.100s\nfail service\n"),
+                                 (whole, r"pass preflight [\d.]+s\n", "fail check\n")):
+        for broken in (pipe, closed) if action is whole else (None, pipe, closed):  # main() returns when output works
+            with redirect_stdout(StringIO()) as output:
+                try:
+                    action()
+                except Exception as seen:
+                    if action is child:
+                        assert type(seen) is RuntimeError, repr(seen)
+                    else:
+                        assert seen is failure and seen.__context__ is cause, repr(seen)
+                else:
+                    raise AssertionError("the run's error is lost")
+            assert re.fullmatch(before + ("" if broken else last), output.getvalue()), output.getvalue()
+    broken = None
+    with redirect_stdout(StringIO()) as output:
+        assert whole() == 1
+    assert re.fullmatch(r"pass preflight [\d.]+s\nfail check\n", output.getvalue()), output.getvalue()
+    for broken in (pipe, closed):  # the child passed: a broken output is the first error, so it shows
+        with redirect_stdout(StringIO()):
+            fails(lambda: child(0, b"pass install 0.100s\n", ("install",)), (BrokenPipeError, ValueError))
+
+
 def test_retirement_condition(runtime, account):
     """A failed provision, with the account's records in every state before and after it."""
     record = SimpleNamespace(pw_name=account.name, pw_uid=account.uid, pw_dir=str(account.home))
@@ -661,4 +716,5 @@ def run(runtime):
     test_scan_page(runtime)
     test_reopen_both(runtime)
     test_cleanup_both(runtime)
+    test_broken_output(runtime)
     print("ok")

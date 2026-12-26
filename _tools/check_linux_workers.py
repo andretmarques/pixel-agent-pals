@@ -18,11 +18,15 @@ def timings(r, result, labels, *, progress=False, inputs=False, report_failure=F
         match = re.fullmatch(rb"pass " + label.encode() + rb" ([0-9]{1,3}\.[0-9]{3})s", line)
         if not match:
             if (progress or (report_failure and result.returncode)) and line == b"fail " + label.encode():
-                print(f"fail {label}", flush=True)
+                r.report(f"fail {label}")
             break
         elapsed.append(match[1].decode())
         if progress:
-            print(f"pass {label} {elapsed[-1]}s", flush=True)
+            line = f"pass {label} {elapsed[-1]}s"
+            if result.returncode:
+                r.report(line)  # the child failed: a broken output must not replace that
+            else:
+                print(line, flush=True)
     tail = lines[len(labels):]
     r.require(result.returncode == 0 and len(elapsed) == len(labels))
     if inputs:
@@ -56,7 +60,7 @@ def run_mixed(r, account, archive_digest):
                               timeout=120, check=False)
         timings(r, result, ("pointer", "combined"))
     except BaseException:
-        print("fail mixed", flush=True)
+        r.report("fail mixed")
         raise
 
 

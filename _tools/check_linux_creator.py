@@ -126,7 +126,7 @@ def provision(r, account) -> None:
                 pass
             result = r.admin(*argv, timeout=65, check=False)
         except subprocess.TimeoutExpired:
-            print("fail creator-unconfirmed", flush=True)
+            r.report("fail creator-unconfirmed")
             raise
         finally:
             finished_sample = provisional_sample if certified else "unavailable"
@@ -137,11 +137,11 @@ def provision(r, account) -> None:
         with suppress(OSError):  # a failed cleanup must not replace the creator failure in flight
             os.rmdir(skeleton)
     if not 0 <= result.returncode <= 124:
-        print("fail creator-unconfirmed", flush=True)
+        r.report("fail creator-unconfirmed")
     if result.returncode == 124:
-        print(f"creator sample {finished_sample}", flush=True)
+        r.report(f"creator sample {finished_sample}")
         phase = creator_diagnostic(r, account)
-        print(f"creator diagnostic {'mismatch' if phase == 'account-only' else phase}", flush=True)
-        print("fail creator-timeout", flush=True)
+        r.report(f"creator diagnostic {'mismatch' if phase == 'account-only' else phase}")
+        r.report("fail creator-timeout")
     result.check_returncode()
     r.require(r.lookup(account) == account)
