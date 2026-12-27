@@ -626,11 +626,11 @@ def test_broken_output(runtime):
 
     pipe, closed = Mock(**{"write.side_effect": BrokenPipeError("broken output")}), StringIO()
     closed.close()
-    short = Mock(**{"write.return_value": 0})  # a write that wrote nothing
+    unflushed = Mock(**{"flush.side_effect": BrokenPipeError("broken output")})  # takes the write, loses it at flush
     for action, before, last in ((staged, "", "fail provision\n"), (mixed, "", "fail mixed\n"),
                                  (child, "", "pass install 0.100s\nfail service\n"),
                                  (whole, r"pass preflight [\d.]+s\n", "fail check\n")):
-        for broken in (pipe, closed, short) if action is whole else (None, pipe, closed, short):  # main() returns when output works
+        for broken in (pipe, closed, unflushed) if action is whole else (None, pipe, closed, unflushed):  # main() returns when output works
             with redirect_stdout(StringIO()) as output:
                 try:
                     action()

@@ -108,11 +108,8 @@ def run(*argv, data=None, env=None, cwd="/", timeout=10, deadline=None, check=Tr
 def report(line):
     """Print a line about a failure and return whether it was written; a broken output must not replace the error."""
     with suppress(Exception):
-        if sys.stdout is None:  # print() does nothing when the shell closed the output
-            return False
-        wrote = sys.stdout.write(f"{line}\n") == len(line) + 1  # print() ignores a short write
-        sys.stdout.flush()
-        return wrote
+        print(line, flush=True)
+        return sys.stdout is not None  # print() does nothing when the shell closed the output
     return False
 
 
