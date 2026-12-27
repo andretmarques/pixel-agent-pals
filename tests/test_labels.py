@@ -3,6 +3,7 @@ import importlib.util
 import io
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -10,6 +11,8 @@ import tempfile
 import unicodedata
 from pathlib import Path
 from unittest import mock
+
+WEB = Path(__file__).resolve().parents[1] / "web"
 
 
 def skipped(reason):
@@ -712,12 +715,12 @@ for (const caller of [first, second, third]) caller.state = 'Working';
 scaleFive(1180, [], 0);
 pack = originalPack;
 
-const win = (used, resets) => ({ used, resets });
+const win = (used, resets, seen) => ({ used, resets, seen });
 const rowsOf = (usage, now = 100) => usageRows({ usage }, now);
 const claudeWith = (extra) => rowsOf([{ provider: 'claude', limits: { hours: win(0, 101), ...extra } }]);
 const kept = claudeWith({ week: win(50, 200) })[0].windows;
-assert.deepStrictEqual(kept.map(({ key, short, used, wording }) => [key, short, used, wording]),
-  [['hours', '5h', 0, 'used'], ['week', '7d', 50, 'used']], 'a reported 0% stays');
+assert.deepStrictEqual(kept.map(({ key, short, used, wording, old, asOf }) => [key, short, used, wording, old, asOf]),
+  [['hours', '5h', 0, 'used', true, 'as of an unknown time'], ['week', '7d', 50, 'used', true, 'as of an unknown time']], 'a reported 0% stays, and a reading with no time is old');
 for (const bad of [null, NaN, -1, 101, '5', undefined]) {
   assert.deepStrictEqual(claudeWith({ week: win(bad, 200) })[0].windows.map((w) => w.key), ['hours'], `used ${bad} is dropped alone`);
 }
@@ -727,6 +730,20 @@ for (const resets of [undefined, 100, 99, NaN, 1e13, 1e16]) {
 assert.deepStrictEqual(claudeWith({ week: win(50, 253402300799) })[0].windows.map((w) => w.key), ['hours', 'week'], 'the last second of 9999 stays');
 assert.deepStrictEqual(claudeWith({ week: win(50, 253402300800) })[0].windows.map((w) => w.key), ['hours'], 'the first second of 10000 drops');
 assert.deepStrictEqual(rowsOf([]), []);
+// A Claude reading is old at 3600 seconds, and an unknown or impossible time counts as old without throwing. Codex is never old.
+const seenAt = (seen, provider = 'claude') => rowsOf([{ provider, limits: { week: win(50, 1e6, seen) } }], 100000)[0].windows[0];
+for (const [seen, old] of [[100000 - 3540, false], [100000 - 3600, true], [100000 - 3660, true], [100005, false]]) {
+  assert.strictEqual(seenAt(seen).old, old, `seen ${seen - 100000}`);
+}
+for (const [seen, old] of [[100299, false], [100301, true]]) {
+  assert.deepStrictEqual([seenAt(seen).old, seenAt(seen).asOf === 'as of an unknown time'], [old, old], `seen ${seen - 100000}`);
+}
+assert.match(seenAt(100005).asOf, /^as of (?!an unknown time)\\S/, 'a time just after the snapshot shows itself');
+for (const seen of [null, '5', NaN, -1, 1e300, undefined]) {
+  assert.deepStrictEqual([seenAt(seen).old, seenAt(seen).asOf], [true, 'as of an unknown time'], `seen ${seen}`);
+}
+assert.deepStrictEqual(rowsOf([{ provider: 'claude', limits: { week: win(50, 253402300799, 253402300800) } }], 253402300700)[0].windows[0].asOf, 'as of an unknown time', 'a reading time past 9999 is unknown');
+assert.deepStrictEqual([seenAt(100000 - 172800, 'codex').old, seenAt(100000 - 172800, 'codex').asOf], [false, ''], 'Codex never dims');
 const codex = rowsOf([{ provider: 'codex', limits: { week: win(0, 300) } }])[0];
 assert.deepStrictEqual([codex.name, codex.windows[0].wording, codex.announcesLimits], ['Codex', 'reported', true]);
 assert.strictEqual(usageRows({ now: 150, usage: [{ provider: 'claude', limits: { hours: win(1, 120), week: win(1, 160) } }] })[0].windows.length, 1,
@@ -757,6 +774,14 @@ assert.strictEqual(clock.expired(soon), true, 'the browser clock moving back doe
 const renewed = { now: 50, usage: soon.usage };
 clock.arm(clock.rows(renewed));
 assert.strictEqual(clock.expired(renewed), false, 'a new snapshot re-anchors the clock');
+const fresh = { now: 100, usage: [{ provider: 'claude', limits: { hours: win(10, 100000, 40) } }] };
+const turn = limitClock();
+at(1000);
+turn.arm(turn.rows(fresh));
+at(1000 + 3539);
+assert.strictEqual(turn.expired(fresh), false, 'a fresh reading, one second before it turns old');
+at(1000 + 3540);
+assert.strictEqual(turn.expired(fresh), true, 'a reading turns old without a new snapshot');
 globalThis.Date.now = realNow;
 
 // A real locale whose date format holds a comma that is not ASCII: Tigrinya, in a fresh copy of today.js.
@@ -789,6 +814,29 @@ console.log('ok');
         )
         assert result.returncode == 0, f"Node exited {result.returncode}\n{result.stdout}{result.stderr}"
         assert result.stdout.strip() == "ok", result.stdout
+
+
+def test_old_dial_stays_visible():
+    """The old dial is dimmer than the live one, but its face and arc stay distinct on both boards."""
+    def lum(hex_):
+        rgb = [int(hex_[i:i + 2], 16) / 255 for i in (1, 3, 5)]
+        r, g, b = [v / 12.92 if v <= 0.03928 else ((v + 0.055) / 1.055) ** 2.4 for v in rgb]
+        return 0.2126 * r + 0.7152 * g + 0.0722 * b
+
+    def ratio(a, b):
+        hi, lo = sorted((lum(a), lum(b)), reverse=True)
+        return (hi + 0.05) / (lo + 0.05)
+
+    face, arc, high, ink = re.search(r"OLD_DIAL = \[('#\w+'), ('#\w+'), ('#\w+'), ('#\w+')\]", (WEB / "art.js").read_text()).groups()
+    face, arc, high, ink = (c.strip("'") for c in (face, arc, high, ink))
+    css = (WEB / "studio.css").read_text()
+    day, evening = (re.search(rf"--board: (#\w+)", part).group(1) for part in css.split(".evening {"))
+    assert min(ratio(face, day), ratio(face, evening)) >= 1.5
+    assert min(ratio(arc, face), ratio(high, face), ratio(ink, face)) >= 3
+    cream = re.search(r"CREAM = '(#\w+)'", (WEB / "art.js").read_text()).group(1)
+    assert ratio(face, cream) > 1.5   # dimmer than the live face
+    old_text = re.findall(r"--board-ink-old: (#\w+)", css)
+    assert ratio(old_text[0], day) >= 4.5 and ratio(old_text[1], evening) >= 4.5
 
 
 def test_labels_need_node_in_ci():

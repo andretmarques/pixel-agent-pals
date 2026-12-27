@@ -38,7 +38,7 @@ def test_reported_publication():
         sid = "shared-desk"
         panel = f"agent/{sid}.json"
         week = {"week": {"used": 0, "resets": x.BASE + 20}}
-        hours = {"hours": {"used": 5, "resets": x.BASE + 100}}
+        hours = {"hours": {"used": 5, "resets": x.BASE + 100, "seen": None}}   # the saved plan below holds no reading time
         claude = {"provider": "claude", "limits": hours}
         codex_entry = _reported_usage(week, ("garden", 9))
 

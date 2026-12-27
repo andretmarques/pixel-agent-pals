@@ -31,6 +31,12 @@ def report(rows):
     return json.dumps({"rate_limits": rows}).encode()
 
 
+def without_seen(path):
+    """The saved file as the status line's input shaped it: the stamp is checked in test_plan_seen. Takes a path or the bytes."""
+    rows = json.loads(path if isinstance(path, bytes) else path.read_bytes())
+    return {key: {field: value for field, value in saved.items() if field != "seen"} for key, saved in rows.items()}
+
+
 def assert_output(result, output):
     assert (result.returncode, result.stdout, result.stderr) == (0, output, b""), result
 
@@ -46,14 +52,15 @@ def test_partial_plan():
             update = row(41, initial[first]["resets_at"])
             result = run_statusline(tmp, report({first: update}))
             expected = {**initial, first: update}
-            saved = json.loads(path.read_bytes())
+            saved = without_seen(path)
             assert saved.get(second) == expected[second], saved
             assert saved == expected, saved
             assert_output(result, WORDS[first] + b" 41%\n")
             with mock.patch.object(agents, "PLAN", path):
                 survivor = expected[second]
                 assert agents.plan(now + 600) == {
-                    agents.WINDOWS[second]: {"used": round(survivor["used_percentage"]), "resets": now + 3600}
+                    agents.WINDOWS[second]: {"used": round(survivor["used_percentage"]), "resets": now + 3600,
+                                                     "seen": json.loads(path.read_bytes())[second]["seen"]}
                 }
                 assert agents.plan(now + 3600) is None
 
@@ -85,6 +92,28 @@ def statusline(raw, now):
     return said
 
 
+def test_plan_seen():
+    now = 1_800_000_000
+    with tempfile.TemporaryDirectory() as tmp, mock.patch.object(agents, "PLAN", Path(tmp) / "plan.json"):
+        path = agents.PLAN
+        stored = lambda: json.loads(path.read_bytes())
+        statusline(report({HOURS: row(23.5, now + 600), WEEK: row(63.25, now + 7200)}), now)
+        assert [stored()[k]["seen"] for k in (HOURS, WEEK)] == [now, now]
+        statusline(report({HOURS: row(30, now + 4000)}), now + 3600)
+        assert [stored()[k]["seen"] for k in (HOURS, WEEK)] == [now + 3600, now], "a partial report keeps the other window's reading time"
+        statusline(report({HOURS: {**row(31, now + 4100), "seen": 5}}), now + 3601)
+        assert stored()[HOURS]["seen"] == now + 3601, "a time on standard input never wins"
+        assert agents.plan(now + 3602) == {"hours": {"used": 31, "resets": now + 4100, "seen": now + 3601},
+                                           "week": {"used": 63, "resets": now + 7200, "seen": now}}
+        for bad in (True, "x", float("nan"), float("inf"), "huge"):
+            path.write_text(json.dumps({WEEK: {**row(63.25, now + 7200), "seen": bad}}).replace('"huge"', "1" + "0" * 400))
+            statusline(report({HOURS: row(30, now + 600)}), now)
+            assert "seen" not in stored()[WEEK] and stored()[WEEK]["used_percentage"] == 63.25, bad
+            assert agents.plan(now)["week"]["seen"] is None
+        path.write_text(json.dumps({WEEK: row(63.25, now + 7200)}))  # a file from before the stamp
+        assert agents.plan(now) == {"week": {"used": 63, "resets": now + 7200, "seen": None}}
+
+
 def test_plan_bounds():
     now = 1_800_000_000
     with tempfile.TemporaryDirectory() as tmp, mock.patch.object(agents, "PLAN", Path(tmp) / "plan.json"):
@@ -95,7 +124,7 @@ def test_plan_bounds():
                     live = row(percent, reset)
                     path.unlink(missing_ok=True)
                     statusline(report({key: live}), now).assert_called_once_with(f"{WORDS[key].decode()} {round(percent)}%")
-                    assert json.loads(path.read_bytes()).get(key) == live
+                    assert without_seen(path).get(key) == live
             before = path.read_bytes()
             bad_numbers = (True, False, [], {}, float("inf"), -float("inf"), 10**400)
             bad_percent = (-0.01, -10, 100.01, 140, None, "30", float("nan"), *bad_numbers)
@@ -108,13 +137,13 @@ def test_plan_bounds():
                 for mixed in ({key: reading, other: valid}, {other: valid, key: reading}):
                     path.write_bytes(before)
                     statusline(report(mixed), now).assert_called_once_with(f"{WORDS[other].decode()} 41%")
-                    assert json.loads(path.read_bytes()) == {**json.loads(before), other: valid}
+                    assert without_seen(path) == {**without_seen(before), other: valid}
             for offset in (60, 61):
                 saved = row(23.5, now + duration + offset)
                 path.write_bytes(json.dumps({key: saved}).encode())
                 statusline(report({other: valid}), now)
                 expected = {key: saved, other: valid} if offset == 60 else {other: valid}
-                assert json.loads(path.read_bytes()) == expected
+                assert without_seen(path) == expected
 
 
 def test_plan_integers():
@@ -133,7 +162,7 @@ def test_plan_integers():
                     raw = report({key: invalid, other: update}).replace(b'"oversized"', token)
                     assert_output(run_statusline(tmp, raw), WORDS[other] + b" 41%\n")
                     expected = {key: prior, other: update}
-                    assert json.loads(path.read_bytes()) == expected
+                    assert without_seen(path) == expected
                     assert_output(run_statusline(tmp, raw, "cat"), raw)
                     before = path.read_bytes()
                     alone = report({key: invalid}).replace(b'"oversized"', token)
@@ -141,10 +170,10 @@ def test_plan_integers():
                     assert path.read_bytes() == before
                     path.write_bytes(json.dumps({key: invalid, other: update}).encode().replace(b'"oversized"', token))
                     assert_output(run_statusline(tmp, report({key: prior})), WORDS[key] + b" 24%\n")
-                    assert json.loads(path.read_bytes()) == expected
+                    assert without_seen(path) == expected
                     path.write_bytes(json.dumps({other: {**update, "extra": "oversized"}}).encode().replace(b'"oversized"', token))
                     assert_output(run_statusline(tmp, report({key: prior})), WORDS[key] + b" 24%\n")
-                    assert json.loads(path.read_bytes()) == expected
+                    assert without_seen(path) == expected
 
         for sign in ("", "-"):
             edge = sign + "9" * (19 - len(sign))
@@ -161,7 +190,7 @@ def test_plan_integers():
 def test_plan_compatibility():
     now = 1_800_000_000
     live = {HOURS: row(23.5, now + 600), WEEK: row(63.25, now + 3600)}
-    expected = {"hours": {"used": 24, "resets": now + 600}, "week": {"used": 63, "resets": now + 3600}}
+    expected = {"hours": {"used": 24, "resets": now + 600, "seen": None}, "week": {"used": 63, "resets": now + 3600, "seen": None}}
     with tempfile.TemporaryDirectory() as tmp, mock.patch.object(agents, "PLAN", Path(tmp) / "plan.json"):
         path = agents.PLAN
         reading = {**live, HOURS: {**live[HOURS], "extra": ["old"]}, "unknown": {}}
@@ -169,13 +198,13 @@ def test_plan_compatibility():
             path.write_text(json.dumps(saved))
             assert agents.plan(now) == expected
             statusline(report({WEEK: live[WEEK]}), now)
-            assert json.loads(path.read_bytes()) == live
+            assert without_seen(path) == live
         unusable = (row(101, now + 600), row(23.5, now), row(23.5, now + 18_061), [])
         for raw in (b"broken", b"[" * 2000 + b"]" * 2000, b"[]",
                     *(json.dumps({HOURS: reading}).encode() for reading in unusable)):
             path.write_bytes(raw)
             statusline(report({WEEK: live[WEEK]}), now)
-            assert json.loads(path.read_bytes()) == {WEEK: live[WEEK]}
+            assert without_seen(path) == {WEEK: live[WEEK]}
 
 
 def test_plan_legacy_size():
@@ -193,7 +222,7 @@ def test_plan_legacy_size():
             for before in (old, exact):
                 path.write_bytes(before)
                 assert_output(run_statusline(tmp, report({other: update})), WORDS[other] + b" 41%\n")
-                assert json.loads(path.read_bytes()) == {key: prior, other: update}
+                assert without_seen(path) == {key: prior, other: update}
 
             overflow = exact + b" "
             path.write_bytes(overflow)
@@ -215,9 +244,9 @@ def test_plan_legacy_size():
             with mock.patch.object(agents, "PLAN", path), mock.patch.object(os, "fdopen", record_read):
                 statusline(report({other: update}), now)
             read.assert_called_once_with(cap + 1)
-            assert json.loads(path.read_bytes()) == {other: update}
+            assert without_seen(path) == {other: update}
             assert_output(run_statusline(tmp, report({key: prior})), WORDS[key] + b" 24%\n")
-            assert json.loads(path.read_bytes()) == {key: prior, other: update}
+            assert without_seen(path) == {key: prior, other: update}
 
 
 def test_plan_overlap():
@@ -275,7 +304,7 @@ def test_plan_overlap():
             assert second is not None, "owner did not reach replace"
             second.result(timeout=5)
             assert contended.is_set(), "second writer did not contend on the directory"
-        assert json.loads(path.read_bytes()) == {HOURS: hours, WEEK: week}
+        assert without_seen(path) == {HOURS: hours, WEEK: week}
 
 
 HOLD_LOCK = """
@@ -335,7 +364,7 @@ def test_plan_busy():
                     owner.wait(timeout=5)
         assert owner.returncode == 0
         assert_output(run_statusline(tmp, raw), b"5-hour 41%\n")
-        assert json.loads(path.read_bytes()) == {HOURS: update}
+        assert without_seen(path) == {HOURS: update}
 
 
 LOCK_CHILD = """
@@ -354,7 +383,7 @@ def test_plan_child_unlock():
         raw = report({HOURS: update})
         args = [sys.executable, "-c", LOCK_CHILD]
         assert_output(run_statusline(tmp, raw, *args), b"locked:" + raw)
-        assert json.loads(path.read_bytes()) == {HOURS: update}
+        assert without_seen(path) == {HOURS: update}
         before = path.read_bytes()
         raw = report({WEEK: update})
         code = f"""
@@ -483,6 +512,6 @@ def test_plan_rechecks_after_contention():
                 pals.statusline([])
                 pause.assert_called_once_with(0.01)
                 said.assert_called_once_with(f"week {round(incoming['used_percentage'])}%")
-            assert json.loads(path.read_bytes()) == expected
+            assert without_seen(path) == expected
             if incoming == short:
                 assert path.read_bytes() == before

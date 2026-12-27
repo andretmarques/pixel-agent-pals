@@ -702,7 +702,7 @@ def plan(now):
     for name, key in WINDOWS.items():
         w = saved.get(name) if isinstance(saved, dict) else None
         if isinstance(w, dict) and _number(w.get("used_percentage")) and _number(w.get("resets_at")) and w["resets_at"] > now:
-            out[key] = {"used": round(max(0, min(100, w["used_percentage"]))), "resets": w["resets_at"]}
+            out[key] = {"used": round(max(0, min(100, w["used_percentage"]))), "resets": w["resets_at"], "seen": w["seen"] if _number(w.get("seen")) else None}
     return out or None
 
 

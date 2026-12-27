@@ -419,7 +419,7 @@ def test_one_decision_per_refresh():
         transcript(root, "-x-app", "s1", [reply])
         rows = [{"sessionId": "s1", "cwd": "/x/app", "name": "Alpha", "status": "busy", "pid": 7}]
         done = type("Done", (), {"stdout": json.dumps(rows)})
-        expected_plan = {"hours": {"used": 5, "resets": NOON + 3600}}
+        expected_plan = {"hours": {"used": 5, "resets": NOON + 3600, "seen": None}}
         with mock.patch.dict(board.shared, previous=None), mock.patch.object(agents, "PLAN", plan), \
                 mock.patch.object(agents, "listing", LISTING), mock.patch.object(agents.time, "time", return_value=NOON), \
                 mock.patch.object(agents, "claude", return_value="/x/claude") as discover, \
