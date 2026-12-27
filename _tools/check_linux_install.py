@@ -106,9 +106,11 @@ def run(*argv, data=None, env=None, cwd="/", timeout=10, deadline=None, check=Tr
 
 
 def report(line):
-    """Print a line about a failure; a broken output must not replace the error it reports."""
+    """Print a line about a failure and return whether it was written; a broken output must not replace the error."""
     with suppress(Exception):
         print(line, flush=True)
+        return sys.stdout is not None  # print() does nothing when the shell closed the output
+    return False
 
 
 @contextmanager
@@ -907,10 +909,9 @@ def main():
                     print(f"inputs {input_digest(inputs)}", flush=True)
         check_interruption()
     except BaseException:
-        with suppress(Exception):  # when this cannot be printed, the traceback is all that names the error
-            print("fail check", flush=True)
-            return 1
-        raise
+        if not report("fail check"):  # the traceback is then all that names the error
+            raise
+        return 1
     return 0
 
 
