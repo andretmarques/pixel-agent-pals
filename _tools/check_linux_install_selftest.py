@@ -616,7 +616,7 @@ def test_broken_output(runtime):
 
     def child(code=1, stdout=b"pass install 0.100s\nfail service\n", labels=("install", "service")):
         sys.stdout = broken or sys.stdout
-        runtime.workers()["timings"](runtime, subprocess.CompletedProcess((), code, stdout), labels, progress=True)
+        runtime.workers()["timings"](runtime, subprocess.CompletedProcess((), code, stdout, b"private-marker"), labels, progress=True)
 
     def whole():
         with patch.object(runtime.signal, "signal"), patch.object(runtime, "preflight", return_value=b"archive"), \
@@ -626,16 +626,17 @@ def test_broken_output(runtime):
 
     pipe, closed = Mock(**{"write.side_effect": BrokenPipeError("broken output")}), StringIO()
     closed.close()
+    unflushed = Mock(**{"flush.side_effect": BrokenPipeError("broken output")})  # takes the write, loses it at flush
     for action, before, last in ((staged, "", "fail provision\n"), (mixed, "", "fail mixed\n"),
                                  (child, "", "pass install 0.100s\nfail service\n"),
                                  (whole, r"pass preflight [\d.]+s\n", "fail check\n")):
-        for broken in (pipe, closed) if action is whole else (None, pipe, closed):  # main() returns when output works
+        for broken in (pipe, closed, unflushed) if action is whole else (None, pipe, closed, unflushed):  # main() returns when output works
             with redirect_stdout(StringIO()) as output:
                 try:
                     action()
                 except Exception as seen:
                     if action is child:
-                        assert type(seen) is RuntimeError, repr(seen)
+                        assert type(seen) is RuntimeError and not seen.args, repr(seen)  # the child's stderr stays out
                     else:
                         assert seen is failure and seen.__context__ is cause, repr(seen)
                 else:
@@ -707,6 +708,14 @@ def test_retirement_condition(runtime, account):
         assert re.fullmatch(r"pass provision [\d.]+s\npass manager [\d.]+s\npass fixture [\d.]+s\n" + last, output.getvalue()), output.getvalue()
 
 
+def test_closed_output(runtime):
+    """A shell's >&- leaves sys.stdout None, where print() does nothing: the run's error must reach standard error."""
+    command = 'exec "$0" -IB "$1" >&-'  # with no INSTALL_MODE the check stops before it reads or changes the machine
+    result = subprocess.run(["/bin/sh", "-c", command, sys.executable, runtime.__file__], env={}, stderr=subprocess.PIPE, timeout=60)
+    assert result.returncode == 1, result
+    assert result.stderr.startswith(b"Traceback ") and result.stderr.endswith(b"\nRuntimeError\n"), result
+
+
 def run(runtime):
     test_desks(runtime)
     test_install_both(runtime)
@@ -717,4 +726,5 @@ def run(runtime):
     test_reopen_both(runtime)
     test_cleanup_both(runtime)
     test_broken_output(runtime)
+    test_closed_output(runtime)
     print("ok")

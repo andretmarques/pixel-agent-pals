@@ -22,12 +22,15 @@ def timings(r, result, labels, *, progress=False, inputs=False, report_failure=F
             break
         elapsed.append(match[1].decode())
         if progress:
-            line = f"pass {label} {elapsed[-1]}s"
+            passed = f"pass {label} {elapsed[-1]}s"
             if result.returncode:
-                r.report(line)  # the child failed: a broken output must not replace that
+                r.report(passed)  # the child failed: a broken output must not replace that
             else:
-                print(line, flush=True)
+                print(passed, flush=True)
     tail = lines[len(labels):]
+    # The child's standard error stays out of this error, because the log is public and nothing cleans that text.
+    # It is normally empty: the child's main() prints "fail check" and drops the error. A traceback there can hold
+    # the studio key, since http.client quotes the requested path in InvalidURL.
     r.require(result.returncode == 0 and len(elapsed) == len(labels))
     if inputs:
         r.require(len(tail) == 2 and tail[1] == b"" and re.fullmatch(rb"inputs [a-f0-9]{64}", tail[0]))
